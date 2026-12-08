@@ -1,0 +1,127 @@
+---
+name: drive-it-out
+argument-hint: "<skill> [destination-dir] [--as <new-name>]"
+description: "Drive a settled parked skill out of ~/.garage into a permanent home (a target plugin's skills/, a project's committed .claude/skills/, .agents/skills/, or .opencode/skills/, or a permanent user skills directory): cut it loose from upstream, bring its license and any shared files inside the skill, fix broken shell pointers, tune it for its target harness(es), update callers, and remove the garage copy and symlinks. Use when a parked skill has been tried long enough to keep permanently, or when asked to graduate or drive a skill out of the garage."
+---
+
+# Drive it out
+
+Driving a parked skill out moves it from a temporary trial in `$GARAGE/skills/` into a permanent, self-contained skill owned by you or your team. One skill per run.
+
+Once driven out, the skill is **cut loose from upstream**:
+- Its entry leaves `$GARAGE/provenance.json` and `service-it` will no longer touch it.
+- Its license file travels inside the driven-out skill directory (honoring attribution and any change-notice obligations).
+- Any shared directory it depends on is copied inside the driven-out skill directory so it is completely self-contained.
+- Any broken `shellPointers` that the garage only reported are now yours to fix.
+
+This skill stops at two gates: once over the evidence and destination before writing anything, and once over the driven-out copy and callers before removing anything from the garage.
+
+Locate the helper script from this skill's base directory:
+
+```sh
+GARAGE_PY="<this-skill-base-dir>/../../scripts/garage.py"
+GARAGE="$(python3 "$GARAGE_PY" home)"
+```
+
+## 1. Show the evidence and pick the destination
+
+Read `<skill>`'s entry in `$GARAGE/provenance.json`, verify `$GARAGE/skills/<skill>` exists, and inspect its wiring and git history:
+
+```sh
+python3 "$GARAGE_PY" wires "<skill>"
+python3 "$GARAGE_PY" history "<skill>"
+```
+
+If it is not parked, say so and stop.
+
+Present the evidence to the user:
+- **Source & state**: upstream `url`/`path`/`ref`/`sha` (or `origin`), `takenAt`, `state` (`tracked` or `forked`), and its commit history in `$GARAGE`.
+- **Active wiring**: every user-level and project-scoped symlink currently pointing to `$GARAGE/skills/<skill>` (from `wiring.json`).
+- **License**: `license` and `licensePath` (or `unstated` plus `licenseDeclared`/`licenseDeclaredIn` if present).
+- **Dependencies & issues**: any `sharedFiles` group it belongs to (and other members still in the garage), `companionsMissing`, and `shellPointers`.
+
+Ask the user (using your question tool if available, or directly in chat) to confirm driving it out and choose:
+1. **Destination directory** (unless already given):
+   - A target plugin's `skills/` directory (e.g., `<repo>/skills/` or `<repo>/plugins/<plugin>/skills/`).
+   - A project's committed skills directory (`<project>/.claude/skills/`, `<project>/.agents/skills/`, or `<project>/.opencode/skills/`).
+   - A user's permanent skills directory (`~/.claude/skills/`, `~/.agents/skills/`, `~/.gemini/config/skills/`, or `~/.config/opencode/skills/` — replacing the garage symlink with a standalone copy).
+2. **Final skill name** (defaulting to `<skill>`, or `--as <new-name>`). Must match `^[a-z0-9][a-z0-9-]*$`.
+3. **Target harness(es)** for `tune-it` (`claude`, `codex`, `antigravity`, `opencode`, or `portable`).
+
+Check that `<destination-dir>/<final-name>` does not already exist as a real (non-symlink) directory. (If `<destination-dir>/<final-name>` is currently one of this skill's own garage symlinks, note that step 3 will replace that symlink with the real driven-out directory.) On no, stop without writing anything.
+
+## 2. Detect adaptations and inspect the body
+
+Run `tune-it` (`<this-skill-base-dir>/../tune-it/SKILL.md`) with `--detect` for the chosen target harness(es) against `$GARAGE/skills/<skill>`. Review:
+- Any foreign harness features to adapt in step 3.
+- Any foreign sidecars unused by the chosen target harness(es) to remove in step 3.
+- Any `shellPointers` recorded on the entry (or run `python3 "$GARAGE_PY" shell-pointers "<skill>"`) to fix in step 3 so commands resolve relative to the skill's own directory rather than the user's working directory.
+
+## 3. Write the driven-out copy
+
+If `<destination-dir>/<final-name>` is a garage symlink for `<skill>`, unwire that symlink first (`python3 "$GARAGE_PY" unwire "<skill>" --path "<destination-dir>/<final-name>"`).
+
+1. Copy the bundle whole into `<destination-dir>/<final-name>`:
+   ```sh
+   mkdir -p "<destination-dir>/<final-name>"
+   cp -R "$GARAGE/skills/<skill>/." "<destination-dir>/<final-name>/"
+   ```
+2. If renamed (`<final-name>` != `<skill>`), update `name:` in `<destination-dir>/<final-name>/SKILL.md` frontmatter to match `<final-name>`.
+3. **Carry the license inside the skill**:
+   - If `licensePath` exists, copy `$GARAGE/licenses/<licensePath>` into `<destination-dir>/<final-name>/` (keeping its filename, e.g., `LICENSE`).
+   - Read the license terms: if it requires marking modified files (for example Apache-2.0 when changes are made), add a brief notice as required and report where it went.
+   - If `license` is `unstated`, warn clearly if the destination is a public repository or published plugin (mentioning `licenseDeclared`/`licenseDeclaredIn` if recorded).
+4. **Copy shared files (do not move them)**:
+   - If the skill uses a shared directory under `$GARAGE/<shared-dir>`, copy `$GARAGE/<shared-dir>` whole into `<destination-dir>/<final-name>/<shared-dir>` and update the escaping `../..` pointers inside `<destination-dir>/<final-name>/` to point to the local copy. Leave `$GARAGE/<shared-dir>` intact for any remaining group members until step 5 checks whether any remain.
+5. **Fix shell pointers**: Anchor any broken relative script invocations from `shellPointers` so they resolve reliably from the skill's base directory.
+6. **Tune for target harness(es)**: Run `tune-it` on `<destination-dir>/<final-name>` for the target harness(es) if step 2 found foreign features, and run `tune-it --remove` if step 2 found unused foreign sidecars.
+
+Validate that `<destination-dir>/<final-name>/SKILL.md` frontmatter parses cleanly and `name:` equals `<final-name>`.
+
+## 4. Check callers and confirm garage removal
+
+Find any remaining parked skills or shared files in `$GARAGE` that still mention `<skill>`:
+
+```sh
+python3 "$GARAGE_PY" find-mentions --old "<skill>"
+```
+
+Filter out hits inside `$GARAGE/skills/<skill>/` itself.
+
+Present the driven-out copy summary (destination path, files added/modified, license placement, adaptations applied) and any parked callers found in `$GARAGE`. Ask the user to confirm:
+- Remove the parked copy and all remaining symlinks from `$GARAGE`?
+- If parked callers exist: for each caller, either rewrite its mentions to the driven-out skill name/prefix (which marks that caller `forked`), or keep the parked copy in `$GARAGE` for that caller (in which case step 5 leaves the garage copy in place!).
+
+If the user cancels here, note that deleting `<destination-dir>/<final-name>` cleanly undoes the entire run.
+
+## 5. Update callers and empty the garage space
+
+1. For each approved caller rewrite, pipe its hit lines to:
+   ```sh
+   python3 "$GARAGE_PY" rewrite-mentions --new "<final-name>" --dir "<destination-dir>/<final-name>" [--prefix "<target-plugin>"]
+   ```
+   Set `state` to `"forked"` on any parked caller (or `sharedFiles` record) whose files were rewritten.
+2. Unless the user chose to keep the parked copy for a remaining caller:
+   - Unwire all remaining symlinks for `<skill>`:
+     ```sh
+     python3 "$GARAGE_PY" unwire "<skill>" --all
+     ```
+   - Remove the garage copy and provenance entry:
+     ```sh
+     rm -rf "$GARAGE/skills/<skill>"
+     python3 "$GARAGE_PY" provenance-delete "<skill>"
+     ```
+   - **Prune unused license**: If no remaining entry in `$GARAGE/provenance.json` references the same `licensePath`, delete `$GARAGE/licenses/<licensePath>` and any empty parent directories.
+   - **Prune unused shared directory**: If this was the last member of its `sharedFiles` group, delete `$GARAGE/<shared-dir>` and run `python3 "$GARAGE_PY" provenance-delete-shared "<url>"`.
+   - **Git checkpoint**: Commit the garage cleanup:
+     ```sh
+     python3 "$GARAGE_PY" commit "drive-out: <skill> -> <final-name>"
+     ```
+
+## 6. Report
+
+Report four things clearly:
+1. **Where it landed**: `<destination-dir>/<final-name>`, final name, target harness(es), and adaptations/fixes applied.
+2. **License & provenance pin**: where the license landed (and any change notice added), plus the original pin (`url`, `path`, `ref`, `sha`, and any `licenseDeclared`) printed cleanly so the user can paste it into their git commit message now that the garage record is gone.
+3. **Garage cleanup**: symlinks removed, callers rewritten (and marked `forked`), and any pruned license or shared directory — or why the parked copy was kept.
+4. **Next step**: if driven out into a git repo or plugin, run that repo's own validation (e.g., `claude plugin validate --strict` / `agy plugin validate --strict`) and commit the new skill.

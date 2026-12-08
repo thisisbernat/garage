@@ -1,0 +1,98 @@
+---
+name: rebadge-it
+argument-hint: "<skill> <new-name>"
+description: "Rebadge a parked skill in ~/.garage: rename its directory and frontmatter name, move its provenance entry, repoint all user-level and project-scoped symlinks across Claude Code, Codex, Antigravity, and OpenCode, and offer to rewrite mentions of the old name in other parked skills and shared files. Use when a parked skill should go by a different name, clashes with another skill, or when asked to rename or rebadge a parked skill."
+---
+
+# Rebadge it
+
+Rebadging gives a parked skill a new name inside `$GARAGE`, updates its `name:` frontmatter, repoints all its symlinks across harnesses and projects, and offers to update mentions of the old name in other parked files. One skill per run.
+
+Renaming leaves the skill `tracked` because where it sits and what it is called belong to the garage, not upstream. Rewriting mentions of the old name inside skill instructions is different — that edits instructions, so step 5 asks first and marks any rewritten skill `forked`.
+
+Locate the helper script from this skill's base directory:
+
+```sh
+GARAGE_PY="<this-skill-base-dir>/../../scripts/garage.py"
+GARAGE="$(python3 "$GARAGE_PY" home)"
+```
+
+## 1. Read the record
+
+Check that `<skill>` exists in `$GARAGE/provenance.json` and `$GARAGE/skills/<skill>/SKILL.md`. If it is not parked, say so and stop.
+
+If the entry carries `origin` with no upstream `path`, note that once renamed, future stale-name checks will no longer know its original upstream name — so step 4 is the one pass that finds its old mentions.
+
+## 2. Validate the new name
+
+`<new-name>` must contain only lowercase letters, digits, and hyphens (`^[a-z0-9][a-z0-9-]*$`), and must differ from `<skill>`. Refuse anything else.
+
+1. **Collision in the garage (refusal)**: If `$GARAGE/skills/<new-name>` already exists, refuse and stop.
+2. **Existing parked mentions (confirm before proceeding)**: Check whether other parked files already refer to `<new-name>` (for example, as a missing companion or another skill's upstream name):
+   ```sh
+   python3 "$GARAGE_PY" find-mentions --old "<new-name>"
+   ```
+   If hits appear, show them and ask the user whether to proceed under `<new-name>`, because renaming onto it will route those mentions to this skill. On no, stop.
+3. **Collision in target symlink directories (warning / refusal)**: Check every recorded link parent directory (e.g., `~/.claude/skills/<new-name>`, `~/.agents/skills/<new-name>`, `~/.gemini/config/skills/<new-name>`, `~/.config/opencode/skills/<new-name>`, and any project skill parents). If a non-symlink file or directory already exists at `<parent>/<new-name>`, stop and report it rather than overwriting it.
+
+## 3. Rename the bundle, frontmatter, symlinks, and record
+
+1. Rename the directory inside the garage:
+   ```sh
+   mv "$GARAGE/skills/<skill>" "$GARAGE/skills/<new-name>"
+   ```
+2. Update the `name:` line in `$GARAGE/skills/<new-name>/SKILL.md` frontmatter so it equals `<new-name>`. Verify that the frontmatter YAML still parses cleanly and `^name:` matches `<new-name>`.
+3. Repoint all recorded symlinks in `wiring.json`, update any `.git/info/exclude` lines for project links, and move the provenance entry atomically:
+   ```sh
+   python3 "$GARAGE_PY" rebadge-wires "<skill>" "<new-name>"
+   ```
+
+Nothing else in the provenance entry changes. Its upstream `path` still ends with the original upstream directory name, which is how future `park-it` and `service-it` runs know this skill was rebadged.
+
+## 4. Find mentions of the old name
+
+Search all parked skills and shared directories for name-shaped mentions of `<skill>`:
+
+```sh
+python3 "$GARAGE_PY" find-mentions --old "<skill>"
+```
+
+Read every hit before proposing a rewrite:
+- **Keep as-is**: Mentions referring to upstream's own directory path, a repository URL, or an ordinary word that happens to match.
+- **Candidate rewrites**: `/<skill>`, `<prefix>:<skill>`, `` `<skill>` ``, `"<skill>"` (skill invocations), and paths into `$GARAGE/skills/<skill>`.
+
+Sort candidate rewrites into:
+- Parked skill bundles (including the renamed skill's own body if it names itself).
+- Shared files under `$GARAGE/<shared-dir>`.
+
+## 5. Offer to rewrite mentions
+
+If step 4 found no mentions that should move, skip straight to step 6.
+
+Otherwise, present the affected files and hit counts to the user in one concise question, stating the cost clearly:
+- Rewriting mentions inside a parked skill turns that skill `forked`.
+- Rewriting mentions inside a shared file turns its `sharedFiles` record `forked` (leaving individual skills' states untouched).
+
+On yes:
+- Pipe only the approved hit lines to:
+  ```sh
+  python3 "$GARAGE_PY" rewrite-mentions --new "<new-name>"
+  ```
+- Update `state` to `"forked"` in `$GARAGE/provenance.json` for every parked skill bundle modified (and on the `sharedFiles` record if a shared file was modified).
+
+On no: leave the mentions untouched as stale names and list them in the report.
+
+Then commit the rename (and any approved mention rewrites) in `$GARAGE`:
+
+```sh
+python3 "$GARAGE_PY" commit "rebadge: <skill> -> <new-name>"
+```
+
+## 6. Report
+
+Report:
+- Old name -> new name, the git commit created in `$GARAGE`, and every symlink repointed (by scope and path).
+- Any warnings raised in step 2.
+- Which parked skills and shared files had mentions rewritten, and which entries turned `forked`.
+- Any mentions intentionally left unchanged (upstream paths/URLs) or declined by the user (by file and line).
+- Reminder to reload or start a new session in wired harnesses so `/<new-name>` takes effect and `/<skill>` stops resolving.
