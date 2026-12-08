@@ -1,0 +1,299 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+GARAGE_PY="$ROOT/scripts/garage.py"
+
+echo "==> Checking Python syntax"
+python3 -B -c 'import ast, sys; ast.parse(open(sys.argv[1], encoding="utf-8").read(), filename=sys.argv[1])' "$GARAGE_PY"
+if [ -x /usr/bin/python3 ]; then
+  /usr/bin/python3 -B -c 'import ast, sys; ast.parse(open(sys.argv[1], encoding="utf-8").read(), filename=sys.argv[1])' "$GARAGE_PY"
+  echo "  ok: syntax valid on python3 and /usr/bin/python3"
+else
+  echo "  ok: syntax valid on python3"
+fi
+
+echo "==> Checking JSON manifests"
+for f in \
+  "$ROOT/package.json" \
+  "$ROOT/plugin.json" \
+  "$ROOT/.claude-plugin/plugin.json" \
+  "$ROOT/.claude-plugin/marketplace.json" \
+  "$ROOT/.codex-plugin/plugin.json" \
+  "$ROOT/.agents/plugins/marketplace.json"; do
+  python3 -c 'import json, sys; json.load(open(sys.argv[1], encoding="utf-8"))' "$f"
+  echo "  ok: ${f#"$ROOT"/}"
+done
+
+echo "==> Checking skill frontmatter and directory name alignment"
+for skill_dir in "$ROOT"/skills/*; do
+  [ -d "$skill_dir" ] || continue
+  dir_name="$(basename "$skill_dir")"
+  skill_md="$skill_dir/SKILL.md"
+  [ -f "$skill_md" ] || { echo "Missing $skill_md" >&2; exit 1; }
+  fm_name="$(awk 'NR==1 && /^---$/ {in_fm=1; next} in_fm && /^---$/ {exit} in_fm && /^name:/ {sub(/^name:[ \t]*/, ""); print; exit}' "$skill_md")"
+  if [ "$fm_name" != "$dir_name" ]; then
+    echo "Mismatch in $skill_md: name='$fm_name' != dir='$dir_name'" >&2
+    exit 1
+  fi
+  echo "  ok: skills/$dir_name"
+done
+
+run_smoke_tests() {
+  local py_bin="$1"
+  local label="$2"
+  local tmp_dir
+  tmp_dir="$(mktemp -d)"
+
+  local fake_home="$tmp_dir/home"
+  local fake_garage="$tmp_dir/garage"
+  local fake_project="$tmp_dir/project"
+  mkdir -p "$fake_home" "$fake_project"
+  git -C "$fake_project" init -q
+
+  (
+    export HOME="$fake_home"
+    export GARAGE_HOME="$fake_garage"
+
+    "$py_bin" "$GARAGE_PY" init >/dev/null
+    [ -f "$fake_garage/provenance.json" ]
+    [ -f "$fake_garage/wiring.json" ]
+    [ -d "$fake_garage/.git" ]
+    grep -q "^wiring.json$" "$fake_garage/.gitignore"
+
+    mkdir -p "$fake_garage/skills/alpha" "$fake_garage/skills/beta" "$fake_garage/scripts"
+    cat > "$fake_garage/skills/alpha/SKILL.md" <<'EOF'
+---
+name: alpha
+description: "Alpha test skill."
+---
+
+Run `python3 scripts/audit.py` or `{baseDir}/../../scripts/helper.sh`.
+Also call `/old-beta` when needed.
+EOF
+
+    cat > "$fake_garage/skills/beta/SKILL.md" <<'EOF'
+---
+name: beta
+description: "Beta test skill."
+---
+
+See `alpha` and `/alpha` for details.
+EOF
+
+    echo '#!/bin/sh' > "$fake_garage/scripts/helper.sh"
+
+    cat <<'EOF' | "$py_bin" "$GARAGE_PY" provenance-set alpha
+{
+  "url": "https://github.com/example/skills",
+  "path": "skills/alpha",
+  "ref": "main",
+  "sha": "1111111111111111111111111111111111111111",
+  "license": "MIT",
+  "licensePath": "example-skills/LICENSE",
+  "state": "tracked",
+  "takenAt": "2026-12-08",
+  "companionsMissing": [],
+  "shellPointers": []
+}
+EOF
+
+    cat <<'EOF' | "$py_bin" "$GARAGE_PY" provenance-set beta
+{
+  "url": "https://github.com/example/skills",
+  "path": "skills/old-beta",
+  "ref": "main",
+  "sha": "1111111111111111111111111111111111111111",
+  "license": "MIT",
+  "licensePath": "example-skills/LICENSE",
+  "state": "tracked",
+  "takenAt": "2026-12-08",
+  "companionsMissing": [],
+  "shellPointers": []
+}
+EOF
+
+    # Test shell-pointers
+    sp_out="$("$py_bin" "$GARAGE_PY" shell-pointers alpha)"
+    echo "$sp_out" | grep -q "scripts/audit.py"
+
+    # Test shared-files
+    sf_out="$("$py_bin" "$GARAGE_PY" shared-files alpha)"
+    echo "$sf_out" | grep -q -- "->  scripts"
+
+    # Test stale-name detection and rewrite
+    stale_out="$("$py_bin" "$GARAGE_PY" find-mentions)"
+    echo "$stale_out" | grep -q "old-beta  (parked as beta)"
+    echo "$stale_out" | "$py_bin" "$GARAGE_PY" rewrite-mentions
+    grep -q "/beta" "$fake_garage/skills/alpha/SKILL.md"
+
+    # Test commit + checkpoint + history + wiring.json gitignore isolation
+    "$py_bin" "$GARAGE_PY" commit "park: alpha and beta" >/dev/null
+    echo "local tweak" >> "$fake_garage/skills/alpha/SKILL.md"
+    "$py_bin" "$GARAGE_PY" checkpoint alpha >/dev/null
+    "$py_bin" "$GARAGE_PY" history alpha | grep -q "edit: local changes to alpha"
+
+    # Test user + project wiring with --exclude (and confirm git status stays clean!)
+    "$py_bin" "$GARAGE_PY" wire alpha --scope user --harness all >/dev/null
+    "$py_bin" "$GARAGE_PY" wire alpha --scope project --harness all --project "$fake_project" --exclude >/dev/null
+    [ -z "$(git -C "$fake_garage" status --porcelain)" ]
+    "$py_bin" "$GARAGE_PY" wires alpha | grep -q "ok"
+    [ -L "$fake_home/.claude/skills/alpha" ]
+    [ -L "$fake_home/.agents/skills/alpha" ]
+    [ -L "$fake_home/.gemini/config/skills/alpha" ]
+    [ -L "$fake_home/.config/opencode/skills/alpha" ]
+    [ -L "$fake_project/.claude/skills/alpha" ]
+    [ -L "$fake_project/.agents/skills/alpha" ]
+    [ -L "$fake_project/.opencode/skills/alpha" ]
+    grep -q "^\.claude/skills/alpha$" "$fake_project/.git/info/exclude"
+    grep -q "^\.agents/skills/alpha$" "$fake_project/.git/info/exclude"
+    grep -q "^\.opencode/skills/alpha$" "$fake_project/.git/info/exclude"
+
+    # Test missing-wire detection and --prune
+    rm "$fake_project/.opencode/skills/alpha"
+    "$py_bin" "$GARAGE_PY" wires alpha | grep -q "missing"
+    "$py_bin" "$GARAGE_PY" unwire alpha --prune >/dev/null
+    ! "$py_bin" "$GARAGE_PY" wires alpha | grep -q "\.opencode/skills/alpha"
+    "$py_bin" "$GARAGE_PY" wire alpha --scope project --harness opencode --project "$fake_project" --exclude >/dev/null
+
+    # Test rebadge-wires
+    mv "$fake_garage/skills/alpha" "$fake_garage/skills/alpha-two"
+    "$py_bin" "$GARAGE_PY" rebadge-wires alpha alpha-two >/dev/null
+    [ ! -L "$fake_home/.claude/skills/alpha" ]
+    [ -L "$fake_home/.claude/skills/alpha-two" ]
+    [ -L "$fake_home/.config/opencode/skills/alpha-two" ]
+    [ -L "$fake_project/.agents/skills/alpha-two" ]
+    [ -L "$fake_project/.opencode/skills/alpha-two" ]
+    grep -q "^\.agents/skills/alpha-two$" "$fake_project/.git/info/exclude"
+    grep -q "^\.opencode/skills/alpha-two$" "$fake_project/.git/info/exclude"
+
+    # Test unwire + provenance-delete
+    "$py_bin" "$GARAGE_PY" unwire alpha-two --all >/dev/null
+    [ ! -L "$fake_home/.claude/skills/alpha-two" ]
+    [ ! -L "$fake_home/.config/opencode/skills/alpha-two" ]
+    [ ! -L "$fake_project/.agents/skills/alpha-two" ]
+    [ ! -L "$fake_project/.opencode/skills/alpha-two" ]
+    ! grep -q "alpha-two" "$fake_project/.git/info/exclude"
+    "$py_bin" "$GARAGE_PY" provenance-delete alpha-two
+  )
+  rm -rf "$tmp_dir"
+  echo "  ok: smoke tests passed ($label)"
+}
+
+echo "==> Running isolated smoke tests for scripts/garage.py"
+run_smoke_tests python3 "$(python3 --version)"
+if [ -x /usr/bin/python3 ] && [ "$(command -v python3)" != "/usr/bin/python3" ]; then
+  run_smoke_tests /usr/bin/python3 "$(/usr/bin/python3 --version)"
+fi
+
+if command -v claude >/dev/null 2>&1; then
+  echo "==> Validating Claude Code plugin & marketplace"
+  claude plugin validate --strict "$ROOT"
+  claude plugin validate --strict "$ROOT/.claude-plugin/marketplace.json"
+else
+  echo "==> Skipping Claude Code validation (claude not on PATH)"
+fi
+
+if command -v agy >/dev/null 2>&1; then
+  echo "==> Validating Antigravity plugin"
+  agy_status=0
+  agy_out="$(agy plugin validate --json "$ROOT")" || agy_status=$?
+  python3 - "$agy_status" "$agy_out" <<'PY'
+import json, sys
+
+exit_code = int(sys.argv[1])
+raw = sys.argv[2]
+try:
+    report = json.loads(raw)
+except json.JSONDecodeError:
+    if raw:
+        print(raw, file=sys.stderr)
+    sys.exit(exit_code or 1)
+
+# Allow root AGENTS.md (repo contributor instructions, not a plugin rule).
+unexpected = [
+    f for f in report.get("findings", [])
+    if f.get("severity") in ("error", "warning")
+    and not (f.get("severity") == "warning" and f.get("file") == "AGENTS.md")
+]
+if exit_code != 0 or unexpected:
+    for f in unexpected:
+        sev = f.get("severity", "error")
+        path = f.get("file", "")
+        msg = f.get("message", "")
+        print(f"  {sev}: {path}: {msg}", file=sys.stderr)
+    sys.exit(exit_code or 1)
+
+skills = report.get("components", {}).get("skills", 0)
+print(f"  ok: Antigravity plugin valid (skills: {skills})")
+PY
+else
+  echo "==> Skipping Antigravity validation (agy not on PATH)"
+fi
+
+if command -v codex >/dev/null 2>&1; then
+  echo "==> Validating Codex marketplace & plugin install (isolated CODEX_HOME)"
+  CODEX_TMP="$(mktemp -d)"
+  trap 'rm -rf "$CODEX_TMP"' EXIT
+  CODEX_HOME="$CODEX_TMP" codex plugin marketplace add "$ROOT" >/dev/null
+  CODEX_HOME="$CODEX_TMP" codex plugin list | grep -q "garage@garage-marketplace"
+  CODEX_HOME="$CODEX_TMP" codex plugin add garage@garage-marketplace >/dev/null
+  CODEX_HOME="$CODEX_TMP" codex plugin list | grep -q "installed"
+  rm -rf "$CODEX_TMP"
+  echo "  ok: Codex marketplace discovery and plugin install passed"
+else
+  echo "==> Skipping Codex validation (codex not on PATH)"
+fi
+
+if command -v opencode >/dev/null 2>&1; then
+  echo "==> Validating OpenCode plugin loading (isolated server)"
+  OC_TMP="$(mktemp -d)"
+  OC_PORT="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')"
+  cat > "$OC_TMP/opencode.json" <<EOF
+{
+  "\$schema": "https://opencode.ai/config.json",
+  "plugins": ["$ROOT"]
+}
+EOF
+  OPENCODE_SERVER_PASSWORD=validate-test OPENCODE_CONFIG="$OC_TMP/opencode.json" \
+    opencode serve --port "$OC_PORT" >"$OC_TMP/server.log" 2>&1 &
+  OC_PID=$!
+  cleanup_oc() {
+    kill "$OC_PID" 2>/dev/null || true
+    wait "$OC_PID" 2>/dev/null || true
+    rm -rf "$OC_TMP"
+  }
+  trap cleanup_oc EXIT
+  for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
+    curl -sf -u opencode:validate-test "http://127.0.0.1:$OC_PORT/api/plugin" >/dev/null 2>&1 && break
+    sleep 0.2
+  done
+  sleep 0.5
+  curl -sf -u opencode:validate-test "http://127.0.0.1:$OC_PORT/api/plugin" | python3 -c '
+import json, sys
+plugins = {p["id"]: p["state"]["status"] for p in json.load(sys.stdin)["data"]}
+status = plugins.get("garage")
+assert status == "active", f"garage plugin not active: {status}"
+'
+  curl -sf -u opencode:validate-test "http://127.0.0.1:$OC_PORT/api/skill" | python3 -c '
+import json, sys
+names = {s["id"] for s in json.load(sys.stdin)["data"]}
+expected = {"garage:park-it", "garage:wire-it", "garage:service-it", "garage:rebadge-it", "garage:unpark-it", "garage:tune-it", "garage:drive-it-out"}
+missing = expected - names
+assert not missing, f"Missing OpenCode skills: {missing}"
+'
+  curl -sf -u opencode:validate-test "http://127.0.0.1:$OC_PORT/api/command" | python3 -c '
+import json, sys
+names = {c["name"] for c in json.load(sys.stdin)["data"]}
+expected = {"garage:park-it", "garage:wire-it", "garage:service-it", "garage:rebadge-it", "garage:unpark-it", "garage:tune-it", "garage:drive-it-out"}
+missing = expected - names
+assert not missing, f"Missing OpenCode commands: {missing}"
+'
+  cleanup_oc
+  trap - EXIT
+  echo "  ok: OpenCode plugin active with all 7 garage:* skills and commands"
+else
+  echo "==> Skipping OpenCode validation (opencode not on PATH)"
+fi
+
+echo "==> All checks passed!"
