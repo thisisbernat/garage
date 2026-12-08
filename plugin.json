@@ -1,0 +1,18 @@
+{
+  "$schema": "https://antigravity.google/schemas/v1/plugin.json",
+  "name": "garage",
+  "displayName": "Garage",
+  "version": "0.1.0",
+  "description": "A local garage for parking, wiring, servicing, tuning, and driving out third-party agent skills across Claude Code, Codex, Antigravity, and OpenCode.",
+  "author": {
+    "name": "Bernat Escarrà",
+    "url": "https://github.com/thisisbernat"
+  },
+  "homepage": "https://github.com/thisisbernat/garage",
+  "repository": "https://github.com/thisisbernat/garage",
+  "suggestedPrompts": [
+    "Park a skill from a GitHub URL into my garage",
+    "Service my parked skills to pull upstream updates",
+    "Tune a parked skill for my active harness"
+  ]
+}

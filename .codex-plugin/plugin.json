@@ -1,0 +1,27 @@
+{
+  "name": "garage",
+  "version": "0.1.0",
+  "description": "A local garage for parking, wiring, servicing, tuning, and driving out third-party agent skills across Claude Code, Codex, Antigravity, and OpenCode.",
+  "author": {
+    "name": "Bernat Escarrà"
+  },
+  "homepage": "https://github.com/thisisbernat/garage",
+  "repository": "https://github.com/thisisbernat/garage",
+  "license": "MIT",
+  "skills": "./skills/",
+  "interface": {
+    "displayName": "Garage",
+    "shortDescription": "Park, wire, service, tune, and drive out agent skills",
+    "longDescription": "Keep third-party agent skills in one local garage (~/.garage) with pinned commits, licenses, and symlink wiring across Claude Code, Codex, Antigravity, and OpenCode.",
+    "developerName": "Bernat Escarrà",
+    "category": "Engineering",
+    "capabilities": [
+      "Read",
+      "Write"
+    ],
+    "defaultPrompt": [
+      "Park a skill from a GitHub URL into my garage.",
+      "Service my parked skills to bring in upstream updates."
+    ]
+  }
+}

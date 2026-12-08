@@ -1,0 +1,21 @@
+{
+  "$schema": "https://json.schemastore.org/claude-code-plugin-manifest.json",
+  "name": "garage",
+  "version": "0.1.0",
+  "description": "A local garage for parking, wiring, servicing, tuning, and driving out third-party agent skills across Claude Code, Codex, Antigravity, and OpenCode.",
+  "author": {
+    "name": "Bernat Escarrà"
+  },
+  "homepage": "https://github.com/thisisbernat/garage",
+  "repository": "https://github.com/thisisbernat/garage",
+  "license": "MIT",
+  "keywords": [
+    "skills",
+    "garage",
+    "plugins",
+    "claude-code",
+    "codex",
+    "antigravity",
+    "opencode"
+  ]
+}

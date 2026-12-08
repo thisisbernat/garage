@@ -1,0 +1,16 @@
+{
+  "$schema": "https://json.schemastore.org/claude-code-marketplace.json",
+  "name": "garage-marketplace",
+  "description": "Park, wire, service, tune, and drive out third-party agent skills from one local garage.",
+  "owner": {
+    "name": "Bernat Escarrà"
+  },
+  "plugins": [
+    {
+      "name": "garage",
+      "source": "./",
+      "description": "A local garage for parking, wiring, servicing, tuning, and driving out third-party agent skills across Claude Code, Codex, Antigravity, and OpenCode.",
+      "version": "0.1.0"
+    }
+  ]
+}
