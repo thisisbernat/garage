@@ -3,16 +3,32 @@
 # falls back to python3 (>= 3.9), or prints a one-line curl install hint for uv.
 set -eu
 
-SOURCE="$0"
-while [ -L "$SOURCE" ]; do
-  DIR="$(CDPATH= cd -- "$(dirname -- "$SOURCE")" && pwd)"
-  LINK="$(readlink "$SOURCE")"
-  case "$LINK" in
-    /*) SOURCE="$LINK" ;;
-    *)  SOURCE="$DIR/$LINK" ;;
-  esac
-done
-SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$SOURCE")" && pwd)"
+resolve_path() {
+  target="$1"
+  depth=0
+  while [ -L "$target" ]; do
+    depth=$((depth + 1))
+    if [ "$depth" -gt 40 ]; then
+      return 1
+    fi
+    dir="$(CDPATH= cd -- "$(dirname -- "$target")" 2>/dev/null && pwd -P)" || return 1
+    link="$(readlink "$target" 2>/dev/null)" || return 1
+    case "$link" in
+      /*) target="$link" ;;
+      *)  target="$dir/$link" ;;
+    esac
+  done
+  dir="$(CDPATH= cd -- "$(dirname -- "$target")" 2>/dev/null && pwd -P)" || return 1
+  base="${target##*/}"
+  if [ "$dir" = "/" ]; then
+    printf '/%s\n' "$base"
+  else
+    printf '%s/%s\n' "$dir" "$base"
+  fi
+}
+
+RESOLVED_SOURCE="$(resolve_path "$0")"
+SCRIPT_DIR="$(dirname -- "$RESOLVED_SOURCE")"
 GARAGE_PY="$SCRIPT_DIR/garage.py"
 
 find_uv() {
@@ -37,9 +53,10 @@ find_uv() {
 
 is_usable_python3() {
   py="$1"
+  resolved_py="$(resolve_path "$py")" || return 1
   # On macOS, /usr/bin/python3 is an Xcode CLT stub that opens a GUI dialog
   # if CLT is not installed; skip it unless xcode-select confirms CLT exists.
-  if [ "$py" = "/usr/bin/python3" ] && [ "$(uname -s)" = "Darwin" ]; then
+  if [ "$resolved_py" = "/usr/bin/python3" ] && [ "$(uname -s)" = "Darwin" ]; then
     if ! xcode-select -p >/dev/null 2>&1; then
       return 1
     fi

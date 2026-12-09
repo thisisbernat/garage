@@ -375,11 +375,91 @@ def cmd_detect_harnesses(args: argparse.Namespace) -> None:
         )
 
 
+_UV_RUN_VALUE_OPTS = frozenset(
+    {
+        "-w",
+        "--with",
+        "--with-editable",
+        "--with-requirements",
+        "-p",
+        "--python",
+        "--group",
+        "--no-group",
+        "--only-group",
+        "--extra",
+        "--no-extra",
+        "--from",
+        "--package",
+        "--env-file",
+        "--directory",
+        "--project",
+        "--cache-dir",
+        "--config-file",
+        "--index",
+        "--default-index",
+        "--extra-index-url",
+        "--index-url",
+        "-f",
+        "--find-links",
+        "-C",
+        "--config-setting",
+        "--python-platform",
+        "--exclude-newer",
+        "--link-mode",
+        "--color",
+    }
+)
+_PLAIN_RUNNER_RE = re.compile(
+    r"""(?<![\w./-])(?:python3|python|node|bash|sh|ruby|perl)[ \t]+([^\s`'";|&()\[\]]*/[^\s`'";|&()\[\]]*)"""
+)
+_UV_RUN_RE = re.compile(r"""(?<![\w./-])uv[ \t]+run(?=[ \t])""")
+_UV_SEG_RE = re.compile(r"""[^`'";|&()\[\]]*""")
+_UV_TOKEN_RE = re.compile(r"\S+")
+_UV_FLAG_RE = re.compile(r"^--?[A-Za-z0-9-]+(?:=.*)?$")
+
+
+def _find_uv_run_pointers(line: str) -> tuple[list[tuple[int, str]], list[tuple[int, int]]]:
+    matches: list[tuple[int, str]] = []
+    consumed_spans: list[tuple[int, int]] = []
+    for m in _UV_RUN_RE.finditer(line):
+        seg = _UV_SEG_RE.match(line, m.end())
+        if not seg:
+            continue
+        tokens = list(_UV_TOKEN_RE.finditer(seg.group(0)))
+        i = 0
+        opt_end = m.end()
+        while i < len(tokens):
+            tok_m = tokens[i]
+            tok = tok_m.group(0)
+            if tok == "--":
+                opt_end = m.end() + tok_m.end()
+                i += 1
+                break
+            if tok in _UV_RUN_VALUE_OPTS:
+                if i + 1 < len(tokens):
+                    opt_end = m.end() + tokens[i + 1].end()
+                else:
+                    opt_end = m.end() + tok_m.end()
+                i += 2
+                continue
+            if _UV_FLAG_RE.match(tok):
+                opt_end = m.end() + tok_m.end()
+                i += 1
+                continue
+            break
+        if opt_end > m.end():
+            consumed_spans.append((m.start(), opt_end))
+        if i < len(tokens):
+            cmd_tok = tokens[i]
+            path = cmd_tok.group(0)
+            if "/" in path:
+                matches.append((m.start(), path))
+                consumed_spans.append((m.start(), m.end() + cmd_tok.end()))
+    return matches, consumed_spans
+
+
 def cmd_shell_pointers(args: argparse.Namespace) -> None:
     home = garage_home()
-    runner_re = re.compile(
-        r"""(?<![\w./-])(?:python3|python|node|bash|sh|ruby|perl|uv[ \t]+run(?:[ \t]+(?:(?:--with|--python|-p|--group|--extra|--from)[ \t]+[^\s`'";|&()\[\]]+|--?[A-Za-z0-9-]+(?:=[^\s`'";|&()\[\]]+)?))*)[ \t]+([^\s`'";|&()\[\]]*/[^\s`'";|&()\[\]]*)"""
-    )
     dotslash_re = re.compile(r"""(?<![\w./-])(\./[^\s`'";|&()\[\]]*/[^\s`'";|&()\[\]]*)""")
     anchor_re = re.compile(r"^[\$\{<~/]")
     dotslash_anchor_re = re.compile(r"^\./[\$\{<~/]")
@@ -394,8 +474,14 @@ def cmd_shell_pointers(args: argparse.Namespace) -> None:
             except OSError:
                 continue
             for lineno, line in enumerate(lines, start=1):
-                for m in runner_re.finditer(line):
-                    path = m.group(1)
+                uv_matches, consumed_spans = _find_uv_run_pointers(line)
+                runner_matches = list(uv_matches)
+                for m in _PLAIN_RUNNER_RE.finditer(line):
+                    if any(start <= m.start() < end for start, end in consumed_spans):
+                        continue
+                    runner_matches.append((m.start(), m.group(1)))
+                runner_matches.sort(key=lambda item: item[0])
+                for _, path in runner_matches:
                     if not anchor_re.match(path):
                         print(f"{rel}:{lineno}  {path}")
                 for m in dotslash_re.finditer(line):
@@ -965,7 +1051,7 @@ def cmd_check_frontmatter(args: argparse.Namespace) -> None:
             break
     if not fm_name:
         raise SystemExit(f"{skill_md}: missing 'name:' field in frontmatter")
-    dir_name = skill_md.parent.name
+    dir_name = Path(os.path.abspath(skill_md)).parent.name
     if fm_name != dir_name:
         raise SystemExit(f"{skill_md}: frontmatter name '{fm_name}' != directory name '{dir_name}'")
     print(f"ok: {skill_md} (name: {fm_name})")

@@ -76,7 +76,7 @@ description: "Alpha test skill."
 ---
 
 Run `python3 scripts/audit.py`, `uv run --with pyyaml scripts/check.py`, or `{baseDir}/../../scripts/helper.sh`.
-Ignore `uv run pytest tests/test_alpha.py`.
+Ignore `uv run pytest tests/test_alpha.py` and `uv run --with ./local/pkg pytest tests/test_alpha.py`.
 Also call `/old-beta` when needed.
 EOF
 
@@ -121,15 +121,27 @@ EOF
 }
 EOF
 
-    # Test check-frontmatter
+    # Test check-frontmatter (absolute and relative paths)
     "${cmd[@]}" check-frontmatter "$fake_garage/skills/alpha" >/dev/null
     "${cmd[@]}" check-frontmatter "$fake_garage/skills/alpha/SKILL.md" >/dev/null
+    (
+      cd "$fake_garage/skills/alpha"
+      "${cmd[@]}" check-frontmatter . >/dev/null
+      "${cmd[@]}" check-frontmatter SKILL.md >/dev/null
+    )
 
-    # Test shell-pointers (python3 + uv run, excluding non-script commands)
+    # Test shell-pointers (python3 + uv run, excluding non-script commands and option values)
     sp_out="$("${cmd[@]}" shell-pointers alpha)"
     echo "$sp_out" | grep -q "scripts/audit.py"
     echo "$sp_out" | grep -q "scripts/check.py"
-    ! echo "$sp_out" | grep -q "tests/test_alpha.py"
+    if echo "$sp_out" | grep -q "tests/test_alpha.py"; then
+      echo "Unexpected shell-pointer match for tests/test_alpha.py: $sp_out" >&2
+      exit 1
+    fi
+    if echo "$sp_out" | grep -q "./local/pkg"; then
+      echo "Unexpected shell-pointer match for ./local/pkg: $sp_out" >&2
+      exit 1
+    fi
 
     # Test shared-files
     sf_out="$("${cmd[@]}" shared-files alpha)"
@@ -167,7 +179,10 @@ EOF
     rm "$fake_project/.opencode/skills/alpha"
     "${cmd[@]}" wires alpha | grep -q "missing"
     "${cmd[@]}" unwire alpha --prune >/dev/null
-    ! "${cmd[@]}" wires alpha | grep -q "\.opencode/skills/alpha"
+    if "${cmd[@]}" wires alpha | grep -q "\.opencode/skills/alpha"; then
+      echo "Expected .opencode/skills/alpha wire to be pruned" >&2
+      exit 1
+    fi
     "${cmd[@]}" wire alpha --scope project --harness opencode --project "$fake_project" --exclude >/dev/null
 
     # Test rebadge-wires
@@ -187,7 +202,10 @@ EOF
     [ ! -L "$fake_home/.config/opencode/skills/alpha-two" ]
     [ ! -L "$fake_project/.agents/skills/alpha-two" ]
     [ ! -L "$fake_project/.opencode/skills/alpha-two" ]
-    ! grep -q "alpha-two" "$fake_project/.git/info/exclude"
+    if grep -q "alpha-two" "$fake_project/.git/info/exclude"; then
+      echo "Expected alpha-two entries to be removed from .git/info/exclude" >&2
+      exit 1
+    fi
     "${cmd[@]}" provenance-delete alpha-two
   )
   rm -rf "$tmp_dir"
@@ -216,11 +234,13 @@ fi
 # Test scripts/garage python3 fallback with uv hidden from PATH and HOME.
 FALLBACK_TMP="$(mktemp -d)"
 mkdir -p "$FALLBACK_TMP/bin" "$FALLBACK_TMP/home"
-for tool in sh dirname readlink uname cat git python3 mktemp mkdir grep rm mv; do
+for tool in sh dirname readlink uname cat git mktemp mkdir grep rm mv; do
   if tool_path="$(command -v "$tool" 2>/dev/null)"; then
     ln -sf "$tool_path" "$FALLBACK_TMP/bin/$tool"
   fi
 done
+FALLBACK_PY="$(python3 -c 'import sys; print(sys.executable)')"
+ln -sf "$FALLBACK_PY" "$FALLBACK_TMP/bin/python3"
 if [ -x /usr/bin/xcode-select ]; then
   ln -sf /usr/bin/xcode-select "$FALLBACK_TMP/bin/xcode-select"
 fi
@@ -230,6 +250,28 @@ fi
   run_smoke_tests "scripts/garage fallback ($(python3 --version))" "$GARAGE_BIN"
 )
 rm -rf "$FALLBACK_TMP"
+
+# On macOS, verify symlinked /usr/bin/python3 is still skipped when xcode-select fails.
+if [ "$(uname -s)" = "Darwin" ] && [ -x /usr/bin/python3 ]; then
+  STUB_TMP="$(mktemp -d)"
+  mkdir -p "$STUB_TMP/bin" "$STUB_TMP/home"
+  for tool in sh dirname readlink uname cat; do
+    if tool_path="$(command -v "$tool" 2>/dev/null)"; then
+      ln -sf "$tool_path" "$STUB_TMP/bin/$tool"
+    fi
+  done
+  ln -sf /usr/bin/python3 "$STUB_TMP/bin/python3"
+  printf '#!/bin/sh\nexit 2\n' > "$STUB_TMP/bin/xcode-select"
+  chmod +x "$STUB_TMP/bin/xcode-select"
+  stub_status=0
+  stub_out="$(PATH="$STUB_TMP/bin" HOME="$STUB_TMP/home" XDG_BIN_HOME="" "$GARAGE_BIN" home 2>&1)" || stub_status=$?
+  rm -rf "$STUB_TMP"
+  if [ "$stub_status" -ne 127 ]; then
+    echo "Expected symlinked /usr/bin/python3 to be skipped without CLT (exit 127); got status=$stub_status output=$stub_out" >&2
+    exit 1
+  fi
+  echo "  ok: scripts/garage skips symlinked /usr/bin/python3 when xcode-select fails"
+fi
 
 # Test missing-runtime error message (neither uv nor python3 available).
 NORUN_TMP="$(mktemp -d)"
