@@ -158,10 +158,26 @@ EOF
 
     # Test validate-skill, sidecars, and skill-state
     "$py_bin" "$GARAGE_PY" validate-skill alpha >/dev/null
+
+    # Malformed frontmatter must fail validation even without PyYAML
+    local bad_skill="$tmp_dir/bad-skill"
+    mkdir -p "$bad_skill"
+    printf -- '---\nname: bad-skill\ndescription: "unterminated\n---\n' > "$bad_skill/SKILL.md"
+    ! "$py_bin" "$GARAGE_PY" validate-skill "$bad_skill" >/dev/null 2>&1
+    printf -- "---\nname: bad-skill\ndescription: 'unterminated\n---\n" > "$bad_skill/SKILL.md"
+    ! "$py_bin" "$GARAGE_PY" validate-skill "$bad_skill" >/dev/null 2>&1
+    printf -- '---\nname: bad-skill\ndescription: "ok"\nnot valid yaml line\n---\n' > "$bad_skill/SKILL.md"
+    ! "$py_bin" "$GARAGE_PY" validate-skill "$bad_skill" >/dev/null 2>&1
+    printf -- '---\nname: bad-skill\nname: bad-skill\ndescription: "ok"\n---\n' > "$bad_skill/SKILL.md"
+    ! "$py_bin" "$GARAGE_PY" validate-skill "$bad_skill" >/dev/null 2>&1
+
     mkdir -p "$fake_garage/skills/alpha/agents"
     echo "interface: {}" > "$fake_garage/skills/alpha/agents/openai.yaml"
     "$py_bin" "$GARAGE_PY" sidecars alpha --for claude | grep -q "agents/openai.yaml.*kept"
     "$py_bin" "$GARAGE_PY" sidecars alpha --for codex | grep -q "agents/openai.yaml.*kept"
+    # Deleting Codex symlinks on disk (without unwire) must stop blocking cleanup
+    rm "$fake_home/.agents/skills/alpha" "$fake_project/.agents/skills/alpha"
+    "$py_bin" "$GARAGE_PY" sidecars alpha --for claude | grep -q "agents/openai.yaml.*removable"
     "$py_bin" "$GARAGE_PY" unwire alpha --all >/dev/null
     "$py_bin" "$GARAGE_PY" sidecars alpha --for claude | grep -q "agents/openai.yaml.*removable"
     "$py_bin" "$GARAGE_PY" sidecars alpha --for portable | grep -q "agents/openai.yaml.*kept"
@@ -172,7 +188,24 @@ EOF
     rm -rf "$fake_garage/skills/alpha/agents"
     sed 's/^name: alpha$/name: alpha-renamed/' "$fake_garage/skills/alpha/SKILL.md" > "$tmp_dir/renamed.md"
     mv "$tmp_dir/renamed.md" "$fake_garage/skills/alpha/SKILL.md"
+    # Bare parked name must not be shadowed by a matching folder in cwd
+    mkdir -p "$fake_project/alpha"
+    echo "unrelated project file" > "$fake_project/alpha/README.md"
+    [ "$(cd "$fake_project" && "$py_bin" "$GARAGE_PY" skill-state alpha "$base_alpha")" = "tracked" ]
+    rm -rf "$fake_project/alpha"
+    # Directory symlinks, dangling symlinks, and /dev/zero symlinks are compared by target without following
+    ln -s "$tmp_dir" "$fake_garage/skills/alpha/dir-link"
+    [ "$("$py_bin" "$GARAGE_PY" skill-state alpha "$base_alpha")" = "forked" ]
+    ln -s "$fake_project" "$base_alpha/dir-link"
+    [ "$("$py_bin" "$GARAGE_PY" skill-state alpha "$base_alpha")" = "forked" ]
+    ln -sfn "$tmp_dir" "$base_alpha/dir-link"
+    ln -s "/nonexistent/dangling" "$fake_garage/skills/alpha/dangling-link"
+    ln -s "/nonexistent/dangling" "$base_alpha/dangling-link"
+    ln -s "/dev/zero" "$fake_garage/skills/alpha/zero-link"
+    ln -s "/dev/zero" "$base_alpha/zero-link"
     [ "$("$py_bin" "$GARAGE_PY" skill-state alpha "$base_alpha")" = "tracked" ]
+    rm "$fake_garage/skills/alpha/dir-link" "$fake_garage/skills/alpha/dangling-link" "$fake_garage/skills/alpha/zero-link"
+    rm "$base_alpha/dir-link" "$base_alpha/dangling-link" "$base_alpha/zero-link"
     # Editing instructions flips state to forked
     echo "instruction edit" >> "$fake_garage/skills/alpha/SKILL.md"
     [ "$("$py_bin" "$GARAGE_PY" skill-state alpha "$base_alpha")" = "forked" ]

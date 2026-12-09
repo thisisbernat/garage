@@ -7,6 +7,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 from pathlib import Path
@@ -946,24 +947,38 @@ def cmd_provenance_delete_shared(args: argparse.Namespace) -> None:
         write_provenance(prov)
 
 
+def is_explicit_path(target: str) -> bool:
+    return (
+        target in (".", "..")
+        or target.startswith(("~", "/", "./", "../"))
+        or "/" in target
+        or (os.sep != "/" and os.sep in target)
+    )
+
+
 def resolve_skill_dir(target: str) -> tuple[Path, str | None]:
     home_skills = (garage_home() / "skills").resolve()
-    as_path = expand_tilde(target)
-    if as_path.is_dir():
+    if is_explicit_path(target):
+        as_path = expand_tilde(target)
+        if not as_path.is_dir():
+            raise SystemExit(f"Skill directory not found: {target}")
         resolved = as_path.resolve()
-        parked_name: str | None = None
-        if resolved.parent == home_skills:
-            parked_name = resolved.name
+        parked_name: str | None = resolved.name if resolved.parent == home_skills else None
         return resolved, parked_name
     parked = home_skills / target
     if parked.is_dir():
         return parked.resolve(), target
-    raise SystemExit(f"Skill or directory not found: {target}")
+    raise SystemExit(
+        f"Parked skill not found: {target} (pass an explicit path like ./{target} for a local directory)"
+    )
 
 
 def wired_harnesses_for(skill: str) -> set[str]:
     harnesses: set[str] = set()
     for w in read_wiring().get(skill, []):
+        status, _ = wire_status(skill, w)
+        if status != "ok":
+            continue
         p = str(expand_tilde(w["path"])).replace("\\", "/")
         scope = w.get("scope", "user")
         if "/.claude/skills/" in p:
@@ -1018,31 +1033,85 @@ def cmd_sidecars(args: argparse.Namespace) -> None:
         print(f"{item['path']}\t{item['owner']}\t{status}")
 
 
-def normalize_skill_md_for_state(data: bytes) -> bytes:
-    try:
-        text = data.decode("utf-8")
-    except UnicodeDecodeError:
-        return data
-    lines = text.splitlines(keepends=True)
-    if not lines or lines[0].strip() != "---":
-        return data
-    out = [lines[0]]
-    in_fm = True
-    for line in lines[1:]:
-        if in_fm and line.strip() == "---":
-            in_fm = False
+STREAM_CHUNK_SIZE = 65536
+MAX_FRONTMATTER_BYTES = 262144
+
+
+def read_normalized_frontmatter(fh: Any) -> bytes | None:
+    """Read opening YAML frontmatter (omitting name:) from a binary file handle.
+
+    Leaves the file handle positioned at the start of the body. Returns None and
+    rewinds to 0 if the file has no valid opening/closing '---' frontmatter within
+    MAX_FRONTMATTER_BYTES.
+    """
+    first = fh.readline(STREAM_CHUNK_SIZE)
+    if first.strip() != b"---":
+        fh.seek(0)
+        return None
+    total = len(first)
+    out = [first]
+    while total < MAX_FRONTMATTER_BYTES:
+        line = fh.readline(STREAM_CHUNK_SIZE)
+        if not line or (len(line) == STREAM_CHUNK_SIZE and not line.endswith(b"\n")):
+            fh.seek(0)
+            return None
+        total += len(line)
+        if line.strip() == b"---":
             out.append(line)
-            continue
-        if in_fm and re.match(r"^name:[ \t]*", line):
-            continue
-        out.append(line)
-    return "".join(out).encode("utf-8")
+            return b"".join(out)
+        if not re.match(rb"^name:[ \t]*", line):
+            out.append(line)
+    fh.seek(0)
+    return None
+
+
+def streams_equal(fh1: Any, fh2: Any) -> bool:
+    while True:
+        c1 = fh1.read(STREAM_CHUNK_SIZE)
+        c2 = fh2.read(STREAM_CHUNK_SIZE)
+        if c1 != c2:
+            return False
+        if not c1:
+            return True
+
+
+def entries_equal(local_path: Path, base_path: Path, ignore_frontmatter_name: bool) -> bool:
+    ls = os.lstat(local_path)
+    bs = os.lstat(base_path)
+    l_is_link = stat.S_ISLNK(ls.st_mode)
+    b_is_link = stat.S_ISLNK(bs.st_mode)
+    if l_is_link or b_is_link:
+        return l_is_link and b_is_link and os.readlink(local_path) == os.readlink(base_path)
+
+    if not stat.S_ISREG(ls.st_mode) or not stat.S_ISREG(bs.st_mode):
+        return stat.S_IFMT(ls.st_mode) == stat.S_IFMT(bs.st_mode) and ls.st_rdev == bs.st_rdev
+
+    if not ignore_frontmatter_name and ls.st_size != bs.st_size:
+        return False
+
+    with open(local_path, "rb") as f1, open(base_path, "rb") as f2:
+        if ignore_frontmatter_name:
+            fm1 = read_normalized_frontmatter(f1)
+            fm2 = read_normalized_frontmatter(f2)
+            if fm1 != fm2:
+                return False
+        return streams_equal(f1, f2)
 
 
 def tree_files(root: Path) -> dict[str, Path]:
     out: dict[str, Path] = {}
-    for dirpath, dirnames, filenames in os.walk(root):
-        dirnames[:] = [d for d in sorted(dirnames) if d != ".git"]
+    for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+        kept_dirs: list[str] = []
+        for d in sorted(dirnames):
+            if d == ".git":
+                continue
+            dpath = Path(dirpath) / d
+            if dpath.is_symlink():
+                rel = dpath.relative_to(root).as_posix()
+                out[rel] = dpath
+            else:
+                kept_dirs.append(d)
+        dirnames[:] = kept_dirs
         for fname in sorted(filenames):
             fpath = Path(dirpath) / fname
             rel = fpath.relative_to(root).as_posix()
@@ -1077,18 +1146,104 @@ def cmd_skill_state(args: argparse.Namespace) -> None:
         elif in_local and not in_base:
             diffs.append(f"added: {rel}")
         else:
-            lb = local_files[rel].read_bytes()
-            bb = base_files[rel].read_bytes()
-            if not args.raw and rel == "SKILL.md":
-                lb = normalize_skill_md_for_state(lb)
-                bb = normalize_skill_md_for_state(bb)
-            if lb != bb:
+            ignore_name = not args.raw and rel == "SKILL.md"
+            if not entries_equal(local_files[rel], base_files[rel], ignore_name):
                 diffs.append(f"modified: {rel}")
 
     print("forked" if diffs else "tracked")
     if args.verbose and diffs:
         for d in diffs:
             print(f"  {d}", file=sys.stderr)
+
+
+def parse_yaml_scalar(raw: str, skill_md: Path, lineno: int) -> str:
+    val = raw.strip()
+    if not val:
+        return ""
+    if val[0] == '"':
+        i = 1
+        chars: list[str] = []
+        closed = False
+        while i < len(val):
+            ch = val[i]
+            if ch == "\\":
+                if i + 1 >= len(val):
+                    raise SystemExit(f"{skill_md}:{lineno}: incomplete escape in double-quoted string")
+                chars.append(val[i + 1])
+                i += 2
+                continue
+            if ch == '"':
+                closed = True
+                i += 1
+                break
+            chars.append(ch)
+            i += 1
+        if not closed:
+            raise SystemExit(f"{skill_md}:{lineno}: unterminated double-quoted string in frontmatter")
+        trailing = val[i:].strip()
+        if trailing and not trailing.startswith("#"):
+            raise SystemExit(f"{skill_md}:{lineno}: unexpected trailing content after quoted string")
+        return "".join(chars)
+    if val[0] == "'":
+        i = 1
+        chars = []
+        closed = False
+        while i < len(val):
+            ch = val[i]
+            if ch == "'":
+                if i + 1 < len(val) and val[i + 1] == "'":
+                    chars.append("'")
+                    i += 2
+                    continue
+                closed = True
+                i += 1
+                break
+            chars.append(ch)
+            i += 1
+        if not closed:
+            raise SystemExit(f"{skill_md}:{lineno}: unterminated single-quoted string in frontmatter")
+        trailing = val[i:].strip()
+        if trailing and not trailing.startswith("#"):
+            raise SystemExit(f"{skill_md}:{lineno}: unexpected trailing content after quoted string")
+        return "".join(chars)
+    return val
+
+
+def parse_frontmatter_strict(fm_lines: list[str], skill_md: Path) -> dict[str, str]:
+    parsed_fields: dict[str, str] = {}
+    current_block_key: str | None = None
+    block_lines: dict[str, list[str]] = {}
+    block_scalar_re = re.compile(r"^[|>][+-]?[1-9]?(\s+#.*)?$")
+
+    for offset, line in enumerate(fm_lines, start=2):
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        if line.startswith("\t"):
+            raise SystemExit(f"{skill_md}:{offset}: tabs are not allowed for YAML indentation")
+        if line[0] == " ":
+            if current_block_key is None:
+                raise SystemExit(f"{skill_md}:{offset}: unexpected indented line in frontmatter")
+            block_lines.setdefault(current_block_key, []).append(stripped)
+            continue
+        m = re.match(r"^([a-zA-Z0-9_-]+):(?:\s+(.*)|\s*)$", line)
+        if not m:
+            raise SystemExit(f"{skill_md}:{offset}: invalid YAML frontmatter line: {line}")
+        key = m.group(1)
+        if key in parsed_fields:
+            raise SystemExit(f"{skill_md}:{offset}: duplicate frontmatter key '{key}'")
+        raw_val = (m.group(2) or "").strip()
+        if not raw_val or block_scalar_re.match(raw_val):
+            parsed_fields[key] = ""
+            current_block_key = key
+        else:
+            parsed_fields[key] = parse_yaml_scalar(raw_val, skill_md, offset)
+            current_block_key = None
+
+    for key, lines_list in block_lines.items():
+        if not parsed_fields.get(key):
+            parsed_fields[key] = "\n".join(lines_list)
+    return parsed_fields
 
 
 def cmd_validate_skill(args: argparse.Namespace) -> None:
@@ -1110,17 +1265,7 @@ def cmd_validate_skill(args: argparse.Namespace) -> None:
 
     fm_lines = lines[1:end_idx]
     fm_text = "\n".join(fm_lines)
-    parsed_fields: dict[str, str] = {}
-    for line in fm_lines:
-        stripped = line.strip()
-        if not stripped or stripped.startswith("#"):
-            continue
-        m = re.match(r"^([a-zA-Z0-9_-]+):\s*(.*)$", line)
-        if m:
-            val = m.group(2).strip()
-            if (val.startswith('"') and val.endswith('"')) or (val.startswith("'") and val.endswith("'")):
-                val = val[1:-1]
-            parsed_fields[m.group(1)] = val
+    parsed_fields = parse_frontmatter_strict(fm_lines, skill_md)
 
     try:
         import yaml  # type: ignore
@@ -1142,7 +1287,7 @@ def cmd_validate_skill(args: argparse.Namespace) -> None:
     expected = args.expect_name or target_dir.name
     if name != expected:
         raise SystemExit(f"{skill_md}: frontmatter name '{name}' does not match expected '{expected}'")
-    if not parsed_fields.get("description", ""):
+    if not parsed_fields.get("description", "").strip():
         raise SystemExit(f"{skill_md}: missing non-empty 'description:' in frontmatter")
 
     print(f"ok: {contract_tilde(target_dir)} (name={name})")

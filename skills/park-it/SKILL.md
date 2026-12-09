@@ -168,7 +168,7 @@ If step 3 placed a new shared directory, record it with `python3 "$GARAGE_PY" pr
 (`path` is the upstream repo-relative directory whose leaf name matches `$GARAGE/<shared-dir>` — `find-mentions` reads `path` to locate shared directories.)
 
 **Commit the raw park first, then apply approved adaptations**:
-1. If step 5 approved sidecar removal with no instruction edits, run `tune-it --remove` on `$GARAGE/skills/<name>` (leaves `state: "tracked"`), then commit once:
+1. If step 5 approved no instruction edits (no `tune-it` adaptation or stale-name rewrites): run `tune-it --remove` on `$GARAGE/skills/<name>` if sidecar removal was approved (leaves `state: "tracked"`), then commit once:
    ```sh
    python3 "$GARAGE_PY" commit "park: <name> @ <short-sha>"
    ```
