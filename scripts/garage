@@ -31,18 +31,47 @@ RESOLVED_SOURCE="$(resolve_path "$0")"
 SCRIPT_DIR="$(dirname -- "$RESOLVED_SOURCE")"
 GARAGE_PY="$SCRIPT_DIR/garage.py"
 
-find_uv() {
-  if command -v uv >/dev/null 2>&1; then
-    command -v uv
+is_usable_uv() {
+  uv_bin="$1"
+  ver_out="$("$uv_bin" --version 2>/dev/null)" || return 1
+  IFS=' 	' read -r prog ver _ <<EOF
+$ver_out
+EOF
+  [ "$prog" = "uv" ] || return 1
+  ver="${ver%%[-+]*}"
+  case "$ver" in
+    *.*.*) ;;
+    *) return 1 ;;
+  esac
+  maj="${ver%%.*}"
+  rest="${ver#*.}"
+  min="${rest%%.*}"
+  pat="${rest#*.}"
+  pat="${pat%%.*}"
+  case "$maj" in ''|*[!0-9]*) return 1 ;; esac
+  case "$min" in ''|*[!0-9]*) return 1 ;; esac
+  case "$pat" in ''|*[!0-9]*) return 1 ;; esac
+  if [ "$maj" -gt 0 ]; then
     return 0
   fi
-  if [ -n "${XDG_BIN_HOME:-}" ] && [ -x "$XDG_BIN_HOME/uv" ] && [ ! -d "$XDG_BIN_HOME/uv" ]; then
+  if [ "$min" -gt 4 ]; then
+    return 0
+  fi
+  [ "$min" -eq 4 ] && [ "$pat" -ge 19 ]
+}
+
+find_uv() {
+  if uv_path="$(command -v uv 2>/dev/null)" && is_usable_uv "$uv_path"; then
+    printf '%s\n' "$uv_path"
+    return 0
+  fi
+  if [ -n "${XDG_BIN_HOME:-}" ] && [ -x "$XDG_BIN_HOME/uv" ] && [ ! -d "$XDG_BIN_HOME/uv" ] && is_usable_uv "$XDG_BIN_HOME/uv"; then
     printf '%s\n' "$XDG_BIN_HOME/uv"
     return 0
   fi
   if [ -n "${HOME:-}" ]; then
     for candidate in "$HOME/.local/bin/uv" "$HOME/.cargo/bin/uv"; do
-      if [ -x "$candidate" ] && [ ! -d "$candidate" ]; then
+      if [ -x "$candidate" ] && [ ! -d "$candidate" ] && is_usable_uv "$candidate"; then
         printf '%s\n' "$candidate"
         return 0
       fi
@@ -73,7 +102,7 @@ if PY_BIN="$(command -v python3 2>/dev/null)" && is_usable_python3 "$PY_BIN"; th
 fi
 
 cat >&2 <<'EOF'
-garage: requires uv or python3 (>= 3.9), neither of which was found.
+garage: requires uv (>= 0.4.19) or python3 (>= 3.9), neither of which was found.
 Install uv (works with any Python, no system python3 needed):
   curl -LsSf https://astral.sh/uv/install.sh | sh
 EOF

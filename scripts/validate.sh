@@ -76,7 +76,7 @@ description: "Alpha test skill."
 ---
 
 Run `python3 scripts/audit.py`, `uv run --with pyyaml scripts/check.py`, `uv run --with 'rich' scripts/quoted.py`, `uv run --with "pyyaml" "scripts/quoted_path.py"`, `uv run --resolution lowest-direct scripts/res_space.py`, `uv run --resolution=lowest-direct scripts/res_eq.py`, `uv run check.py`, `uv run --script audit`, `uv run -s tool`, or `{baseDir}/../../scripts/helper.sh`.
-Ignore `uv run pytest tests/test_alpha.py`, `uv run --with ./local/pkg pytest tests/test_alpha.py`, and `uv run --with 'rich' pytest tests/test_alpha.py`.
+Ignore `uv run pytest tests/test_alpha.py`, `uv run --with ./local/pkg pytest tests/test_alpha.py`, `uv run --with 'rich' pytest tests/test_alpha.py`, `uv run https://example.com/check.py`, and `uv run --script https://example.com/remote`.
 Also call `/old-beta` when needed.
 EOF
 
@@ -144,6 +144,28 @@ description: "YAML Unicode escape test."
 ---
 EOF
     "${cmd[@]}" check-frontmatter "$tmp_dir/foo" >/dev/null
+    mkdir -p "$tmp_dir/bad-indent" "$tmp_dir/bad-dup"
+    cat > "$tmp_dir/bad-indent/SKILL.md" <<'EOF'
+---
+name: bad-indent
+description: "Indented closing delimiter."
+  ---
+EOF
+    if "${cmd[@]}" check-frontmatter "$tmp_dir/bad-indent" >/dev/null 2>&1; then
+      echo "Expected indented closing '---' delimiter to fail check-frontmatter" >&2
+      exit 1
+    fi
+    cat > "$tmp_dir/bad-dup/SKILL.md" <<'EOF'
+---
+name: bad-dup
+name: other
+description: "Duplicate name field."
+---
+EOF
+    if "${cmd[@]}" check-frontmatter "$tmp_dir/bad-dup" >/dev/null 2>&1; then
+      echo "Expected duplicate 'name:' field to fail check-frontmatter" >&2
+      exit 1
+    fi
 
     # Test shell-pointers (python3 + uv run, excluding non-script commands and option values)
     sp_out="$("${cmd[@]}" shell-pointers alpha)"
@@ -162,6 +184,10 @@ EOF
     fi
     if echo "$sp_out" | grep -q "./local/pkg"; then
       echo "Unexpected shell-pointer match for ./local/pkg: $sp_out" >&2
+      exit 1
+    fi
+    if echo "$sp_out" | grep -q "example\.com"; then
+      echo "Unexpected shell-pointer match for remote URL: $sp_out" >&2
       exit 1
     fi
 
@@ -272,6 +298,19 @@ fi
   export XDG_BIN_HOME=""
   run_smoke_tests "scripts/garage fallback ($(python3 --version))" "$GARAGE_BIN"
 )
+# Also verify an old uv (< 0.4.19, lacking --script) falls through to python3.
+cat > "$FALLBACK_TMP/bin/uv" <<'EOF'
+#!/bin/sh
+if [ "${1:-}" = "--version" ]; then
+  echo "uv 0.4.18 (old)"
+  exit 0
+fi
+echo "unexpected uv invocation" >&2
+exit 99
+EOF
+chmod +x "$FALLBACK_TMP/bin/uv"
+PATH="$FALLBACK_TMP/bin" HOME="$FALLBACK_TMP/home" XDG_BIN_HOME="" "$GARAGE_BIN" home >/dev/null
+echo "  ok: scripts/garage skips old uv (< 0.4.19) and falls back to python3"
 rm -rf "$FALLBACK_TMP"
 
 # On macOS, verify symlinked /usr/bin/python3 is still skipped when xcode-select fails.

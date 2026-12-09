@@ -558,7 +558,8 @@ def _find_uv_run_pointers(line: str) -> tuple[list[tuple[int, str]], list[tuple[
         next_scan = max(m.end(), opt_end)
         if cmd_tok is not None:
             path, _, cmd_end, is_quoted = cmd_tok
-            if not is_module and (
+            is_remote = path.lower().startswith(("http://", "https://"))
+            if not is_module and not is_remote and (
                 _is_uv_script_path(path) or (explicit_script and path and path != "-")
             ):
                 matches.append((m.start(), path))
@@ -1244,20 +1245,24 @@ def cmd_check_frontmatter(args: argparse.Namespace) -> None:
     if not skill_md.is_file():
         raise SystemExit(f"Not found: {skill_md}")
     lines = skill_md.read_text(encoding="utf-8").splitlines()
-    if not lines or lines[0].strip() != "---":
+    if not lines or lines[0] != "---":
         raise SystemExit(f"{skill_md}: missing opening '---' YAML frontmatter delimiter")
     end_idx = None
     for idx in range(1, len(lines)):
-        if lines[idx].strip() == "---":
+        if lines[idx] == "---":
             end_idx = idx
             break
     if end_idx is None:
         raise SystemExit(f"{skill_md}: missing closing '---' YAML frontmatter delimiter")
-    fm_name = None
+    fm_names: list[str] = []
     for line in lines[1:end_idx]:
         if line.startswith("name:"):
-            fm_name = _parse_yaml_scalar(line.split(":", 1)[1])
-            break
+            fm_names.append(_parse_yaml_scalar(line.split(":", 1)[1]))
+    if not fm_names:
+        raise SystemExit(f"{skill_md}: missing 'name:' field in frontmatter")
+    if len(fm_names) > 1:
+        raise SystemExit(f"{skill_md}: duplicate 'name:' field in frontmatter")
+    fm_name = fm_names[0]
     if not fm_name:
         raise SystemExit(f"{skill_md}: missing 'name:' field in frontmatter")
     dir_name = Path(os.path.abspath(skill_md)).parent.name
