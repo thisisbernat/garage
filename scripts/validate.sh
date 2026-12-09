@@ -129,9 +129,18 @@ EOF
 
     # Test commit + checkpoint + history + wiring.json gitignore isolation
     "$py_bin" "$GARAGE_PY" commit "park: alpha and beta" >/dev/null
+    # Pre-staged unrelated file must NOT be swept into checkpoint or commit --paths
+    echo "staged shared edit" >> "$fake_garage/scripts/helper.sh"
+    git -C "$fake_garage" add scripts/helper.sh
     echo "local tweak" >> "$fake_garage/skills/alpha/SKILL.md"
     "$py_bin" "$GARAGE_PY" checkpoint alpha >/dev/null
     "$py_bin" "$GARAGE_PY" history alpha | grep -q "edit: local changes to alpha"
+    if git -C "$fake_garage" show --name-only --pretty="" HEAD | grep -q "^scripts/helper.sh$"; then
+      echo "Expected checkpoint to exclude pre-staged unrelated scripts/helper.sh" >&2
+      exit 1
+    fi
+    "$py_bin" "$GARAGE_PY" commit "edit: local changes to scripts" --paths "scripts" >/dev/null
+    git -C "$fake_garage" show --name-only --pretty="" HEAD | grep -q "^scripts/helper.sh$"
 
     # Test user + project wiring with --exclude (and confirm git status stays clean!)
     "$py_bin" "$GARAGE_PY" wire alpha --scope user --harness all >/dev/null
@@ -251,10 +260,12 @@ EOF
     mkdir -p "$fake_garage/skills/alpha/locked"
     echo "secret" > "$fake_garage/skills/alpha/locked/file.md"
     chmod 000 "$fake_garage/skills/alpha/locked"
-    if "$py_bin" "$GARAGE_PY" skill-state alpha "$base_alpha" >/dev/null 2>&1; then
-      chmod 755 "$fake_garage/skills/alpha/locked"
-      echo "Expected skill-state to fail on unreadable directory" >&2
-      exit 1
+    if ! ls "$fake_garage/skills/alpha/locked" >/dev/null 2>&1; then
+      if "$py_bin" "$GARAGE_PY" skill-state alpha "$base_alpha" >/dev/null 2>&1; then
+        chmod 755 "$fake_garage/skills/alpha/locked"
+        echo "Expected skill-state to fail on unreadable directory" >&2
+        exit 1
+      fi
     fi
     chmod 755 "$fake_garage/skills/alpha/locked"
     rm -rf "$fake_garage/skills/alpha/locked"

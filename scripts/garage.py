@@ -201,7 +201,9 @@ def git_run(directory: Path, args: list[str], check: bool = False) -> subprocess
     )
 
 
-def git_commit_with_fallback(directory: Path, message: str) -> subprocess.CompletedProcess[str]:
+def git_commit_with_fallback(
+    directory: Path, message: str, paths: list[str] | None = None
+) -> subprocess.CompletedProcess[str]:
     name_res = git_run(directory, ["config", "--get", "user.name"])
     email_res = git_run(directory, ["config", "--get", "user.email"])
     extra: list[str] = []
@@ -209,7 +211,10 @@ def git_commit_with_fallback(directory: Path, message: str) -> subprocess.Comple
         extra.extend(["-c", "user.name=garage"])
     if email_res.returncode != 0 or not email_res.stdout.strip():
         extra.extend(["-c", "user.email=garage@local"])
-    return git_run(directory, [*extra, "commit", "-m", message])
+    cmd = [*extra, "commit", "-m", message]
+    if paths:
+        cmd.extend(["--only", "--", *paths])
+    return git_run(directory, cmd)
 
 
 def ensure_garage_gitignore(home: Path) -> None:
@@ -286,6 +291,7 @@ def cmd_commit(args: argparse.Namespace) -> None:
         return
 
     ensure_garage_gitignore(home)
+    paths: list[str] | None = None
     if args.paths:
         paths = [p.strip() for raw in args.paths for p in raw.split(",") if p.strip()]
         add_res = git_run(home, ["add", "-A", "--", *paths])
@@ -294,12 +300,15 @@ def cmd_commit(args: argparse.Namespace) -> None:
     if add_res.returncode != 0:
         raise SystemExit(f"git add failed: {add_res.stderr.strip()}")
 
-    diff_res = git_run(home, ["diff", "--cached", "--quiet"])
+    diff_args = ["diff", "--cached", "--quiet"]
+    if paths:
+        diff_args.extend(["--", *paths])
+    diff_res = git_run(home, diff_args)
     if diff_res.returncode == 0:
         print("Nothing to commit in garage")
         return
 
-    res = git_commit_with_fallback(home, args.message)
+    res = git_commit_with_fallback(home, args.message, paths=paths)
     if res.returncode != 0:
         raise SystemExit(f"git commit failed: {res.stderr.strip()}")
     sha = git_run(home, ["rev-parse", "--short", "HEAD"]).stdout.strip()
@@ -318,10 +327,10 @@ def cmd_checkpoint(args: argparse.Namespace) -> None:
 
     msg = args.message or f"edit: local changes to {args.skill}"
     git_run(home, ["add", "-A", "--", target], check=True)
-    diff_res = git_run(home, ["diff", "--cached", "--quiet"])
+    diff_res = git_run(home, ["diff", "--cached", "--quiet", "--", target])
     if diff_res.returncode == 0:
         return
-    res = git_commit_with_fallback(home, msg)
+    res = git_commit_with_fallback(home, msg, paths=[target])
     if res.returncode != 0:
         raise SystemExit(f"git checkpoint commit failed: {res.stderr.strip()}")
     sha = git_run(home, ["rev-parse", "--short", "HEAD"]).stdout.strip()
@@ -1353,6 +1362,33 @@ def parse_yaml_scalar(raw: str, skill_md: Path, lineno: int) -> Any:
     return parse_plain_scalar_segment(val, skill_md, lineno, is_start=True)
 
 
+def check_quoted_comment_spacing(fm_lines: list[str], skill_md: Path) -> None:
+    """Enforce YAML 1.2 whitespace before '#' after single-line quoted values (even with PyYAML 6)."""
+    for offset, line in enumerate(fm_lines, start=2):
+        if not line.strip() or line.startswith((" ", "\t", "#")):
+            continue
+        m = re.match(r"^[a-zA-Z0-9_-]+:\s+(.*)$", line)
+        if not m:
+            continue
+        val = m.group(1).strip()
+        if not val or val[0] not in ('"', "'"):
+            continue
+        quote = val[0]
+        i = 1
+        while i < len(val):
+            ch = val[i]
+            if quote == '"' and ch == "\\":
+                i += 2
+                continue
+            if ch == quote:
+                if quote == "'" and i + 1 < len(val) and val[i + 1] == "'":
+                    i += 2
+                    continue
+                check_quoted_trailing(val[i + 1 :], skill_md, offset)
+                break
+            i += 1
+
+
 def check_duplicate_top_level_keys(fm_lines: list[str], skill_md: Path) -> None:
     seen: set[str] = set()
     for offset, line in enumerate(fm_lines, start=2):
@@ -1444,6 +1480,7 @@ def cmd_validate_skill(args: argparse.Namespace) -> None:
     fm_lines = lines[1:end_idx]
     fm_text = "\n".join(fm_lines)
     check_duplicate_top_level_keys(fm_lines, skill_md)
+    check_quoted_comment_spacing(fm_lines, skill_md)
 
     try:
         import yaml  # type: ignore
