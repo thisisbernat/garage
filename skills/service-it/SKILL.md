@@ -153,7 +153,7 @@ Hold approved instruction edits until step 7 commits the clean upstream merge so
    - If previously `unstated` and upstream now ships a license file, copy it in, set `license` and `licensePath`, and drop `licenseDeclared`/`licenseDeclaredIn`. Otherwise re-check declared licenses.
 5. Re-check `companionsMissing` and `shellPointers` (skipping `shellPointers` if conflict markers remain) and write the refreshed arrays back to the entry.
 6. **Commit the merge first, then apply approved adaptations**:
-   - If any file carries `<<<<<<<` conflict markers, leave the merge uncommitted — tell the user to resolve the conflicts and run `python3 "$GARAGE_PY" commit "service: <name> <base-short>..<new-short>"`. If step 6 also approved adaptations or stale-name rewrites for cleanly merged sharing-group members, resume and apply those deferred edits after the merge commit and commit them separately.
+   - If any file carries `<<<<<<<` conflict markers, leave the merge uncommitted — tell the user to resolve the conflicts and run `python3 "$GARAGE_PY" commit "service: <name> <base-short>..<new-short>"`. If step 6 also approved adaptations, sidecar removals, or stale-name rewrites for cleanly merged sharing-group members, resume and apply those deferred changes after the merge commit and commit them separately.
    - If every file merged cleanly and step 6 approved no instruction edits (only optional sidecar removal), run `tune-it --remove` if approved, then commit once:
      ```sh
      python3 "$GARAGE_PY" commit "service: <name> <base-short>..<new-short>"

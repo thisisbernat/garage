@@ -41,7 +41,7 @@ If the entry carries `origin` with no upstream `path`, note that once renamed, f
    ```sh
    python3 "$GARAGE_PY" validate-skill "<skill>" --expect-name "<new-name>"
    ```
-   If validation fails, fix the frontmatter error and re-run until it exits 0 before continuing.
+   If validation fails, fix the frontmatter error and re-run until it exits 0 before continuing — or if the user stops/aborts here, restore `name:` back to `<skill>` in `$GARAGE/skills/<skill>/SKILL.md` so the live wired bundle stays consistent.
 2. Rename the directory inside the garage:
    ```sh
    mv "$GARAGE/skills/<skill>" "$GARAGE/skills/<new-name>"
@@ -71,16 +71,16 @@ Sort candidate rewrites into:
 
 ## 5. Offer to rewrite mentions
 
-If step 4 found no mentions that should move, commit the rename (`python3 "$GARAGE_PY" commit "rebadge: <skill> -> <new-name>"`) and skip straight to step 6.
+If step 4 found no mentions that should move, commit the rename scoped to the renamed skill and provenance (`python3 "$GARAGE_PY" commit "rebadge: <skill> -> <new-name>" --paths "skills/<skill>,skills/<new-name>,provenance.json"`) so unrelated uncommitted edits in other parked skills stay out of the rename commit, and skip straight to step 6.
 
 Otherwise, present the affected files and hit counts to the user in one concise question, stating the cost clearly:
 - Rewriting mentions inside a parked skill turns that skill `forked`.
 - Rewriting mentions inside a shared file turns its `sharedFiles` record `forked` (leaving individual skills' states untouched).
 
-Commit the rename first so the rename diff stays separate from any instruction edits:
+Commit the rename first (scoped to the rename paths so unrelated edits and instruction rewrites stay separate):
 
 ```sh
-python3 "$GARAGE_PY" commit "rebadge: <skill> -> <new-name>"
+python3 "$GARAGE_PY" commit "rebadge: <skill> -> <new-name>" --paths "skills/<skill>,skills/<new-name>,provenance.json"
 ```
 
 On yes:

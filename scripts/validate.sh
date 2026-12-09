@@ -153,36 +153,62 @@ EOF
     rm "$fake_project/.opencode/skills/alpha"
     "$py_bin" "$GARAGE_PY" wires alpha | grep -q "missing"
     "$py_bin" "$GARAGE_PY" unwire alpha --prune >/dev/null
-    ! "$py_bin" "$GARAGE_PY" wires alpha | grep -q "\.opencode/skills/alpha"
+    if "$py_bin" "$GARAGE_PY" wires alpha | grep -q "\.opencode/skills/alpha"; then
+      echo "Expected pruned opencode wire to be absent" >&2
+      exit 1
+    fi
     "$py_bin" "$GARAGE_PY" wire alpha --scope project --harness opencode --project "$fake_project" --exclude >/dev/null
 
     # Test validate-skill, sidecars, and skill-state
     "$py_bin" "$GARAGE_PY" validate-skill alpha >/dev/null
 
-    # Malformed frontmatter must fail validation even without PyYAML
+    # Malformed frontmatter must fail validation even without PyYAML (explicit if so set -e fails!)
     local bad_skill="$tmp_dir/bad-skill"
     mkdir -p "$bad_skill"
+    expect_validate_fail() {
+      local case_label="$1"
+      if "$py_bin" "$GARAGE_PY" validate-skill "$bad_skill" >/dev/null 2>&1; then
+        echo "Expected validate-skill to fail ($case_label), but it succeeded" >&2
+        exit 1
+      fi
+    }
     printf -- '---\nname: bad-skill\ndescription: "unterminated\n---\n' > "$bad_skill/SKILL.md"
-    ! "$py_bin" "$GARAGE_PY" validate-skill "$bad_skill" >/dev/null 2>&1
+    expect_validate_fail "unterminated double quote"
     printf -- "---\nname: bad-skill\ndescription: 'unterminated\n---\n" > "$bad_skill/SKILL.md"
-    ! "$py_bin" "$GARAGE_PY" validate-skill "$bad_skill" >/dev/null 2>&1
+    expect_validate_fail "unterminated single quote"
     printf -- '---\nname: bad-skill\ndescription: "ok"\nnot valid yaml line\n---\n' > "$bad_skill/SKILL.md"
-    ! "$py_bin" "$GARAGE_PY" validate-skill "$bad_skill" >/dev/null 2>&1
+    expect_validate_fail "invalid top-level line"
     printf -- '---\nname: bad-skill\nname: bad-skill\ndescription: "ok"\n---\n' > "$bad_skill/SKILL.md"
-    ! "$py_bin" "$GARAGE_PY" validate-skill "$bad_skill" >/dev/null 2>&1
+    expect_validate_fail "duplicate key"
     printf -- '---\nname: bad-skill\ndescription: Use when: requested\n---\n' > "$bad_skill/SKILL.md"
-    ! "$py_bin" "$GARAGE_PY" validate-skill "$bad_skill" >/dev/null 2>&1
+    expect_validate_fail "unquoted colon in plain scalar"
     printf -- "---\nname: bad-skill\ndescription: '' # empty with comment\n---\n" > "$bad_skill/SKILL.md"
-    ! "$py_bin" "$GARAGE_PY" validate-skill "$bad_skill" >/dev/null 2>&1
+    expect_validate_fail "empty quoted description with comment"
+    printf -- '---\nname: bad-skill\ndescription: # placeholder\n---\n' > "$bad_skill/SKILL.md"
+    expect_validate_fail "comment-only description"
+    printf -- '---\nname: bad-skill\ndescription: [unclosed\n---\n' > "$bad_skill/SKILL.md"
+    expect_validate_fail "unclosed flow sequence"
+    printf -- '---\nname: bad-skill\ndescription: [first, second]\n---\n' > "$bad_skill/SKILL.md"
+    expect_validate_fail "non-string flow sequence description"
+    printf -- '---\nname: bad-skill\ndescription:\n  - first\n  - second\n---\n' > "$bad_skill/SKILL.md"
+    expect_validate_fail "non-string block sequence description"
+    printf -- '---\nname: bad-skill\ndescription: "text\\q"\n---\n' > "$bad_skill/SKILL.md"
+    expect_validate_fail "invalid backslash escape"
+    printf -- '---\nname: bad-skill\ndescription: "text"#comment\n---\n' > "$bad_skill/SKILL.md"
+    expect_validate_fail "double-quoted comment without space"
+    printf -- "---\nname: bad-skill\ndescription: 'text'#comment\n---\n" > "$bad_skill/SKILL.md"
+    expect_validate_fail "single-quoted comment without space"
+
+    # Valid external YAML frontmatter constructs must pass
     printf -- '---\nname: bad-skill # trailing comment\ndescription: valid plain value # inline comment\n---\n' > "$bad_skill/SKILL.md"
     "$py_bin" "$GARAGE_PY" validate-skill "$bad_skill" >/dev/null
-    printf -- '---\nname: bad-skill\ndescription: "text\\q"\n---\n' > "$bad_skill/SKILL.md"
-    ! "$py_bin" "$GARAGE_PY" validate-skill "$bad_skill" >/dev/null 2>&1
-    printf -- '---\nname: bad-skill\ndescription: "text"#comment\n---\n' > "$bad_skill/SKILL.md"
-    ! "$py_bin" "$GARAGE_PY" validate-skill "$bad_skill" >/dev/null 2>&1
-    printf -- "---\nname: bad-skill\ndescription: 'text'#comment\n---\n" > "$bad_skill/SKILL.md"
-    ! "$py_bin" "$GARAGE_PY" validate-skill "$bad_skill" >/dev/null 2>&1
     printf -- '---\nname: bad-skill\ndescription: "ok \\"quoted\\" \\u0041" # spaced comment\n---\n' > "$bad_skill/SKILL.md"
+    "$py_bin" "$GARAGE_PY" validate-skill "$bad_skill" >/dev/null
+    printf -- '---\nname: bad-skill\ndescription: "[first, second]"\nmetadata: {owner: example}\n---\n' > "$bad_skill/SKILL.md"
+    "$py_bin" "$GARAGE_PY" validate-skill "$bad_skill" >/dev/null
+    printf -- '---\nname: bad-skill\ndescription: Use when inspecting\n  project logs\n---\n' > "$bad_skill/SKILL.md"
+    "$py_bin" "$GARAGE_PY" validate-skill "$bad_skill" >/dev/null
+    printf -- '---\ndescription: |\n  line one\n  ---\n  line two\nname: bad-skill\n---\n' > "$bad_skill/SKILL.md"
     "$py_bin" "$GARAGE_PY" validate-skill "$bad_skill" >/dev/null
 
     mkdir -p "$fake_garage/skills/alpha/agents"
@@ -191,6 +217,12 @@ EOF
     "$py_bin" "$GARAGE_PY" sidecars alpha --for codex | grep -q "agents/openai.yaml.*kept"
     # Deleting Codex symlinks on disk (without unwire) must stop blocking cleanup
     rm "$fake_home/.agents/skills/alpha" "$fake_project/.agents/skills/alpha"
+    "$py_bin" "$GARAGE_PY" sidecars alpha --for claude | grep -q "agents/openai.yaml.*removable"
+    "$py_bin" "$GARAGE_PY" unwire alpha --all >/dev/null
+    # Claude-only wire inside an ancestor path containing .agents/skills must NOT count as Codex
+    local nested_proj="$tmp_dir/nested/.agents/skills/proj"
+    mkdir -p "$nested_proj"
+    "$py_bin" "$GARAGE_PY" wire alpha --scope project --harness claude --project "$nested_proj" >/dev/null
     "$py_bin" "$GARAGE_PY" sidecars alpha --for claude | grep -q "agents/openai.yaml.*removable"
     "$py_bin" "$GARAGE_PY" unwire alpha --all >/dev/null
     "$py_bin" "$GARAGE_PY" sidecars alpha --for claude | grep -q "agents/openai.yaml.*removable"
@@ -207,6 +239,37 @@ EOF
     echo "unrelated project file" > "$fake_project/alpha/README.md"
     [ "$(cd "$fake_project" && "$py_bin" "$GARAGE_PY" skill-state alpha "$base_alpha")" = "tracked" ]
     rm -rf "$fake_project/alpha"
+    # Key starting with name: (e.g. name:variant) must NOT be ignored by skill-state
+    printf -- '---\nname: alpha\nname:variant: old\ndescription: "a"\n---\n' > "$base_alpha/SKILL.md"
+    printf -- '---\nname: alpha-renamed\nname:variant: new\ndescription: "a"\n---\n' > "$fake_garage/skills/alpha/SKILL.md"
+    [ "$("$py_bin" "$GARAGE_PY" skill-state alpha "$base_alpha")" = "forked" ]
+    # Indented --- inside a block scalar must NOT end frontmatter before name:
+    printf -- '---\ndescription: |\n  keep\n  ---\nname: alpha\n---\n' > "$base_alpha/SKILL.md"
+    printf -- '---\ndescription: |\n  keep\n  ---\nname: alpha-renamed\n---\n' > "$fake_garage/skills/alpha/SKILL.md"
+    [ "$("$py_bin" "$GARAGE_PY" skill-state alpha "$base_alpha")" = "tracked" ]
+    # Unreadable directory inside skill tree must fail skill-state rather than silently report tracked
+    mkdir -p "$fake_garage/skills/alpha/locked"
+    echo "secret" > "$fake_garage/skills/alpha/locked/file.md"
+    chmod 000 "$fake_garage/skills/alpha/locked"
+    if "$py_bin" "$GARAGE_PY" skill-state alpha "$base_alpha" >/dev/null 2>&1; then
+      chmod 755 "$fake_garage/skills/alpha/locked"
+      echo "Expected skill-state to fail on unreadable directory" >&2
+      exit 1
+    fi
+    chmod 755 "$fake_garage/skills/alpha/locked"
+    rm -rf "$fake_garage/skills/alpha/locked"
+    # Restore standard alpha SKILL.md for remaining checks
+    cat > "$base_alpha/SKILL.md" <<'EOF'
+---
+name: alpha
+description: "Alpha test skill."
+---
+
+Run `python3 scripts/audit.py` or `{baseDir}/../../scripts/helper.sh`.
+Also call `/beta` when needed.
+local tweak
+EOF
+    cp "$base_alpha/SKILL.md" "$fake_garage/skills/alpha/SKILL.md"
     # Directory symlinks, dangling symlinks, and /dev/zero symlinks are compared by target without following
     ln -s "$tmp_dir" "$fake_garage/skills/alpha/dir-link"
     [ "$("$py_bin" "$GARAGE_PY" skill-state alpha "$base_alpha")" = "forked" ]
@@ -245,7 +308,10 @@ EOF
     [ ! -L "$fake_home/.config/opencode/skills/alpha-two" ]
     [ ! -L "$fake_project/.agents/skills/alpha-two" ]
     [ ! -L "$fake_project/.opencode/skills/alpha-two" ]
-    ! grep -q "alpha-two" "$fake_project/.git/info/exclude"
+    if grep -q "alpha-two" "$fake_project/.git/info/exclude"; then
+      echo "Expected alpha-two to be removed from .git/info/exclude" >&2
+      exit 1
+    fi
     "$py_bin" "$GARAGE_PY" provenance-delete alpha-two
   )
   rm -rf "$tmp_dir"

@@ -979,17 +979,17 @@ def wired_harnesses_for(skill: str) -> set[str]:
         status, _ = wire_status(skill, w)
         if status != "ok":
             continue
-        p = str(expand_tilde(w["path"])).replace("\\", "/")
+        parent = str(expand_tilde(w["path"]).parent).replace("\\", "/").rstrip("/")
         scope = w.get("scope", "user")
-        if "/.claude/skills/" in p:
+        if parent.endswith("/.claude/skills"):
             harnesses.add("claude")
-        if "/.agents/skills/" in p:
+        elif parent.endswith("/.agents/skills"):
             harnesses.add("codex")
             if scope == "project":
                 harnesses.add("antigravity")
-        if "/.gemini/config/skills/" in p:
+        elif parent.endswith("/.gemini/config/skills"):
             harnesses.add("antigravity")
-        if "/.config/opencode/skills/" in p or "/.opencode/skills/" in p:
+        elif parent.endswith("/.config/opencode/skills") or parent.endswith("/.opencode/skills"):
             harnesses.add("opencode")
     return harnesses
 
@@ -1045,7 +1045,7 @@ def read_normalized_frontmatter(fh: Any) -> bytes | None:
     MAX_FRONTMATTER_BYTES.
     """
     first = fh.readline(STREAM_CHUNK_SIZE)
-    if first.strip() != b"---":
+    if not re.match(rb"^---[ \t]*\r?\n?$", first):
         fh.seek(0)
         return None
     total = len(first)
@@ -1056,10 +1056,10 @@ def read_normalized_frontmatter(fh: Any) -> bytes | None:
             fh.seek(0)
             return None
         total += len(line)
-        if line.strip() == b"---":
+        if re.match(rb"^---[ \t]*\r?\n?$", line):
             out.append(line)
             return b"".join(out)
-        if not re.match(rb"^name:[ \t]*", line):
+        if not re.match(rb"^name:(?:[ \t]|$|\r|\n)", line):
             out.append(line)
     fh.seek(0)
     return None
@@ -1100,7 +1100,11 @@ def entries_equal(local_path: Path, base_path: Path, ignore_frontmatter_name: bo
 
 def tree_files(root: Path) -> dict[str, Path]:
     out: dict[str, Path] = {}
-    for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+
+    def on_walk_error(exc: OSError) -> None:
+        raise SystemExit(f"Cannot scan directory {exc.filename or root}: {exc.strerror or exc}")
+
+    for dirpath, dirnames, filenames in os.walk(root, followlinks=False, onerror=on_walk_error):
         kept_dirs: list[str] = []
         for d in sorted(dirnames):
             if d == ".git":
@@ -1191,10 +1195,105 @@ def check_quoted_trailing(rest: str, skill_md: Path, lineno: int) -> None:
         raise SystemExit(f"{skill_md}:{lineno}: unexpected trailing content after quoted string")
 
 
-def parse_yaml_scalar(raw: str, skill_md: Path, lineno: int) -> str:
+YAML_PLAIN_FORBIDDEN_LEAD = set(",]}&*!|>%@`")
+
+
+def validate_yaml_flow_collection(val: str, skill_md: Path, lineno: int) -> Any:
+    """Validate a single-line YAML flow sequence [...] or mapping {...}."""
+    stack: list[str] = []
+    closing_for = {"[": "]", "{": "}"}
+    i = 0
+    while i < len(val):
+        ch = val[i]
+        if ch in ("[", "{"):
+            stack.append(closing_for[ch])
+            i += 1
+            continue
+        if ch in ("]", "}"):
+            if not stack or stack[-1] != ch:
+                raise SystemExit(f"{skill_md}:{lineno}: mismatched '{ch}' in YAML flow collection")
+            stack.pop()
+            i += 1
+            if not stack:
+                check_quoted_trailing(val[i:], skill_md, lineno)
+                return [] if val[0] == "[" else {}
+            continue
+        if ch == '"':
+            i += 1
+            closed = False
+            while i < len(val):
+                c = val[i]
+                if c == "\\":
+                    if i + 1 >= len(val):
+                        raise SystemExit(f"{skill_md}:{lineno}: incomplete escape in flow collection")
+                    esc = val[i + 1]
+                    if esc in YAML_SIMPLE_ESCAPES:
+                        i += 2
+                        continue
+                    if esc in YAML_HEX_ESCAPE_LEN:
+                        width = YAML_HEX_ESCAPE_LEN[esc]
+                        hex_digits = val[i + 2 : i + 2 + width]
+                        if len(hex_digits) != width or not re.fullmatch(r"[0-9a-fA-F]+", hex_digits):
+                            raise SystemExit(f"{skill_md}:{lineno}: invalid '\\{esc}' escape in flow collection")
+                        if int(hex_digits, 16) > 0x10FFFF:
+                            raise SystemExit(f"{skill_md}:{lineno}: Unicode escape out of range in flow collection")
+                        i += 2 + width
+                        continue
+                    raise SystemExit(f"{skill_md}:{lineno}: invalid YAML escape '\\{esc}' in flow collection")
+                if c == '"':
+                    closed = True
+                    i += 1
+                    break
+                i += 1
+            if not closed:
+                raise SystemExit(f"{skill_md}:{lineno}: unterminated double-quoted string in flow collection")
+            continue
+        if ch == "'":
+            i += 1
+            closed = False
+            while i < len(val):
+                if val[i] == "'":
+                    if i + 1 < len(val) and val[i + 1] == "'":
+                        i += 2
+                        continue
+                    closed = True
+                    i += 1
+                    break
+                i += 1
+            if not closed:
+                raise SystemExit(f"{skill_md}:{lineno}: unterminated single-quoted string in flow collection")
+            continue
+        i += 1
+    raise SystemExit(f"{skill_md}:{lineno}: unterminated YAML flow collection in frontmatter")
+
+
+def parse_plain_scalar_segment(raw: str, skill_md: Path, lineno: int, is_start: bool) -> str:
     val = raw.strip()
-    if not val:
+    if not val or val.startswith("#"):
         return ""
+    if is_start:
+        if val[0] in YAML_PLAIN_FORBIDDEN_LEAD:
+            raise SystemExit(
+                f"{skill_md}:{lineno}: invalid unquoted YAML indicator '{val[0]}' at start of plain scalar"
+            )
+        if val[0] in ("-", "?", ":") and (len(val) == 1 or val[1] in (" ", "\t")):
+            raise SystemExit(
+                f"{skill_md}:{lineno}: invalid unquoted YAML indicator '{val[0]}' at start of plain scalar"
+            )
+    unquoted = re.split(r"\s+#", val, maxsplit=1)[0].rstrip()
+    if re.search(r":(?:\s|$)", unquoted):
+        raise SystemExit(
+            f"{skill_md}:{lineno}: unquoted ':' in plain YAML scalar; quote the value"
+        )
+    return unquoted
+
+
+def parse_yaml_scalar(raw: str, skill_md: Path, lineno: int) -> Any:
+    val = raw.strip()
+    if not val or val.startswith("#"):
+        return ""
+    if val[0] in ("[", "{"):
+        return validate_yaml_flow_collection(val, skill_md, lineno)
     if val[0] == '"':
         i = 1
         chars: list[str] = []
@@ -1251,18 +1350,25 @@ def parse_yaml_scalar(raw: str, skill_md: Path, lineno: int) -> str:
             raise SystemExit(f"{skill_md}:{lineno}: unterminated single-quoted string in frontmatter")
         check_quoted_trailing(val[i:], skill_md, lineno)
         return "".join(chars)
-    # Unquoted plain scalar: strip YAML inline comment (' #...') and reject unquoted ': ' or trailing ':'
-    unquoted = re.split(r"\s+#", val, maxsplit=1)[0].rstrip()
-    if re.search(r":(?:\s|$)", unquoted):
-        raise SystemExit(
-            f"{skill_md}:{lineno}: unquoted ':' in plain YAML scalar; quote the value"
-        )
-    return unquoted
+    return parse_plain_scalar_segment(val, skill_md, lineno, is_start=True)
 
 
-def parse_frontmatter_strict(fm_lines: list[str], skill_md: Path) -> dict[str, str]:
-    parsed_fields: dict[str, str] = {}
-    current_block_key: str | None = None
+def check_duplicate_top_level_keys(fm_lines: list[str], skill_md: Path) -> None:
+    seen: set[str] = set()
+    for offset, line in enumerate(fm_lines, start=2):
+        if not line.strip() or line.startswith((" ", "\t", "#")):
+            continue
+        m = re.match(r"^([a-zA-Z0-9_-]+):(?:\s|$)", line)
+        if m:
+            key = m.group(1)
+            if key in seen:
+                raise SystemExit(f"{skill_md}:{offset}: duplicate frontmatter key '{key}'")
+            seen.add(key)
+
+
+def parse_frontmatter_strict(fm_lines: list[str], skill_md: Path) -> dict[str, Any]:
+    parsed_fields: dict[str, Any] = {}
+    current_mode: tuple[str, str] | None = None  # (key, "block_scalar" | "nested" | "plain")
     block_lines: dict[str, list[str]] = {}
     block_scalar_re = re.compile(r"^[|>][+-]?[1-9]?(\s+#.*)?$")
 
@@ -1273,9 +1379,22 @@ def parse_frontmatter_strict(fm_lines: list[str], skill_md: Path) -> dict[str, s
         if line.startswith("\t"):
             raise SystemExit(f"{skill_md}:{offset}: tabs are not allowed for YAML indentation")
         if line[0] == " ":
-            if current_block_key is None:
+            if current_mode is None:
                 raise SystemExit(f"{skill_md}:{offset}: unexpected indented line in frontmatter")
-            block_lines.setdefault(current_block_key, []).append(stripped)
+            key, mode = current_mode
+            if mode == "plain":
+                cont = parse_plain_scalar_segment(stripped, skill_md, offset, is_start=False)
+                if cont:
+                    prev = parsed_fields.get(key, "")
+                    parsed_fields[key] = f"{prev} {cont}".strip() if isinstance(prev, str) else cont
+            elif mode == "block_scalar":
+                block_lines.setdefault(key, []).append(stripped)
+            else:
+                # Nested block sequence or mapping (non-string value)
+                if stripped.startswith("- ") or stripped == "-":
+                    parsed_fields[key] = []
+                else:
+                    parsed_fields[key] = {}
             continue
         m = re.match(r"^([a-zA-Z0-9_-]+):(?:\s+(.*)|\s*)$", line)
         if not m:
@@ -1284,12 +1403,20 @@ def parse_frontmatter_strict(fm_lines: list[str], skill_md: Path) -> dict[str, s
         if key in parsed_fields:
             raise SystemExit(f"{skill_md}:{offset}: duplicate frontmatter key '{key}'")
         raw_val = (m.group(2) or "").strip()
-        if not raw_val or block_scalar_re.match(raw_val):
+        if block_scalar_re.match(raw_val):
             parsed_fields[key] = ""
-            current_block_key = key
+            current_mode = (key, "block_scalar")
+        elif not raw_val or raw_val.startswith("#"):
+            parsed_fields[key] = ""
+            current_mode = (key, "nested")
         else:
-            parsed_fields[key] = parse_yaml_scalar(raw_val, skill_md, offset)
-            current_block_key = None
+            parsed = parse_yaml_scalar(raw_val, skill_md, offset)
+            parsed_fields[key] = parsed
+            # Plain unquoted scalars may wrap onto indented continuation lines in YAML 1.2
+            if isinstance(parsed, str) and raw_val[0] not in ('"', "'"):
+                current_mode = (key, "plain")
+            else:
+                current_mode = None
 
     for key, lines_list in block_lines.items():
         if not parsed_fields.get(key):
@@ -1304,11 +1431,11 @@ def cmd_validate_skill(args: argparse.Namespace) -> None:
         raise SystemExit(f"Missing SKILL.md in {target_dir}")
 
     lines = skill_md.read_text(encoding="utf-8").splitlines()
-    if not lines or lines[0].strip() != "---":
+    if not lines or not re.match(r"^---[ \t]*$", lines[0]):
         raise SystemExit(f"{skill_md}: missing opening '---' YAML frontmatter delimiter")
     end_idx: int | None = None
     for idx, line in enumerate(lines[1:], start=1):
-        if line.strip() == "---":
+        if re.match(r"^---[ \t]*$", line):
             end_idx = idx
             break
     if end_idx is None:
@@ -1316,12 +1443,13 @@ def cmd_validate_skill(args: argparse.Namespace) -> None:
 
     fm_lines = lines[1:end_idx]
     fm_text = "\n".join(fm_lines)
-    parsed_fields = parse_frontmatter_strict(fm_lines, skill_md)
+    check_duplicate_top_level_keys(fm_lines, skill_md)
 
     try:
         import yaml  # type: ignore
     except ImportError:
         yaml = None
+
     if yaml is not None:
         try:
             loaded = yaml.safe_load(fm_text)
@@ -1331,11 +1459,13 @@ def cmd_validate_skill(args: argparse.Namespace) -> None:
             raise SystemExit(f"{skill_md}: YAML frontmatter must be a mapping")
         raw_name = loaded.get("name")
         raw_desc = loaded.get("description")
-        name = raw_name.strip() if isinstance(raw_name, str) else ""
-        desc = raw_desc.strip() if isinstance(raw_desc, str) else ""
     else:
-        name = parsed_fields.get("name", "").strip()
-        desc = parsed_fields.get("description", "").strip()
+        parsed_fields = parse_frontmatter_strict(fm_lines, skill_md)
+        raw_name = parsed_fields.get("name")
+        raw_desc = parsed_fields.get("description")
+
+    name = raw_name.strip() if isinstance(raw_name, str) else ""
+    desc = raw_desc.strip() if isinstance(raw_desc, str) else ""
 
     if not name:
         raise SystemExit(f"{skill_md}: missing 'name:' in frontmatter")

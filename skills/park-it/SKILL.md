@@ -168,14 +168,15 @@ If step 3 placed a new shared directory, record it with `python3 "$GARAGE_PY" pr
 (`path` is the upstream repo-relative directory whose leaf name matches `$GARAGE/<shared-dir>` — `find-mentions` reads `path` to locate shared directories.)
 
 **Commit the raw park first, then apply approved adaptations**:
-1. If step 5 approved no instruction edits (no `tune-it` adaptation or stale-name rewrites): run `tune-it --remove` on `$GARAGE/skills/<name>` if sidecar removal was approved (leaves `state: "tracked"`), then commit once:
+Determine the selected `--for <target>` from the user's wiring choice in step 5 (`portable` when multiple harnesses were selected, that single harness when one was selected, or the active harness if parked in the garage only). If that target differs from the one used in step 5's `--detect` pass, re-run `tune-it --detect --for "<target>"` so the adaptation and sidecar list match the user's chosen harness(es).
+1. If step 5 approved no instruction edits (no `tune-it` adaptation or stale-name rewrites): run `tune-it --remove --for "<target>"` on `$GARAGE/skills/<name>` if sidecar removal was approved (leaves `state: "tracked"`), then commit once:
    ```sh
    python3 "$GARAGE_PY" commit "park: <name> @ <short-sha>"
    ```
    (Use `park: <name> (unpinned)` when there is no `sha`.)
 2. If step 5 approved `tune-it` adaptation or stale-name rewrites:
    - Commit the unedited upstream copy **first** (`python3 "$GARAGE_PY" commit "park: <name> @ <short-sha>"`).
-   - Apply the approved edits (`tune-it`, `tune-it --remove` if approved, and/or piping reviewed lines to `python3 "$GARAGE_PY" rewrite-mentions`).
+   - Apply the approved edits (`tune-it --for "<target>"`, `tune-it --remove --for "<target>"` if approved, and/or piping reviewed lines to `python3 "$GARAGE_PY" rewrite-mentions`).
    - Update `"state"` to `"forked"` in `provenance.json` on the edited skill (or on the `sharedFiles` record if a shared file was rewritten), and commit the adaptation separately (`tune: <name> for <target>` or `park: rewrite stale names in <name>`). That keeps the exact diff between raw upstream and your adaptation in git history.
 
 Create the requested wires with `garage.py wire` (recorded in gitignored `$GARAGE/wiring.json`):

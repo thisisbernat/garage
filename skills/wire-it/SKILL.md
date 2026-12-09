@@ -18,11 +18,12 @@ python3 "$GARAGE_PY" init
 
 ## 1. Inspect current wiring and harnesses
 
-If no skill name was provided, list parked skills and all recorded wiring first:
+If no skill name was provided, list parked skills, all recorded wiring, and available harnesses first:
 
 ```sh
 python3 "$GARAGE_PY" list
 python3 "$GARAGE_PY" wires
+python3 "$GARAGE_PY" detect-harnesses
 ```
 
 If a skill name was provided, verify `$GARAGE/skills/<skill>` exists (if not, offer `garage:park-it` instead), then inspect its wiring and available harnesses:
@@ -68,7 +69,7 @@ Otherwise, if the desired action, scope, or harnesses are not already specified,
   python3 "$GARAGE_PY" unwire "<skill>" --path "<wire-path>"
   ```
   (Or `--all` to unwire every symlink while keeping `<skill>` parked in `$GARAGE/skills/<skill>`.)
-- **Move between scopes**: first check whether the source and destination wire paths resolve to the same path (which happens for Claude Code or Codex when `$HOME` is the project directory). If they are identical, do not run `unwire --path` — explain that user and project scopes share one path there. Otherwise, run `wire` for the new destination first and verify it succeeds before running `unwire --path` on the old wire(s), so a destination conflict never leaves the skill unwired everywhere.
+- **Move between scopes**: first compare the source and destination **link locations** (resolve each wire's parent directory and compare `<resolved-parent>/<skill>`, without dereferencing the final symlink — two distinct wires to the same parked skill always point to the same target in `$GARAGE`). If the link locations are identical (for example, Claude Code or Codex when `$HOME` is the project directory), do not run `unwire --path` — explain that user and project scopes share one path there. Otherwise, run `wire` for the new destination first and verify it succeeds before running `unwire --path` on the old wire(s), so a destination conflict never leaves the skill unwired everywhere.
 - **Repair / prune**:
   - To prune `missing` / `dangling` records:
     ```sh

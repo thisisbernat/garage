@@ -112,7 +112,8 @@ Verify the skill still loads cleanly after edits:
 python3 "<this-skill-base-dir>/../../scripts/garage.py" validate-skill "<dir>"
 ```
 
-If validation fails, return to step 4, fix the frontmatter issue, and re-run until it exits 0. For any misread frontmatter field marked in step 4, confirm the `# tune-it:` comment sits directly above it inside the frontmatter block.
+- In default adapt mode: if validation fails, return to step 4, fix the frontmatter issue, and re-run until it exits 0. For any misread frontmatter field marked in step 4, confirm the `# tune-it:` comment sits directly above it inside the frontmatter block.
+- In `--remove` mode: if validation fails on pre-existing frontmatter, do **not** edit `SKILL.md` (so `--remove` leaves instructions untouched and the skill `tracked`) — report the validation error to the user and continue to step 7.
 
 ## 7. Report
 
