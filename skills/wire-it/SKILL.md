@@ -1,12 +1,12 @@
 ---
 name: wire-it
 argument-hint: "[skill] [--add | --remove | --move | --repair] [--scope user|project] [--harness claude,codex,antigravity,opencode|all]"
-description: "Wire a skill parked in ~/.garage into your harnesses and projects: inspect active symlinks and detect broken links, add new user-level or project-scoped symlinks across Claude Code, Codex, Antigravity, and OpenCode, remove specific links without unparking, move a skill between user and project scope, or repair/prune stale symlinks. Use when asked to wire, unwire, link, unlink, expose, or move a parked skill's symlinks."
+description: "Wires, unwires, inspects, moves, or repairs symlinks for a parked skill in ~/.garage at user or project scope. Use when asked to wire, unwire, link, unlink, expose, or move a parked skill."
 ---
 
 # Wire it
 
-Parked skills always live inside `$GARAGE/skills/` (`~/.garage` or `$GARAGE_HOME`), and are exposed to your harnesses via symlinks recorded in `$GARAGE/wiring.json`. Because `wiring.json` is gitignored, adding, moving, or removing symlinks never dirties your garage's git history.
+Wiring is recorded in gitignored `$GARAGE/wiring.json`, so adding, moving, or removing wires never dirties the garage's git history.
 
 Locate the helper script from this skill's base directory:
 
@@ -46,36 +46,35 @@ If the user only asked to inspect wiring, stop after reporting step 1's results.
 Otherwise, if the desired action, scope, or harnesses are not already specified, ask the user in one concise prompt (using your question tool if available, or directly in chat):
 
 - **Action**:
-  - **Add** symlink(s) — wire `<skill>` into another project or additional user-level harness(es).
-  - **Remove** symlink(s) — unwire `<skill>` from specific harness(es) or project(s) while keeping it parked in `$GARAGE`.
+  - **Add** wire(s) — expose `<skill>` in another project or additional user-level harness(es).
+  - **Remove** wire(s) — unwire `<skill>` from specific harness(es) or project(s) while keeping it parked in `$GARAGE`.
   - **Move** — switch `<skill>` from project-scoped to user-level (or vice versa).
-  - **Repair / prune** — recreate `missing`/`wrong-target` symlinks or prune stale entries for deleted projects.
+  - **Repair / prune** — recreate `missing`/`wrong-target` wires or prune stale entries for deleted projects.
 - **Scope & harnesses** (for Add / Move):
-  - **User-level**: `claude` (`~/.claude/skills/`), `codex` (`~/.agents/skills/`), `antigravity` (`~/.gemini/config/skills/`), `opencode` (`~/.config/opencode/skills/`).
-  - **Project-scoped**: `<project>/.claude/skills/`, `<project>/.agents/skills/` (shared by Codex and Antigravity), `<project>/.opencode/skills/`. When wiring into a git repo, offer `--exclude` to add the symlink path to `<project>/.git/info/exclude`.
+  - **User-level** or **Project-scoped** for any of `claude`, `codex`, `antigravity`, `opencode` (using the live `user=` and `project=` directories printed by `detect-harnesses` in step 1). When wiring into a git repo at project scope, offer `--exclude` to add the wire path to `<project>/.git/info/exclude`.
 
 ## 3. Apply the wiring change
 
-- **Add user-level link(s)**:
+- **Add user-level wire(s)**:
   ```sh
   python3 "$GARAGE_PY" wire "<skill>" --scope user --harness "<harnesses>"
   ```
-- **Add project-scoped link(s)** (use `--exclude` when approved for a git repo):
+- **Add project-scoped wire(s)** (use `--exclude` when approved for a git repo):
   ```sh
   python3 "$GARAGE_PY" wire "<skill>" --scope project --harness "<harnesses>" --project "<project-dir>" --exclude
   ```
-- **Remove specific link(s)**:
+- **Remove specific wire(s)**:
   ```sh
-  python3 "$GARAGE_PY" unwire "<skill>" --path "<symlink-path>"
+  python3 "$GARAGE_PY" unwire "<skill>" --path "<wire-path>"
   ```
   (Or `--all` to unwire every symlink while keeping `<skill>` parked in `$GARAGE/skills/<skill>`.)
-- **Move between scopes**: run `wire` for the new destination first, then `unwire --path` for the old link(s).
+- **Move between scopes**: run `wire` for the new destination first and verify it succeeds before running `unwire --path` on the old wire(s), so a destination conflict never leaves the skill unwired everywhere.
 - **Repair / prune**:
   - To prune `missing` / `dangling` records:
     ```sh
     python3 "$GARAGE_PY" unwire "<skill>" --prune
     ```
-  - To recreate a missing/wrong-target link: re-run `wire` with the target `--scope`, `--harness`, and `--project`. Never overwrite a `not-a-symlink` path automatically; report it so the user can move it aside.
+  - To recreate a missing/wrong-target wire: re-run `wire` with the target `--scope`, `--harness`, and `--project`. Never overwrite a `not-a-symlink` path automatically; report it so the user can move it aside.
 
 ## 4. Verify and report
 
@@ -86,6 +85,6 @@ python3 "$GARAGE_PY" wires "<skill>"
 ```
 
 Report:
-- Every symlink created, rewired, unwired, or pruned (and any `.git/info/exclude` lines added or removed).
+- Every wire created, rewired, unwired, or pruned (and any `.git/info/exclude` lines added or removed).
 - Any `not-a-symlink` path left untouched for safety.
-- Reminder that wired harnesses pick up the new or removed symlinks on next session or reload.
+- Reminder that wired harnesses pick up the wiring changes on next session or reload.

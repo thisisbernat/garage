@@ -2,6 +2,17 @@
 
 `garage` is a cross-harness plugin for **Claude Code**, **Codex**, **Antigravity**, and **OpenCode** that lets you try out third-party agent skills safely from one local garage. See [GLOSSARY.md](../GLOSSARY.md) for the canonical definitions of the terms used below.
 
+## Contents
+
+- [One canonical store, wired by symlink](#one-canonical-store-wired-by-symlink)
+- [Tracked and forked](#tracked-and-forked)
+- [Git tracking and portable provenance](#git-tracking-and-portable-provenance)
+- [Pinned provenance](#pinned-provenance)
+- [Licenses travel with the copy](#licenses-travel-with-the-copy)
+- [Shared files and sharing groups](#shared-files-and-sharing-groups)
+- [Cross-harness adaptation and sidecars](#cross-harness-adaptation-and-sidecars)
+- [Driving a skill out of the garage](#driving-a-skill-out-of-the-garage)
+
 ## One canonical store, wired by symlink
 
 Parked skills always live inside one local directory — `~/.garage` by default, or `$GARAGE_HOME` when set:
@@ -52,7 +63,7 @@ Adapting instructions with `tune-it` or rewriting mentions of a rebadged sibling
 
 - **Machine-local wiring stays out of git**: symlink paths live in `~/.garage/wiring.json`, which is listed in `~/.garage/.gitignore`. Adding, moving, or removing links with `garage:wire-it` never dirties your git history, and you can safely push `~/.garage` to a private remote to sync or back up your parked skills across machines.
 - **Automatic checkpoint commits**: each garage workflow creates a clean commit (`park:`, `service:`, `tune:`, `rebadge:`, `unpark:`, `drive-out:`). When parking a skill that also gets tuned, the raw upstream copy is committed first and the adaptation second so you can always inspect the exact diff.
-- **Manual edits are never lost**: before `service-it` or `tune-it` mutates a skill, `garage.py checkpoint <skill>` snapshots any uncommitted local edits into their own `edit:` commit first. Inspect any skill's evolution with `garage.py history <skill>` or `git -C ~/.garage log`.
+- **Manual edits are never lost**: before `service-it` or `tune-it` mutates a skill, `garage.py checkpoint <skill>` commits any uncommitted local edits into their own `edit:` commit first. Inspect any skill's evolution with `garage.py history <skill>` or `git -C ~/.garage log`.
 
 ## Pinned provenance
 
@@ -92,7 +103,16 @@ Repositories without a license file are recorded as `"license": "unstated"`, alo
 Some upstream repositories place shared files outside individual skill directories (for example, `scripts/` beside `skills/`), reached by `{baseDir}/../../scripts/...`.
 
 - `scripts/garage.py shared-files` derives escaping `../` pointers and verifies they stay inside the garage, were not shifted by flattening, and do not collide with another upstream.
-- Shared directories are fetched whole into `~/.garage/<shared-dir>/` and tracked once under `sharedFiles[<url>]` with their own `state`.
+- Shared directories are fetched whole into `~/.garage/<shared-dir>/` and tracked once under `sharedFiles[<url>]` with their own `state`:
+  ```json
+  {
+    "path": "scripts",
+    "ref": "main",
+    "sha": "6fd947921b935b7e1e69293a200400f0fdd5c15f",
+    "state": "tracked"
+  }
+  ```
+  (`path` is the upstream repo-relative directory whose leaf name matches `~/.garage/<shared-dir>/`; `scripts/garage.py find-mentions` uses `path` to locate shared directories.)
 - Servicing any member of a sharing group services every member and the shared directory together so instructions and scripts stay on the same commit.
 - Note on symlinks: harnesses that do not canonicalize symlinked skill paths may resolve `../..` relative to the symlink's parent directory rather than `~/.garage/`. `park-it` calls this out whenever shared files are present.
 

@@ -1,7 +1,7 @@
 ---
 name: park-it
 argument-hint: "[url-or-path] [--scope user|project] [--as <name>]"
-description: "Park a third-party skill in the local garage (~/.garage): fetch it whole at a pinned upstream commit, keep its license beside it, check for shared files, foreign harness features, stale names, missing companions and broken shell pointers, and symlink it into Claude Code, Codex, Antigravity, or OpenCode at user or project scope. Use when a user wants to try out a skill from a URL, repository, or local path, or when asked to park a skill in the garage."
+description: "Parks a third-party skill in ~/.garage at a pinned commit and wires it into harnesses at user or project scope. Use when trying a skill from a URL, repo, or local path, or when asked to park a skill."
 ---
 
 # Park it in the garage
@@ -16,7 +16,7 @@ GARAGE="$(python3 "$GARAGE_PY" home)"
 python3 "$GARAGE_PY" init
 ```
 
-Nothing in a parked skill is rewritten to satisfy local style rules. Only two changes are ever offered, and neither is taken without asking: adapting lines written for another harness (`tune-it`) and rewriting stale names that point at a skill already rebadged in the garage. Removing a foreign sidecar file is offered separately and leaves the skill `tracked`.
+Leave parked instructions verbatim. Offer edits only for foreign harness features (`tune-it`) and stale names pointing at a skill already rebadged in the garage, and apply neither without asking. Removing an unused foreign sidecar file is offered separately and leaves the skill `tracked`.
 
 If the same `url` and `path` are already recorded in `$GARAGE/provenance.json`, do not park a second copy. Offer to update it with `garage:service-it` (`<this-skill-base-dir>/../service-it/SKILL.md`) or add/change its symlinks with `garage:wire-it` (`<this-skill-base-dir>/../wire-it/SKILL.md`).
 
@@ -68,6 +68,8 @@ Fetch the license from the same commit by walking upward from `<path>` to the re
 
 Note the exact repo-relative path where the license was found for step 4. If none exists anywhere in the walk, check `README.md`, `package.json`, and `SKILL.md` frontmatter for a declared license name.
 
+If `git ls-remote`, `curl`, or `git clone` fails (missing path, auth failure, or network error), stop and report the error rather than falling back to a partial `SKILL.md`-only fetch.
+
 ## 3. Place it flat and check shared files
 
 Copy the fetched bundle into `$GARAGE/skills/<name>/`, where `<name>` is the last segment of `<path>` (or the `--as` name if supplied). Drop any upstream taxonomy buckets (for example, `skills/engineering/domain-modeling` becomes `$GARAGE/skills/domain-modeling/`).
@@ -99,46 +101,43 @@ If no license file exists upstream:
 
 ## 5. Run detection passes and ask once
 
-Before wiring, check what arrived:
+Before wiring or editing, inspect what arrived:
 
-1. **Harness compatibility & sidecars**: Follow `tune-it` (`<this-skill-base-dir>/../tune-it/SKILL.md`) in `--detect` mode against `$GARAGE/skills/<name>` for the target harness(es). Nothing on disk changes yet.
-2. **Stale names**: Check whether the newly parked skill (and any newly placed shared directory) references a sibling that has been rebadged in the garage:
+1. **Detect available harnesses on this machine**:
+   ```sh
+   python3 "$GARAGE_PY" detect-harnesses
+   ```
+2. **Harness compatibility & sidecars**: Read `tune-it` (`<this-skill-base-dir>/../tune-it/SKILL.md` and its `references/harness-features.md`) and run it in `--detect` mode against `$GARAGE/skills/<name>`. If target harnesses were not specified up front, default `--for` to `portable` when multiple harnesses were detected, or to the single detected/active harness. Nothing on disk changes yet.
+3. **Stale names**: Check whether the newly parked skill (and any newly placed shared directory) references a sibling that has been rebadged in the garage:
    ```sh
    python3 "$GARAGE_PY" find-mentions --in "$GARAGE/skills/<name>"
    ```
    (Include the shared directory with a second `--in` if step 3 placed one.)
-3. **Detect available harnesses on this machine**:
-   ```sh
-   python3 "$GARAGE_PY" detect-harnesses
-   ```
 
 Ask the user in a single concise prompt (using your question tool if available, or directly in chat):
 
 - **Where to wire the skill** (unless already specified via `--scope`):
   - **User-level** (available in every project) — specify which detected harnesses (`claude`, `codex`, `antigravity`, `opencode`, or all detected).
-  - **Project-scoped** (symlinked into the current project's `.claude/skills/<name>`, `.agents/skills/<name>`, and/or `.opencode/skills/<name>`, with an option to add the symlink path to `.git/info/exclude` so git ignores it locally).
-  - **Both**, or **garage only** (park without symlinking yet).
+  - **Project-scoped** (wired into the current project's `.claude/skills/<name>`, `.agents/skills/<name>`, and/or `.opencode/skills/<name>`, with an option to add the wire path to `.git/info/exclude` so git ignores it locally).
+  - **Both**, or **garage only** (park without wiring yet).
 - **Only for passes that actually found something** (skip any pass that came back clean — never ask a question whose only answer is no):
   - Adapt foreign harness features with `tune-it`? (Explain that adapting instructions marks the skill `forked`.)
-  - Remove foreign sidecar files that are unused by the wired harness(es)? (Leaves the skill `tracked`; never offer to remove `agents/openai.yaml` if Codex is wired or targeted.)
+  - Remove foreign sidecar files that are unused by the wired harness(es)? (Leaves the skill `tracked`; keep `agents/openai.yaml` whenever Codex is wired or targeted.)
   - Rewrite stale names found by `find-mentions`? (Marks any edited skill `forked`, or marks the `sharedFiles` record `forked` if in a shared file.)
 
-Apply only what the user approved:
-- Adaptation yes -> run `tune-it` on `$GARAGE/skills/<name>`.
-- Sidecar removal yes -> run `tune-it --remove` on `$GARAGE/skills/<name>`.
-- Stale-name rewrite yes -> pipe the reviewed lines to `python3 "$GARAGE_PY" rewrite-mentions`.
+Hold the approved instruction edits for step 6 so the raw upstream copy is committed before any adaptation mutates it.
 
-## 6. Record provenance, commit checkpoints, and create symlinks
+## 6. Record provenance, commit checkpoints, apply approved edits, and wire
 
-Inspect `$GARAGE/skills/<name>/SKILL.md` for missing companions (other skills named in the body that are not in `$GARAGE/skills/` and were not already matched as rebadged stale names) and run the shell-pointer check:
+Inspect `$GARAGE/skills/<name>` (`SKILL.md` and sibling `.md` files) for missing companions (other skills the body routes work to that are not in `$GARAGE/skills/` and were not matched as rebadged stale names) and run the shell-pointer check:
 
 ```sh
 python3 "$GARAGE_PY" shell-pointers "<name>"
 ```
 
-Dismiss any shell-pointer hit that clearly runs a command in the user's own project (e.g., `node scripts/build.js`) rather than inside the skill bundle. Keep the remaining relative paths for `shellPointers` — do not fix them automatically, as repairing an upstream bug is the user's call and forks the copy.
+Dismiss any shell-pointer hit that clearly runs a command in the user's own project (e.g., `node scripts/build.js`) rather than inside the skill bundle. Keep the remaining relative paths for `shellPointers` — leave them as written, since repairing an upstream bug is the user's call and forks the copy.
 
-Write the skill's portable entry to `$GARAGE/provenance.json` using `python3 "$GARAGE_PY" provenance-set "<name>"` (piping the JSON object on stdin — symlink wiring is stored separately in `wiring.json` so `provenance.json` stays clean in git):
+Write the skill's portable entry to `$GARAGE/provenance.json` with `"state": "tracked"` using `python3 "$GARAGE_PY" provenance-set "<name>"` (piping the JSON object on stdin — machine-local wires live separately in gitignored `wiring.json`):
 
 ```json
 {
@@ -155,17 +154,31 @@ Write the skill's portable entry to `$GARAGE/provenance.json` using `python3 "$G
 }
 ```
 
-If step 3 placed a new shared directory, record it with `python3 "$GARAGE_PY" provenance-set-shared "<url>"`.
+If step 3 placed a new shared directory, record it with `python3 "$GARAGE_PY" provenance-set-shared "<url>"`, piping:
 
-**Git checkpointing**:
-- If step 5 made no edits to the skill instructions (or only removed sidecars), commit once:
-  ```sh
-  python3 "$GARAGE_PY" commit "park: <name> @ <short-sha>"
-  ```
-  (Use `park: <name> (unpinned)` when there is no `sha`.)
-- If step 5 is going to run `tune-it` or stale-name rewrites, commit the unedited upstream snapshot **before** applying those edits (`park: <name> @ <short-sha>`), then apply the approved adaptations, set `"state": "forked"` in `provenance.json`, and commit the adaptation separately (`tune: <name> for <target>` or `park: rewrite stale names in <name>`). That keeps the exact diff between raw upstream and your adaptation in git history.
+```json
+{
+  "path": "<upstream-shared-path>",
+  "ref": "<ref>",
+  "sha": "<sha>",
+  "state": "tracked"
+}
+```
 
-Create the requested symlink(s) with `garage.py wire` (recorded in gitignored `$GARAGE/wiring.json`):
+(`path` is the upstream repo-relative directory whose leaf name matches `$GARAGE/<shared-dir>` — `find-mentions` reads `path` to locate shared directories.)
+
+**Commit the raw park first, then apply approved adaptations**:
+1. If step 5 approved sidecar removal with no instruction edits, run `tune-it --remove` on `$GARAGE/skills/<name>` (leaves `state: "tracked"`), then commit once:
+   ```sh
+   python3 "$GARAGE_PY" commit "park: <name> @ <short-sha>"
+   ```
+   (Use `park: <name> (unpinned)` when there is no `sha`.)
+2. If step 5 approved `tune-it` adaptation or stale-name rewrites:
+   - Commit the unedited upstream copy **first** (`python3 "$GARAGE_PY" commit "park: <name> @ <short-sha>"`).
+   - Apply the approved edits (`tune-it`, `tune-it --remove` if approved, and/or piping reviewed lines to `python3 "$GARAGE_PY" rewrite-mentions`).
+   - Update `"state"` to `"forked"` in `provenance.json` on the edited skill (or on the `sharedFiles` record if a shared file was rewritten), and commit the adaptation separately (`tune: <name> for <target>` or `park: rewrite stale names in <name>`). That keeps the exact diff between raw upstream and your adaptation in git history.
+
+Create the requested wires with `garage.py wire` (recorded in gitignored `$GARAGE/wiring.json`):
 
 ```sh
 # User-level example:
@@ -179,9 +192,9 @@ Clean up temporary `/tmp/park-<sha>*` files.
 
 ## 7. Report
 
-Summarize clearly:
+Report:
 - What was parked (`$GARAGE/skills/<name>`), its pinned source (`url`, `ref`, `sha`, or `origin`), its license, its state (`tracked` or `forked`), and the git checkpoint commit(s) created in `$GARAGE`.
-- Every symlink created (and any `.git/info/exclude` entries added), plus when it becomes active (next session or skill reload) and that `garage:wire-it` can add, remove, or move symlinks anytime later.
+- Every wire created (and any `.git/info/exclude` entries added), plus when it becomes active (next session or skill reload) and that `garage:wire-it` can add, remove, or move wires anytime later.
 - Which step 5 passes ran, which came back clean (named in one line so the user knows they were checked), and what changed.
 - Any shared files placed and where they landed.
 - Any `companionsMissing` and `shellPointers` found (or explicitly state that both checks were clean).

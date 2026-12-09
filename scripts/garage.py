@@ -35,6 +35,13 @@ GARAGE_GITIGNORE_ENTRIES = [
     "*.tmp.*",
 ]
 
+# Keep aligned with ## Foreign sidecars in skills/tune-it/references/harness-features.md.
+KNOWN_SIDECARS: list[tuple[str, str]] = [
+    ("agents/openai.yaml", "codex"),
+]
+
+SKILL_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
+
 
 def garage_home() -> Path:
     env = os.environ.get("GARAGE_HOME", "").strip()
@@ -939,6 +946,208 @@ def cmd_provenance_delete_shared(args: argparse.Namespace) -> None:
         write_provenance(prov)
 
 
+def resolve_skill_dir(target: str) -> tuple[Path, str | None]:
+    home_skills = (garage_home() / "skills").resolve()
+    as_path = expand_tilde(target)
+    if as_path.is_dir():
+        resolved = as_path.resolve()
+        parked_name: str | None = None
+        if resolved.parent == home_skills:
+            parked_name = resolved.name
+        return resolved, parked_name
+    parked = home_skills / target
+    if parked.is_dir():
+        return parked.resolve(), target
+    raise SystemExit(f"Skill or directory not found: {target}")
+
+
+def wired_harnesses_for(skill: str) -> set[str]:
+    harnesses: set[str] = set()
+    for w in read_wiring().get(skill, []):
+        p = str(expand_tilde(w["path"])).replace("\\", "/")
+        scope = w.get("scope", "user")
+        if "/.claude/skills/" in p:
+            harnesses.add("claude")
+        if "/.agents/skills/" in p:
+            harnesses.add("codex")
+            if scope == "project":
+                harnesses.add("antigravity")
+        if "/.gemini/config/skills/" in p:
+            harnesses.add("antigravity")
+        if "/.config/opencode/skills/" in p or "/.opencode/skills/" in p:
+            harnesses.add("opencode")
+    return harnesses
+
+
+def cmd_sidecars(args: argparse.Namespace) -> None:
+    target_dir, parked_name = resolve_skill_dir(args.target)
+    if args.for_target == "portable":
+        for_harnesses = {"claude", "codex", "antigravity", "opencode"}
+    elif args.for_target:
+        for_harnesses = {args.for_target}
+    else:
+        for_harnesses = set()
+    wired = wired_harnesses_for(parked_name) if parked_name else set()
+
+    results: list[dict[str, Any]] = []
+    for rel_path, owner in KNOWN_SIDECARS:
+        if not (target_dir / rel_path).exists():
+            continue
+        used_by: list[str] = []
+        if owner in for_harnesses:
+            used_by.append(f"--for {args.for_target}")
+        if owner in wired:
+            used_by.append("active wiring")
+        removable = not used_by
+        if args.removable_only and not removable:
+            continue
+        results.append(
+            {
+                "path": rel_path,
+                "owner": owner,
+                "removable": removable,
+                "usedBy": used_by,
+            }
+        )
+
+    if args.json:
+        print(json.dumps(results, indent=2))
+        return
+    for item in results:
+        status = "removable" if item["removable"] else f"kept ({', '.join(item['usedBy'])})"
+        print(f"{item['path']}\t{item['owner']}\t{status}")
+
+
+def normalize_skill_md_for_state(data: bytes) -> bytes:
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        return data
+    lines = text.splitlines(keepends=True)
+    if not lines or lines[0].strip() != "---":
+        return data
+    out = [lines[0]]
+    in_fm = True
+    for line in lines[1:]:
+        if in_fm and line.strip() == "---":
+            in_fm = False
+            out.append(line)
+            continue
+        if in_fm and re.match(r"^name:[ \t]*", line):
+            continue
+        out.append(line)
+    return "".join(out).encode("utf-8")
+
+
+def tree_files(root: Path) -> dict[str, Path]:
+    out: dict[str, Path] = {}
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = [d for d in sorted(dirnames) if d != ".git"]
+        for fname in sorted(filenames):
+            fpath = Path(dirpath) / fname
+            rel = fpath.relative_to(root).as_posix()
+            out[rel] = fpath
+    return out
+
+
+def cmd_skill_state(args: argparse.Namespace) -> None:
+    if args.raw:
+        local_dir = expand_tilde(args.target).resolve()
+        if not local_dir.is_dir():
+            raise SystemExit(f"Directory not found: {local_dir}")
+    else:
+        local_dir, _ = resolve_skill_dir(args.target)
+
+    base_dir = expand_tilde(args.base_dir).resolve()
+    if not base_dir.is_dir():
+        raise SystemExit(f"Base directory not found: {base_dir}")
+
+    local_files = tree_files(local_dir)
+    base_files = tree_files(base_dir)
+    sidecar_paths = {p for p, _ in KNOWN_SIDECARS}
+
+    diffs: list[str] = []
+    for rel in sorted(set(local_files) | set(base_files)):
+        in_local = rel in local_files
+        in_base = rel in base_files
+        if in_base and not in_local:
+            if not args.raw and rel in sidecar_paths:
+                continue
+            diffs.append(f"deleted: {rel}")
+        elif in_local and not in_base:
+            diffs.append(f"added: {rel}")
+        else:
+            lb = local_files[rel].read_bytes()
+            bb = base_files[rel].read_bytes()
+            if not args.raw and rel == "SKILL.md":
+                lb = normalize_skill_md_for_state(lb)
+                bb = normalize_skill_md_for_state(bb)
+            if lb != bb:
+                diffs.append(f"modified: {rel}")
+
+    print("forked" if diffs else "tracked")
+    if args.verbose and diffs:
+        for d in diffs:
+            print(f"  {d}", file=sys.stderr)
+
+
+def cmd_validate_skill(args: argparse.Namespace) -> None:
+    target_dir, _ = resolve_skill_dir(args.target)
+    skill_md = target_dir / "SKILL.md"
+    if not skill_md.is_file():
+        raise SystemExit(f"Missing SKILL.md in {target_dir}")
+
+    lines = skill_md.read_text(encoding="utf-8").splitlines()
+    if not lines or lines[0].strip() != "---":
+        raise SystemExit(f"{skill_md}: missing opening '---' YAML frontmatter delimiter")
+    end_idx: int | None = None
+    for idx, line in enumerate(lines[1:], start=1):
+        if line.strip() == "---":
+            end_idx = idx
+            break
+    if end_idx is None:
+        raise SystemExit(f"{skill_md}: missing closing '---' YAML frontmatter delimiter")
+
+    fm_lines = lines[1:end_idx]
+    fm_text = "\n".join(fm_lines)
+    parsed_fields: dict[str, str] = {}
+    for line in fm_lines:
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        m = re.match(r"^([a-zA-Z0-9_-]+):\s*(.*)$", line)
+        if m:
+            val = m.group(2).strip()
+            if (val.startswith('"') and val.endswith('"')) or (val.startswith("'") and val.endswith("'")):
+                val = val[1:-1]
+            parsed_fields[m.group(1)] = val
+
+    try:
+        import yaml  # type: ignore
+    except ImportError:
+        yaml = None
+    if yaml is not None:
+        try:
+            loaded = yaml.safe_load(fm_text)
+        except Exception as exc:
+            raise SystemExit(f"{skill_md}: invalid YAML frontmatter: {exc}")
+        if not isinstance(loaded, dict):
+            raise SystemExit(f"{skill_md}: YAML frontmatter must be a mapping")
+
+    name = parsed_fields.get("name", "")
+    if not name:
+        raise SystemExit(f"{skill_md}: missing 'name:' in frontmatter")
+    if not SKILL_NAME_RE.match(name):
+        raise SystemExit(f"{skill_md}: invalid skill name '{name}' (expected ^[a-z0-9][a-z0-9-]*$)")
+    expected = args.expect_name or target_dir.name
+    if name != expected:
+        raise SystemExit(f"{skill_md}: frontmatter name '{name}' does not match expected '{expected}'")
+    if not parsed_fields.get("description", ""):
+        raise SystemExit(f"{skill_md}: missing non-empty 'description:' in frontmatter")
+
+    print(f"ok: {contract_tilde(target_dir)} (name={name})")
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="garage.py", description="garage helper CLI")
     sub = p.add_subparsers(dest="command", required=True)
@@ -1032,6 +1241,25 @@ def build_parser() -> argparse.ArgumentParser:
     pds = sub.add_parser("provenance-delete-shared", help="Remove a sharedFiles entry")
     pds.add_argument("url")
     pds.set_defaults(func=cmd_provenance_delete_shared)
+
+    sc = sub.add_parser("sidecars", help="List known foreign sidecars and whether they are removable")
+    sc.add_argument("target", help="Parked skill name or directory path")
+    sc.add_argument("--for", dest="for_target", choices=["claude", "codex", "antigravity", "opencode", "portable"])
+    sc.add_argument("--removable-only", action="store_true")
+    sc.add_argument("--json", action="store_true")
+    sc.set_defaults(func=cmd_sidecars)
+
+    ss = sub.add_parser("skill-state", help="Compare a skill (or --raw directory) against a base tree: tracked or forked")
+    ss.add_argument("target", help="Parked skill name or directory path")
+    ss.add_argument("base_dir", help="Upstream base directory to compare against")
+    ss.add_argument("--raw", action="store_true", help="Compare verbatim without ignoring frontmatter name: or removed sidecars")
+    ss.add_argument("--verbose", action="store_true", help="Print differing paths to stderr")
+    ss.set_defaults(func=cmd_skill_state)
+
+    vs = sub.add_parser("validate-skill", help="Verify SKILL.md frontmatter delimiters, YAML syntax, name, and description")
+    vs.add_argument("target", help="Parked skill name or directory path")
+    vs.add_argument("--expect-name", help="Expected name: value (defaults to directory basename)")
+    vs.set_defaults(func=cmd_validate_skill)
 
     return p
 

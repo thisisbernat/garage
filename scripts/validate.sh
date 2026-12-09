@@ -156,6 +156,31 @@ EOF
     ! "$py_bin" "$GARAGE_PY" wires alpha | grep -q "\.opencode/skills/alpha"
     "$py_bin" "$GARAGE_PY" wire alpha --scope project --harness opencode --project "$fake_project" --exclude >/dev/null
 
+    # Test validate-skill, sidecars, and skill-state
+    "$py_bin" "$GARAGE_PY" validate-skill alpha >/dev/null
+    mkdir -p "$fake_garage/skills/alpha/agents"
+    echo "interface: {}" > "$fake_garage/skills/alpha/agents/openai.yaml"
+    "$py_bin" "$GARAGE_PY" sidecars alpha --for claude | grep -q "agents/openai.yaml.*kept"
+    "$py_bin" "$GARAGE_PY" sidecars alpha --for codex | grep -q "agents/openai.yaml.*kept"
+    "$py_bin" "$GARAGE_PY" unwire alpha --all >/dev/null
+    "$py_bin" "$GARAGE_PY" sidecars alpha --for claude | grep -q "agents/openai.yaml.*removable"
+    "$py_bin" "$GARAGE_PY" sidecars alpha --for portable | grep -q "agents/openai.yaml.*kept"
+
+    local base_alpha="$tmp_dir/base-alpha"
+    cp -R "$fake_garage/skills/alpha" "$base_alpha"
+    # Removing a known sidecar and renaming frontmatter name: keep state tracked
+    rm -rf "$fake_garage/skills/alpha/agents"
+    sed 's/^name: alpha$/name: alpha-renamed/' "$fake_garage/skills/alpha/SKILL.md" > "$tmp_dir/renamed.md"
+    mv "$tmp_dir/renamed.md" "$fake_garage/skills/alpha/SKILL.md"
+    [ "$("$py_bin" "$GARAGE_PY" skill-state alpha "$base_alpha")" = "tracked" ]
+    # Editing instructions flips state to forked
+    echo "instruction edit" >> "$fake_garage/skills/alpha/SKILL.md"
+    [ "$("$py_bin" "$GARAGE_PY" skill-state alpha "$base_alpha")" = "forked" ]
+    # Restore alpha SKILL.md name for rebadge test and re-wire
+    cp "$base_alpha/SKILL.md" "$fake_garage/skills/alpha/SKILL.md"
+    "$py_bin" "$GARAGE_PY" wire alpha --scope user --harness all >/dev/null
+    "$py_bin" "$GARAGE_PY" wire alpha --scope project --harness all --project "$fake_project" --exclude >/dev/null
+
     # Test rebadge-wires
     mv "$fake_garage/skills/alpha" "$fake_garage/skills/alpha-two"
     "$py_bin" "$GARAGE_PY" rebadge-wires alpha alpha-two >/dev/null
@@ -248,6 +273,7 @@ fi
 if command -v opencode >/dev/null 2>&1; then
   echo "==> Validating OpenCode plugin loading (isolated server)"
   OC_TMP="$(mktemp -d)"
+  mkdir -p "$OC_TMP/home" "$OC_TMP/config" "$OC_TMP/data" "$OC_TMP/cache" "$OC_TMP/state"
   OC_PORT="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')"
   cat > "$OC_TMP/opencode.json" <<EOF
 {
@@ -255,7 +281,9 @@ if command -v opencode >/dev/null 2>&1; then
   "plugins": ["$ROOT"]
 }
 EOF
-  OPENCODE_SERVER_PASSWORD=validate-test OPENCODE_CONFIG="$OC_TMP/opencode.json" \
+  HOME="$OC_TMP/home" XDG_CONFIG_HOME="$OC_TMP/config" XDG_DATA_HOME="$OC_TMP/data" \
+    XDG_CACHE_HOME="$OC_TMP/cache" XDG_STATE_HOME="$OC_TMP/state" \
+    OPENCODE_SERVER_PASSWORD=validate-test OPENCODE_CONFIG="$OC_TMP/opencode.json" \
     opencode serve --port "$OC_PORT" >"$OC_TMP/server.log" 2>&1 &
   OC_PID=$!
   cleanup_oc() {

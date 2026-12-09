@@ -1,7 +1,7 @@
 ---
 name: unpark-it
 argument-hint: "<skill> [--unwire-only] [--scope user|project]"
-description: "Remove a parked skill from ~/.garage (or unwire its symlinks from a specific harness or project without deleting it): safely unlink recorded symlinks, clean up .git/info/exclude lines, check for other parked skills still mentioning it, delete the garage copy and provenance entry, and remove unused licenses or shared directories when the last member leaves. Use when done trying a parked skill, or when asked to remove, uninstall, unwire, or unpark a skill from the garage."
+description: "Unparks a skill from ~/.garage, removing its wires, garage copy, provenance, and unused licenses or shared files. Use when done trying a parked skill, or asked to remove, uninstall, or unpark it."
 ---
 
 # Unpark it
@@ -23,7 +23,7 @@ Read `<skill>`'s entry in `$GARAGE/provenance.json`, check `$GARAGE/skills/<skil
 
 Note:
 - Its recorded wiring in `wiring.json` (user-level and project-scoped symlinks).
-- Its `state` (`tracked` vs `forked` — warn clearly if `forked`, because deleting a forked copy discards local edits!).
+- Its `state` (`tracked` vs `forked` — warn clearly if `forked`, because deleting a forked copy discards local edits).
 - Its `licensePath` and upstream `url`.
 - Whether it shares a directory under `sharedFiles`.
 
@@ -81,8 +81,8 @@ If `--unwire-only`, stop here and jump to step 6.
 
 ## 6. Report
 
-Report clearly:
-- Every symlink unlinked (and any `.git/info/exclude` line removed), plus any non-symlink path skipped for safety.
+Report:
+- Every wire removed (and any `.git/info/exclude` line removed), plus any non-symlink path skipped for safety.
 - Whether the skill was only unwired (still parked in `$GARAGE/skills/<skill>`) or fully unparked.
 - Any license file or shared directory pruned because no remaining parked skill used it.
 - Any remaining parked skills whose mentions of `<skill>` are now dangling.
