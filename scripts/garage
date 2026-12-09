@@ -93,12 +93,19 @@ is_usable_python3() {
   "$py" -B -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 9) else 1)' >/dev/null 2>&1
 }
 
+UV_BIN=""
 if UV_BIN="$(find_uv)"; then
-  exec "$UV_BIN" run --no-config --no-project --no-cache --python '>=3.9' --script "$GARAGE_PY" "$@"
+  if "$UV_BIN" python find --no-config --no-project --no-cache '>=3.9' >/dev/null 2>&1; then
+    exec "$UV_BIN" run --no-config --no-project --no-cache --python '>=3.9' --script "$GARAGE_PY" "$@"
+  fi
 fi
 
 if PY_BIN="$(command -v python3 2>/dev/null)" && is_usable_python3 "$PY_BIN"; then
   exec "$PY_BIN" -B "$GARAGE_PY" "$@"
+fi
+
+if [ -n "$UV_BIN" ]; then
+  exec "$UV_BIN" run --no-config --no-project --no-cache --python '>=3.9' --script "$GARAGE_PY" "$@"
 fi
 
 cat >&2 <<'EOF'

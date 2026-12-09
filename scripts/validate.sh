@@ -294,6 +294,12 @@ if command -v uv >/dev/null 2>&1; then
   chmod 755 "$UV_ISO_TMP/rohome"
   rm -rf "$UV_ISO_TMP"
   echo "  ok: scripts/garage via uv ignores CWD pyproject.toml/uv.toml/.python-version and handles read-only HOME"
+  # Verify uv falls back to system python3 when uv cannot find a managed runtime offline.
+  UV_NOMANAGED_TMP="$(mktemp -d)"
+  UV_MANAGED_PYTHON=1 UV_PYTHON_DOWNLOADS=never UV_PYTHON_INSTALL_DIR="$UV_NOMANAGED_TMP" \
+    "$GARAGE_BIN" home >/dev/null
+  rm -rf "$UV_NOMANAGED_TMP"
+  echo "  ok: scripts/garage falls back to python3 when uv cannot locate a managed runtime"
 else
   echo "  note: uv not on PATH; skipping uv-specific wrapper check"
 fi

@@ -1258,11 +1258,14 @@ def cmd_check_frontmatter(args: argparse.Namespace) -> None:
             break
     if end_idx is None:
         raise SystemExit(f"{skill_md}: missing closing '---' YAML frontmatter delimiter")
-    fm_names: list[str] = []
+    fm_name = None
     for idx in range(1, end_idx):
         line = lines[idx]
         if line.startswith("name:"):
-            for nxt in lines[idx + 1 : end_idx]:
+            if fm_name is not None:
+                raise SystemExit(f"{skill_md}: duplicate 'name:' field in frontmatter")
+            for next_idx in range(idx + 1, end_idx):
+                nxt = lines[next_idx]
                 if not nxt.strip() or nxt.lstrip(" \t").startswith("#"):
                     continue
                 if nxt[0] in (" ", "\t"):
@@ -1270,12 +1273,7 @@ def cmd_check_frontmatter(args: argparse.Namespace) -> None:
                         f"{skill_md}: multiline 'name:' value in frontmatter is not supported"
                     )
                 break
-            fm_names.append(_parse_yaml_scalar(line.split(":", 1)[1]))
-    if not fm_names:
-        raise SystemExit(f"{skill_md}: missing 'name:' field in frontmatter")
-    if len(fm_names) > 1:
-        raise SystemExit(f"{skill_md}: duplicate 'name:' field in frontmatter")
-    fm_name = fm_names[0]
+            fm_name = _parse_yaml_scalar(line.split(":", 1)[1])
     if not fm_name:
         raise SystemExit(f"{skill_md}: missing 'name:' field in frontmatter")
     dir_name = Path(os.path.abspath(skill_md)).parent.name
