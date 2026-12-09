@@ -75,8 +75,8 @@ name: alpha
 description: "Alpha test skill."
 ---
 
-Run `python3 scripts/audit.py`, `uv run --with pyyaml scripts/check.py`, or `{baseDir}/../../scripts/helper.sh`.
-Ignore `uv run pytest tests/test_alpha.py` and `uv run --with ./local/pkg pytest tests/test_alpha.py`.
+Run `python3 scripts/audit.py`, `uv run --with pyyaml scripts/check.py`, `uv run --with 'rich' scripts/quoted.py`, `uv run --with "pyyaml" "scripts/quoted_path.py"`, or `{baseDir}/../../scripts/helper.sh`.
+Ignore `uv run pytest tests/test_alpha.py`, `uv run --with ./local/pkg pytest tests/test_alpha.py`, and `uv run --with 'rich' pytest tests/test_alpha.py`.
 Also call `/old-beta` when needed.
 EOF
 
@@ -134,6 +134,8 @@ EOF
     sp_out="$("${cmd[@]}" shell-pointers alpha)"
     echo "$sp_out" | grep -q "scripts/audit.py"
     echo "$sp_out" | grep -q "scripts/check.py"
+    echo "$sp_out" | grep -q "scripts/quoted.py"
+    echo "$sp_out" | grep -q "scripts/quoted_path.py"
     if echo "$sp_out" | grep -q "tests/test_alpha.py"; then
       echo "Unexpected shell-pointer match for tests/test_alpha.py: $sp_out" >&2
       exit 1

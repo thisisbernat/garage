@@ -413,48 +413,116 @@ _PLAIN_RUNNER_RE = re.compile(
     r"""(?<![\w./-])(?:python3|python|node|bash|sh|ruby|perl)[ \t]+([^\s`'";|&()\[\]]*/[^\s`'";|&()\[\]]*)"""
 )
 _UV_RUN_RE = re.compile(r"""(?<![\w./-])uv[ \t]+run(?=[ \t])""")
-_UV_SEG_RE = re.compile(r"""[^`'";|&()\[\]]*""")
-_UV_TOKEN_RE = re.compile(r"\S+")
+_UV_STOP_CHARS = frozenset("`';|&()[]\"")
+_UV_OPT_PREFIX_RE = re.compile(r"^--?[A-Za-z0-9-]+$")
 _UV_FLAG_RE = re.compile(r"^--?[A-Za-z0-9-]+(?:=.*)?$")
+
+
+def _read_quoted_token(line: str, pos: int) -> tuple[str, int] | None:
+    quote = line[pos]
+    n = len(line)
+    i = pos + 1
+    if quote == "'":
+        end = line.find("'", i)
+        if end == -1:
+            return None
+        return line[i:end], end + 1
+    out: list[str] = []
+    while i < n:
+        ch = line[i]
+        if ch == "\\" and i + 1 < n and line[i + 1] in ('"', "\\"):
+            out.append(line[i + 1])
+            i += 2
+            continue
+        if ch == '"':
+            return "".join(out), i + 1
+        out.append(ch)
+        i += 1
+    return None
+
+
+def _next_uv_token(line: str, pos: int) -> tuple[str, int, int, bool] | None:
+    n = len(line)
+    while pos < n and line[pos] in (" ", "\t"):
+        pos += 1
+    if pos >= n:
+        return None
+    ch = line[pos]
+    if ch in ("'", '"'):
+        quoted = _read_quoted_token(line, pos)
+        if quoted is None:
+            return None
+        text, end = quoted
+        return text, pos, end, True
+    if ch in _UV_STOP_CHARS:
+        return None
+    start = pos
+    while pos < n and line[pos] not in (" ", "\t") and line[pos] not in _UV_STOP_CHARS:
+        if (
+            line[pos] == "="
+            and pos + 1 < n
+            and line[pos + 1] in ("'", '"')
+            and _UV_OPT_PREFIX_RE.match(line[start:pos])
+        ):
+            quoted = _read_quoted_token(line, pos + 1)
+            if quoted is None:
+                return None
+            q_text, q_end = quoted
+            return f"{line[start:pos + 1]}{q_text}", start, q_end, False
+        pos += 1
+    return line[start:pos], start, pos, False
 
 
 def _find_uv_run_pointers(line: str) -> tuple[list[tuple[int, str]], list[tuple[int, int]]]:
     matches: list[tuple[int, str]] = []
     consumed_spans: list[tuple[int, int]] = []
-    for m in _UV_RUN_RE.finditer(line):
-        seg = _UV_SEG_RE.match(line, m.end())
-        if not seg:
-            continue
-        tokens = list(_UV_TOKEN_RE.finditer(seg.group(0)))
-        i = 0
-        opt_end = m.end()
-        while i < len(tokens):
-            tok_m = tokens[i]
-            tok = tok_m.group(0)
-            if tok == "--":
-                opt_end = m.end() + tok_m.end()
-                i += 1
-                break
-            if tok in _UV_RUN_VALUE_OPTS:
-                if i + 1 < len(tokens):
-                    opt_end = m.end() + tokens[i + 1].end()
-                else:
-                    opt_end = m.end() + tok_m.end()
-                i += 2
-                continue
-            if _UV_FLAG_RE.match(tok):
-                opt_end = m.end() + tok_m.end()
-                i += 1
-                continue
+    scan_pos = 0
+    while True:
+        m = _UV_RUN_RE.search(line, scan_pos)
+        if m is None:
             break
-        if opt_end > m.end():
-            consumed_spans.append((m.start(), opt_end))
-        if i < len(tokens):
-            cmd_tok = tokens[i]
-            path = cmd_tok.group(0)
+        cur = m.end()
+        opt_end = m.end()
+        cmd_tok: tuple[str, int, int, bool] | None = None
+        while True:
+            tok_info = _next_uv_token(line, cur)
+            if tok_info is None:
+                break
+            tok, _, tok_end, is_quoted = tok_info
+            if not is_quoted and tok == "--":
+                opt_end = tok_end
+                cur = tok_end
+                cmd_tok = _next_uv_token(line, cur)
+                break
+            if not is_quoted and tok in _UV_RUN_VALUE_OPTS:
+                opt_end = tok_end
+                cur = tok_end
+                val_info = _next_uv_token(line, cur)
+                if val_info is None:
+                    break
+                opt_end = val_info[2]
+                cur = val_info[2]
+                continue
+            if not is_quoted and _UV_FLAG_RE.match(tok):
+                opt_end = tok_end
+                cur = tok_end
+                continue
+            cmd_tok = tok_info
+            break
+
+        span_end = opt_end
+        next_scan = max(m.end(), opt_end)
+        if cmd_tok is not None:
+            path, _, cmd_end, is_quoted = cmd_tok
             if "/" in path:
                 matches.append((m.start(), path))
-                consumed_spans.append((m.start(), m.end() + cmd_tok.end()))
+                span_end = cmd_end
+                next_scan = cmd_end
+            elif is_quoted:
+                next_scan = cmd_end
+        if span_end > m.end():
+            consumed_spans.append((m.start(), span_end))
+        scan_pos = next_scan
     return matches, consumed_spans
 
 
@@ -476,8 +544,11 @@ def cmd_shell_pointers(args: argparse.Namespace) -> None:
             for lineno, line in enumerate(lines, start=1):
                 uv_matches, consumed_spans = _find_uv_run_pointers(line)
                 runner_matches = list(uv_matches)
+                span_idx = 0
                 for m in _PLAIN_RUNNER_RE.finditer(line):
-                    if any(start <= m.start() < end for start, end in consumed_spans):
+                    while span_idx < len(consumed_spans) and consumed_spans[span_idx][1] <= m.start():
+                        span_idx += 1
+                    if span_idx < len(consumed_spans) and consumed_spans[span_idx][0] <= m.start():
                         continue
                     runner_matches.append((m.start(), m.group(1)))
                 runner_matches.sort(key=lambda item: item[0])
