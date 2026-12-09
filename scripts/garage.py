@@ -1156,6 +1156,41 @@ def cmd_skill_state(args: argparse.Namespace) -> None:
             print(f"  {d}", file=sys.stderr)
 
 
+YAML_SIMPLE_ESCAPES: dict[str, str] = {
+    "0": "\x00",
+    "a": "\x07",
+    "b": "\x08",
+    "t": "\t",
+    "\t": "\t",
+    "n": "\n",
+    "v": "\x0b",
+    "f": "\x0c",
+    "r": "\r",
+    "e": "\x1b",
+    " ": " ",
+    '"': '"',
+    "/": "/",
+    "\\": "\\",
+    "N": "\u0085",
+    "_": "\u00a0",
+    "L": "\u2028",
+    "P": "\u2029",
+}
+YAML_HEX_ESCAPE_LEN: dict[str, int] = {"x": 2, "u": 4, "U": 8}
+
+
+def check_quoted_trailing(rest: str, skill_md: Path, lineno: int) -> None:
+    if not rest:
+        return
+    if rest[0] not in (" ", "\t"):
+        raise SystemExit(
+            f"{skill_md}:{lineno}: unexpected trailing content after quoted string (comments require leading whitespace)"
+        )
+    stripped = rest.strip()
+    if stripped and not stripped.startswith("#"):
+        raise SystemExit(f"{skill_md}:{lineno}: unexpected trailing content after quoted string")
+
+
 def parse_yaml_scalar(raw: str, skill_md: Path, lineno: int) -> str:
     val = raw.strip()
     if not val:
@@ -1169,9 +1204,23 @@ def parse_yaml_scalar(raw: str, skill_md: Path, lineno: int) -> str:
             if ch == "\\":
                 if i + 1 >= len(val):
                     raise SystemExit(f"{skill_md}:{lineno}: incomplete escape in double-quoted string")
-                chars.append(val[i + 1])
-                i += 2
-                continue
+                esc = val[i + 1]
+                if esc in YAML_SIMPLE_ESCAPES:
+                    chars.append(YAML_SIMPLE_ESCAPES[esc])
+                    i += 2
+                    continue
+                if esc in YAML_HEX_ESCAPE_LEN:
+                    width = YAML_HEX_ESCAPE_LEN[esc]
+                    hex_digits = val[i + 2 : i + 2 + width]
+                    if len(hex_digits) != width or not re.fullmatch(r"[0-9a-fA-F]+", hex_digits):
+                        raise SystemExit(f"{skill_md}:{lineno}: invalid '\\{esc}' escape in double-quoted string")
+                    codepoint = int(hex_digits, 16)
+                    if codepoint > 0x10FFFF:
+                        raise SystemExit(f"{skill_md}:{lineno}: Unicode escape out of range in double-quoted string")
+                    chars.append(chr(codepoint))
+                    i += 2 + width
+                    continue
+                raise SystemExit(f"{skill_md}:{lineno}: invalid YAML escape '\\{esc}' in double-quoted string")
             if ch == '"':
                 closed = True
                 i += 1
@@ -1180,9 +1229,7 @@ def parse_yaml_scalar(raw: str, skill_md: Path, lineno: int) -> str:
             i += 1
         if not closed:
             raise SystemExit(f"{skill_md}:{lineno}: unterminated double-quoted string in frontmatter")
-        trailing = val[i:].strip()
-        if trailing and not trailing.startswith("#"):
-            raise SystemExit(f"{skill_md}:{lineno}: unexpected trailing content after quoted string")
+        check_quoted_trailing(val[i:], skill_md, lineno)
         return "".join(chars)
     if val[0] == "'":
         i = 1
@@ -1202,9 +1249,7 @@ def parse_yaml_scalar(raw: str, skill_md: Path, lineno: int) -> str:
             i += 1
         if not closed:
             raise SystemExit(f"{skill_md}:{lineno}: unterminated single-quoted string in frontmatter")
-        trailing = val[i:].strip()
-        if trailing and not trailing.startswith("#"):
-            raise SystemExit(f"{skill_md}:{lineno}: unexpected trailing content after quoted string")
+        check_quoted_trailing(val[i:], skill_md, lineno)
         return "".join(chars)
     # Unquoted plain scalar: strip YAML inline comment (' #...') and reject unquoted ': ' or trailing ':'
     unquoted = re.split(r"\s+#", val, maxsplit=1)[0].rstrip()
