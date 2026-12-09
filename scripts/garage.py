@@ -522,6 +522,7 @@ def _find_uv_run_pointers(line: str) -> tuple[list[tuple[int, str]], list[tuple[
         cur = m.end()
         opt_end = m.end()
         is_module = False
+        explicit_script = False
         cmd_tok: tuple[str, int, int, bool] | None = None
         while True:
             tok_info = _next_uv_token(line, cur, unclosed_at)
@@ -545,6 +546,8 @@ def _find_uv_run_pointers(line: str) -> tuple[list[tuple[int, str]], list[tuple[
             if not is_quoted and _UV_FLAG_RE.match(tok):
                 if tok in ("-m", "--module"):
                     is_module = True
+                elif tok in ("-s", "--script", "--gui-script"):
+                    explicit_script = True
                 opt_end = tok_end
                 cur = tok_end
                 continue
@@ -555,7 +558,9 @@ def _find_uv_run_pointers(line: str) -> tuple[list[tuple[int, str]], list[tuple[
         next_scan = max(m.end(), opt_end)
         if cmd_tok is not None:
             path, _, cmd_end, is_quoted = cmd_tok
-            if not is_module and _is_uv_script_path(path):
+            if not is_module and (
+                _is_uv_script_path(path) or (explicit_script and path and path != "-")
+            ):
                 matches.append((m.start(), path))
                 span_end = cmd_end
                 next_scan = cmd_end
@@ -1141,6 +1146,29 @@ def cmd_provenance_delete_shared(args: argparse.Namespace) -> None:
         write_provenance(prov)
 
 
+_YAML_SIMPLE_ESCAPES = {
+    "0": "\x00",
+    "a": "\x07",
+    "b": "\x08",
+    "t": "\t",
+    "\t": "\t",
+    "n": "\n",
+    "v": "\x0b",
+    "f": "\x0c",
+    "r": "\r",
+    "e": "\x1b",
+    " ": " ",
+    '"': '"',
+    "/": "/",
+    "\\": "\\",
+    "N": "\u0085",
+    "_": "\u00a0",
+    "L": "\u2028",
+    "P": "\u2029",
+}
+_YAML_HEX_ESCAPES = {"x": 2, "u": 4, "U": 8}
+
+
 def _parse_yaml_scalar(raw: str) -> str:
     s = raw.strip()
     if not s or s.startswith("#"):
@@ -1171,18 +1199,28 @@ def _parse_yaml_scalar(raw: str) -> str:
         n = len(s)
         while i < n:
             ch = s[i]
-            if ch == "\\" and i + 1 < n:
+            if ch == "\\":
+                if i + 1 >= n:
+                    return ""
                 nxt = s[i + 1]
-                if nxt in ('"', "\\", "/"):
-                    out.append(nxt)
-                elif nxt == "t":
-                    out.append("\t")
-                elif nxt == "n":
-                    out.append("\n")
-                else:
-                    out.append(nxt)
-                i += 2
-                continue
+                if nxt in _YAML_SIMPLE_ESCAPES:
+                    out.append(_YAML_SIMPLE_ESCAPES[nxt])
+                    i += 2
+                    continue
+                if nxt in _YAML_HEX_ESCAPES:
+                    width = _YAML_HEX_ESCAPES[nxt]
+                    hex_str = s[i + 2 : i + 2 + width]
+                    if len(hex_str) != width or any(
+                        c not in "0123456789abcdefABCDEF" for c in hex_str
+                    ):
+                        return ""
+                    cp = int(hex_str, 16)
+                    if cp > 0x10FFFF or 0xD800 <= cp <= 0xDFFF:
+                        return ""
+                    out.append(chr(cp))
+                    i += 2 + width
+                    continue
+                return ""
             if ch == '"':
                 rest = s[i + 1 :]
                 if rest and not (

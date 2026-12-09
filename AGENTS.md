@@ -6,7 +6,7 @@
 
 - `GLOSSARY.md` — canonical domain vocabulary and `_Avoid_` synonym lists for all garage concepts.
 - `skills/<name>/SKILL.md` — the seven `garage:*` workflow skills (plus `skills/tune-it/references/harness-features.md`).
-- `scripts/garage` — POSIX `sh` hybrid runner invoked by the skills (prefers `uv run --no-project --no-cache --script`, falls back to `python3 >= 3.9`, or prints the `curl` install command for `uv`).
+- `scripts/garage` — POSIX `sh` hybrid runner invoked by the skills (prefers `uv run --no-config --no-project --no-cache --script`, falls back to `python3 >= 3.9`, or prints the `curl` install command for `uv`).
 - `scripts/garage.py` — PEP 723 Python helper CLI executed by `scripts/garage`.
 - `opencode/index.mjs` — OpenCode ESM plugin entrypoint that discovers `skills/*/SKILL.md` and registers `garage:*` skills and slash commands.
 - `scripts/validate.sh` — syntax checks, manifest checks, isolated smoke tests, and live harness validation.

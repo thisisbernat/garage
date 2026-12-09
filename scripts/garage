@@ -65,7 +65,7 @@ is_usable_python3() {
 }
 
 if UV_BIN="$(find_uv)"; then
-  exec "$UV_BIN" run --no-project --no-cache --script "$GARAGE_PY" "$@"
+  exec "$UV_BIN" run --no-config --no-project --no-cache --script "$GARAGE_PY" "$@"
 fi
 
 if PY_BIN="$(command -v python3 2>/dev/null)" && is_usable_python3 "$PY_BIN"; then
