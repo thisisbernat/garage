@@ -180,6 +180,11 @@ EOF
         echo "Expected validate-skill to fail ($case_label), but it succeeded" >&2
         exit 1
       fi
+      # Also verify the stdlib-only parser directly with -S (site-packages / PyYAML disabled)
+      if "$py_bin" -S "$GARAGE_PY" validate-skill "$bad_skill" >/dev/null 2>&1; then
+        echo "Expected validate-skill (-S) to fail ($case_label), but it succeeded" >&2
+        exit 1
+      fi
     }
     printf -- '---\nname: bad-skill\ndescription: "unterminated\n---\n' > "$bad_skill/SKILL.md"
     expect_validate_fail "unterminated double quote"
@@ -214,17 +219,21 @@ EOF
     printf -- "---\nname: bad-skill\ndescription: 'text'#comment\n---\n" > "$bad_skill/SKILL.md"
     expect_validate_fail "single-quoted comment without space"
 
-    # Valid external YAML frontmatter constructs must pass
+    # Valid external YAML frontmatter constructs must pass (with and without -S)
+    expect_validate_pass() {
+      "$py_bin" "$GARAGE_PY" validate-skill "$bad_skill" >/dev/null
+      "$py_bin" -S "$GARAGE_PY" validate-skill "$bad_skill" >/dev/null
+    }
     printf -- '---\nname: bad-skill # trailing comment\ndescription: valid plain value # inline comment\n---\n' > "$bad_skill/SKILL.md"
-    "$py_bin" "$GARAGE_PY" validate-skill "$bad_skill" >/dev/null
+    expect_validate_pass
     printf -- '---\nname: bad-skill\ndescription: "ok \\"quoted\\" \\u0041" # spaced comment\n---\n' > "$bad_skill/SKILL.md"
-    "$py_bin" "$GARAGE_PY" validate-skill "$bad_skill" >/dev/null
+    expect_validate_pass
     printf -- '---\nname: bad-skill\ndescription: "[first, second]"\nmetadata: {owner: example}\n---\n' > "$bad_skill/SKILL.md"
-    "$py_bin" "$GARAGE_PY" validate-skill "$bad_skill" >/dev/null
+    expect_validate_pass
     printf -- '---\nname: bad-skill\ndescription: Use when inspecting\n  project logs\n---\n' > "$bad_skill/SKILL.md"
-    "$py_bin" "$GARAGE_PY" validate-skill "$bad_skill" >/dev/null
+    expect_validate_pass
     printf -- '---\ndescription: |\n  line one\n  ---\n  line two\nname: bad-skill\n---\n' > "$bad_skill/SKILL.md"
-    "$py_bin" "$GARAGE_PY" validate-skill "$bad_skill" >/dev/null
+    expect_validate_pass
 
     mkdir -p "$fake_garage/skills/alpha/agents"
     echo "interface: {}" > "$fake_garage/skills/alpha/agents/openai.yaml"
