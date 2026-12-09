@@ -75,8 +75,8 @@ name: alpha # upstream name
 description: "Alpha test skill."
 ---
 
-Run `python3 scripts/audit.py`, `uv run --with pyyaml scripts/check.py`, `uv run --with 'rich' scripts/quoted.py`, `uv run "--with" rich scripts/quoted_opt.py`, `uv run --with "pyyaml" "scripts/quoted_path.py"`, `uv run --resolution lowest-direct scripts/res_space.py`, `uv run --resolution=lowest-direct scripts/res_eq.py`, `uv run check.py`, `uv run --script audit`, `uv run -s tool`, or `{baseDir}/../../scripts/helper.sh`.
-Ignore `uv run pytest tests/test_alpha.py`, `uv run --with ./local/pkg pytest tests/test_alpha.py`, `uv run "--with=./local/pkg" pytest`, `uv run --with 'rich' pytest tests/test_alpha.py`, `uv run https://example.com/check.py`, and `uv run --script https://example.com/remote`.
+Run `python3 scripts/audit.py`, `uv run --with pyyaml scripts/check.py`, `uv run --with 'rich' scripts/quoted.py`, `uv run "--with" rich scripts/quoted_opt.py`, `uv run --with "pyyaml" "scripts/quoted_path.py"`, `uv run --resolution lowest-direct scripts/res_space.py`, `uv run --resolution=lowest-direct scripts/res_eq.py`, `uv run -p/usr/bin/python3 scripts/attached_short.py`, `uv run check.py`, `uv run --script audit`, `uv run -s tool`, or `{baseDir}/../../scripts/helper.sh`.
+Ignore `uv run pytest tests/test_alpha.py`, `uv run --with ./local/pkg pytest tests/test_alpha.py`, `uv run "--with=./local/pkg" pytest`, `uv run -p/usr/bin/python3 pytest tests/test_alpha.py`, `uv run --with 'rich' pytest tests/test_alpha.py`, `uv run https://example.com/check.py`, and `uv run --script https://example.com/remote`.
 Also call `/old-beta` when needed.
 EOF
 
@@ -176,6 +176,7 @@ EOF
     echo "$sp_out" | grep -q "scripts/quoted_path.py"
     echo "$sp_out" | grep -q "scripts/res_space.py"
     echo "$sp_out" | grep -q "scripts/res_eq.py"
+    echo "$sp_out" | grep -q "scripts/attached_short.py"
     echo "$sp_out" | grep -q "  check\.py$"
     echo "$sp_out" | grep -q "  audit$"
     echo "$sp_out" | grep -q "  tool$"
@@ -185,6 +186,10 @@ EOF
     fi
     if echo "$sp_out" | grep -q "./local/pkg"; then
       echo "Unexpected shell-pointer match for ./local/pkg: $sp_out" >&2
+      exit 1
+    fi
+    if echo "$sp_out" | grep -q -- "-p/usr/bin/python3"; then
+      echo "Unexpected shell-pointer match for attached short option: $sp_out" >&2
       exit 1
     fi
     if echo "$sp_out" | grep -q "example\.com"; then
@@ -264,19 +269,20 @@ EOF
 echo "==> Running isolated smoke tests for scripts/garage and scripts/garage.py"
 if command -v uv >/dev/null 2>&1; then
   run_smoke_tests "scripts/garage via $(uv --version)" "$GARAGE_BIN"
-  # Verify uv script mode ignores CWD pyproject.toml + uv.toml and works with a read-only HOME.
+  # Verify uv script mode ignores CWD pyproject.toml/uv.toml/.python-version/UV_PYTHON and handles read-only HOME.
   UV_ISO_TMP="$(mktemp -d)"
   mkdir -p "$UV_ISO_TMP/proj" "$UV_ISO_TMP/rohome"
   printf '[project]\nname="x"\nversion="0.1.0"\nrequires-python=">=3.99"\n' > "$UV_ISO_TMP/proj/pyproject.toml"
   printf 'required-version = "==0.0.1"\n' > "$UV_ISO_TMP/proj/uv.toml"
+  printf '3.99\n' > "$UV_ISO_TMP/proj/.python-version"
   chmod 555 "$UV_ISO_TMP/rohome"
   (
     cd "$UV_ISO_TMP/proj"
-    HOME="$UV_ISO_TMP/rohome" "$GARAGE_BIN" --help >/dev/null
+    HOME="$UV_ISO_TMP/rohome" UV_PYTHON="3.99" UV_PYTHON_DOWNLOADS=never "$GARAGE_BIN" --help >/dev/null
   )
   chmod 755 "$UV_ISO_TMP/rohome"
   rm -rf "$UV_ISO_TMP"
-  echo "  ok: scripts/garage via uv ignores CWD pyproject.toml/uv.toml and handles read-only HOME"
+  echo "  ok: scripts/garage via uv ignores CWD pyproject.toml/uv.toml/.python-version and handles read-only HOME"
 else
   echo "  note: uv not on PATH; skipping uv-specific wrapper check"
 fi

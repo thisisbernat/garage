@@ -543,6 +543,10 @@ def _find_uv_run_pointers(line: str) -> tuple[list[tuple[int, str]], list[tuple[
                 opt_end = val_info[2]
                 cur = val_info[2]
                 continue
+            if len(tok) > 2 and tok[:2] in _UV_RUN_VALUE_OPTS:
+                opt_end = tok_end
+                cur = tok_end
+                continue
             if _UV_FLAG_RE.match(tok):
                 if tok in ("-m", "--module"):
                     is_module = True
