@@ -71,11 +71,11 @@ run_smoke_tests() {
     mkdir -p "$fake_garage/skills/alpha" "$fake_garage/skills/beta" "$fake_garage/scripts"
     cat > "$fake_garage/skills/alpha/SKILL.md" <<'EOF'
 ---
-name: alpha
+name: alpha # upstream name
 description: "Alpha test skill."
 ---
 
-Run `python3 scripts/audit.py`, `uv run --with pyyaml scripts/check.py`, `uv run --with 'rich' scripts/quoted.py`, `uv run --with "pyyaml" "scripts/quoted_path.py"`, or `{baseDir}/../../scripts/helper.sh`.
+Run `python3 scripts/audit.py`, `uv run --with pyyaml scripts/check.py`, `uv run --with 'rich' scripts/quoted.py`, `uv run --with "pyyaml" "scripts/quoted_path.py"`, `uv run --resolution lowest-direct scripts/res_space.py`, `uv run --resolution=lowest-direct scripts/res_eq.py`, `uv run check.py`, or `{baseDir}/../../scripts/helper.sh`.
 Ignore `uv run pytest tests/test_alpha.py`, `uv run --with ./local/pkg pytest tests/test_alpha.py`, and `uv run --with 'rich' pytest tests/test_alpha.py`.
 Also call `/old-beta` when needed.
 EOF
@@ -121,7 +121,7 @@ EOF
 }
 EOF
 
-    # Test check-frontmatter (absolute and relative paths)
+    # Test check-frontmatter (absolute, relative, inline comment, and quoted '#')
     "${cmd[@]}" check-frontmatter "$fake_garage/skills/alpha" >/dev/null
     "${cmd[@]}" check-frontmatter "$fake_garage/skills/alpha/SKILL.md" >/dev/null
     (
@@ -129,6 +129,14 @@ EOF
       "${cmd[@]}" check-frontmatter . >/dev/null
       "${cmd[@]}" check-frontmatter SKILL.md >/dev/null
     )
+    mkdir -p "$tmp_dir/quoted-hash#1"
+    cat > "$tmp_dir/quoted-hash#1/SKILL.md" <<'EOF'
+---
+name: "quoted-hash#1" # inline comment
+description: "Quoted hash test."
+---
+EOF
+    "${cmd[@]}" check-frontmatter "$tmp_dir/quoted-hash#1" >/dev/null
 
     # Test shell-pointers (python3 + uv run, excluding non-script commands and option values)
     sp_out="$("${cmd[@]}" shell-pointers alpha)"
@@ -136,6 +144,9 @@ EOF
     echo "$sp_out" | grep -q "scripts/check.py"
     echo "$sp_out" | grep -q "scripts/quoted.py"
     echo "$sp_out" | grep -q "scripts/quoted_path.py"
+    echo "$sp_out" | grep -q "scripts/res_space.py"
+    echo "$sp_out" | grep -q "scripts/res_eq.py"
+    echo "$sp_out" | grep -q "  check\.py$"
     if echo "$sp_out" | grep -q "tests/test_alpha.py"; then
       echo "Unexpected shell-pointer match for tests/test_alpha.py: $sp_out" >&2
       exit 1
@@ -296,6 +307,30 @@ run_smoke_tests "direct $(python3 --version)" python3 "$GARAGE_PY"
 if [ -x /usr/bin/python3 ] && [ "$(command -v python3)" != "/usr/bin/python3" ]; then
   run_smoke_tests "direct $(/usr/bin/python3 --version)" /usr/bin/python3 "$GARAGE_PY"
 fi
+
+# Regression check: bounded linear scanning on repeated uv run / unmatched quotes + separate commands.
+python3 - "$GARAGE_PY" <<'PY'
+import importlib.util, sys, time
+from pathlib import Path
+
+spec = importlib.util.spec_from_file_location("garage", Path(sys.argv[1]))
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+
+cases = [
+    ("4000x uv run", ("uv run " * 4000) + "pytest; uv run scripts/after.py", ["scripts/after.py"]),
+    ("4000x unmatched quote", ('uv run --x=\\" ' * 4000) + "; uv run scripts/after.py", ["scripts/after.py"]),
+    ("4000x --with", "uv run " + ("--with " * 4000) + "pytest; uv run scripts/after.py", ["scripts/after.py"]),
+]
+for label, line, expected in cases:
+    t0 = time.monotonic()
+    matches, _ = mod._find_uv_run_pointers(line)
+    dt = time.monotonic() - t0
+    got = [p for _, p in matches]
+    assert got == expected, f"{label}: expected {expected}, got {got}"
+    assert dt < 1.0, f"{label}: too slow ({dt:.3f}s)"
+print("  ok: uv run pointer scanner stays linear on repeated and unmatched-quote lines")
+PY
 
 if command -v claude >/dev/null 2>&1; then
   echo "==> Validating Claude Code plugin & marketplace"

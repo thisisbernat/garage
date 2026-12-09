@@ -390,6 +390,7 @@ _UV_RUN_VALUE_OPTS = frozenset(
         "--no-extra",
         "--from",
         "--package",
+        "--no-editable-package",
         "--env-file",
         "--directory",
         "--project",
@@ -397,15 +398,36 @@ _UV_RUN_VALUE_OPTS = frozenset(
         "--config-file",
         "--index",
         "--default-index",
-        "--extra-index-url",
+        "-i",
         "--index-url",
+        "--extra-index-url",
         "-f",
         "--find-links",
+        "--index-strategy",
+        "--keyring-provider",
+        "-P",
+        "--upgrade-package",
+        "--upgrade-group",
+        "--resolution",
+        "--prerelease",
+        "--prerelease-package",
+        "--fork-strategy",
+        "--exclude-newer",
+        "--exclude-newer-package",
+        "--no-sources-package",
+        "--reinstall-package",
+        "--link-mode",
         "-C",
         "--config-setting",
+        "--config-settings-package",
+        "--no-build-isolation-package",
+        "--no-build-package",
+        "--no-binary-package",
+        "--refresh-package",
         "--python-platform",
-        "--exclude-newer",
-        "--link-mode",
+        "--python-preference",
+        "--python-fetch",
+        "--allow-insecure-host",
         "--color",
     }
 )
@@ -418,13 +440,18 @@ _UV_OPT_PREFIX_RE = re.compile(r"^--?[A-Za-z0-9-]+$")
 _UV_FLAG_RE = re.compile(r"^--?[A-Za-z0-9-]+(?:=.*)?$")
 
 
-def _read_quoted_token(line: str, pos: int) -> tuple[str, int] | None:
+def _read_quoted_token(
+    line: str, pos: int, unclosed_at: dict[str, int]
+) -> tuple[str, int] | None:
     quote = line[pos]
+    if pos >= unclosed_at[quote]:
+        return None
     n = len(line)
     i = pos + 1
     if quote == "'":
         end = line.find("'", i)
         if end == -1:
+            unclosed_at[quote] = pos
             return None
         return line[i:end], end + 1
     out: list[str] = []
@@ -438,10 +465,13 @@ def _read_quoted_token(line: str, pos: int) -> tuple[str, int] | None:
             return "".join(out), i + 1
         out.append(ch)
         i += 1
+    unclosed_at[quote] = pos
     return None
 
 
-def _next_uv_token(line: str, pos: int) -> tuple[str, int, int, bool] | None:
+def _next_uv_token(
+    line: str, pos: int, unclosed_at: dict[str, int]
+) -> tuple[str, int, int, bool] | None:
     n = len(line)
     while pos < n and line[pos] in (" ", "\t"):
         pos += 1
@@ -449,7 +479,7 @@ def _next_uv_token(line: str, pos: int) -> tuple[str, int, int, bool] | None:
         return None
     ch = line[pos]
     if ch in ("'", '"'):
-        quoted = _read_quoted_token(line, pos)
+        quoted = _read_quoted_token(line, pos, unclosed_at)
         if quoted is None:
             return None
         text, end = quoted
@@ -464,7 +494,7 @@ def _next_uv_token(line: str, pos: int) -> tuple[str, int, int, bool] | None:
             and line[pos + 1] in ("'", '"')
             and _UV_OPT_PREFIX_RE.match(line[start:pos])
         ):
-            quoted = _read_quoted_token(line, pos + 1)
+            quoted = _read_quoted_token(line, pos + 1, unclosed_at)
             if quoted is None:
                 return None
             q_text, q_end = quoted
@@ -473,9 +503,17 @@ def _next_uv_token(line: str, pos: int) -> tuple[str, int, int, bool] | None:
     return line[start:pos], start, pos, False
 
 
+def _is_uv_script_path(path: str) -> bool:
+    if "/" in path:
+        return True
+    low = path.lower()
+    return (low.endswith(".py") and len(path) > 3) or (low.endswith(".pyw") and len(path) > 4)
+
+
 def _find_uv_run_pointers(line: str) -> tuple[list[tuple[int, str]], list[tuple[int, int]]]:
     matches: list[tuple[int, str]] = []
     consumed_spans: list[tuple[int, int]] = []
+    unclosed_at = {"'": len(line), '"': len(line)}
     scan_pos = 0
     while True:
         m = _UV_RUN_RE.search(line, scan_pos)
@@ -483,27 +521,30 @@ def _find_uv_run_pointers(line: str) -> tuple[list[tuple[int, str]], list[tuple[
             break
         cur = m.end()
         opt_end = m.end()
+        is_module = False
         cmd_tok: tuple[str, int, int, bool] | None = None
         while True:
-            tok_info = _next_uv_token(line, cur)
+            tok_info = _next_uv_token(line, cur, unclosed_at)
             if tok_info is None:
                 break
             tok, _, tok_end, is_quoted = tok_info
             if not is_quoted and tok == "--":
                 opt_end = tok_end
                 cur = tok_end
-                cmd_tok = _next_uv_token(line, cur)
+                cmd_tok = _next_uv_token(line, cur, unclosed_at)
                 break
             if not is_quoted and tok in _UV_RUN_VALUE_OPTS:
                 opt_end = tok_end
                 cur = tok_end
-                val_info = _next_uv_token(line, cur)
+                val_info = _next_uv_token(line, cur, unclosed_at)
                 if val_info is None:
                     break
                 opt_end = val_info[2]
                 cur = val_info[2]
                 continue
             if not is_quoted and _UV_FLAG_RE.match(tok):
+                if tok in ("-m", "--module"):
+                    is_module = True
                 opt_end = tok_end
                 cur = tok_end
                 continue
@@ -514,7 +555,7 @@ def _find_uv_run_pointers(line: str) -> tuple[list[tuple[int, str]], list[tuple[
         next_scan = max(m.end(), opt_end)
         if cmd_tok is not None:
             path, _, cmd_end, is_quoted = cmd_tok
-            if "/" in path:
+            if not is_module and _is_uv_script_path(path):
                 matches.append((m.start(), path))
                 span_end = cmd_end
                 next_scan = cmd_end
@@ -1100,6 +1141,65 @@ def cmd_provenance_delete_shared(args: argparse.Namespace) -> None:
         write_provenance(prov)
 
 
+def _parse_yaml_scalar(raw: str) -> str:
+    s = raw.strip()
+    if not s or s.startswith("#"):
+        return ""
+    if s[0] == "'":
+        out: list[str] = []
+        i = 1
+        n = len(s)
+        while i < n:
+            if s[i] == "'":
+                if i + 1 < n and s[i + 1] == "'":
+                    out.append("'")
+                    i += 2
+                    continue
+                rest = s[i + 1 :]
+                if rest and not (
+                    rest[0] in (" ", "\t")
+                    and (not rest.lstrip(" \t") or rest.lstrip(" \t").startswith("#"))
+                ):
+                    return ""
+                return "".join(out)
+            out.append(s[i])
+            i += 1
+        return ""
+    if s[0] == '"':
+        out = []
+        i = 1
+        n = len(s)
+        while i < n:
+            ch = s[i]
+            if ch == "\\" and i + 1 < n:
+                nxt = s[i + 1]
+                if nxt in ('"', "\\", "/"):
+                    out.append(nxt)
+                elif nxt == "t":
+                    out.append("\t")
+                elif nxt == "n":
+                    out.append("\n")
+                else:
+                    out.append(nxt)
+                i += 2
+                continue
+            if ch == '"':
+                rest = s[i + 1 :]
+                if rest and not (
+                    rest[0] in (" ", "\t")
+                    and (not rest.lstrip(" \t") or rest.lstrip(" \t").startswith("#"))
+                ):
+                    return ""
+                return "".join(out)
+            out.append(ch)
+            i += 1
+        return ""
+    for idx, ch in enumerate(s):
+        if ch == "#" and idx > 0 and s[idx - 1] in (" ", "\t"):
+            return s[:idx].rstrip(" \t")
+    return s
+
+
 def cmd_check_frontmatter(args: argparse.Namespace) -> None:
     target = Path(os.path.expanduser(args.path))
     skill_md = target / "SKILL.md" if target.is_dir() else target
@@ -1118,7 +1218,7 @@ def cmd_check_frontmatter(args: argparse.Namespace) -> None:
     fm_name = None
     for line in lines[1:end_idx]:
         if line.startswith("name:"):
-            fm_name = line.split(":", 1)[1].strip().strip("\"'")
+            fm_name = _parse_yaml_scalar(line.split(":", 1)[1])
             break
     if not fm_name:
         raise SystemExit(f"{skill_md}: missing 'name:' field in frontmatter")
