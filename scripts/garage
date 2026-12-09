@@ -1,0 +1,63 @@
+#!/usr/bin/env sh
+# Hybrid runner for scripts/garage.py: prefers uv (PEP 723 script mode),
+# falls back to python3 (>= 3.9), or prints a one-line curl install hint for uv.
+set -eu
+
+SOURCE="$0"
+while [ -L "$SOURCE" ]; do
+  DIR="$(CDPATH= cd -- "$(dirname -- "$SOURCE")" && pwd)"
+  LINK="$(readlink "$SOURCE")"
+  case "$LINK" in
+    /*) SOURCE="$LINK" ;;
+    *)  SOURCE="$DIR/$LINK" ;;
+  esac
+done
+SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$SOURCE")" && pwd)"
+GARAGE_PY="$SCRIPT_DIR/garage.py"
+
+find_uv() {
+  if command -v uv >/dev/null 2>&1; then
+    command -v uv
+    return 0
+  fi
+  if [ -n "${XDG_BIN_HOME:-}" ] && [ -x "$XDG_BIN_HOME/uv" ] && [ ! -d "$XDG_BIN_HOME/uv" ]; then
+    printf '%s\n' "$XDG_BIN_HOME/uv"
+    return 0
+  fi
+  if [ -n "${HOME:-}" ]; then
+    for candidate in "$HOME/.local/bin/uv" "$HOME/.cargo/bin/uv"; do
+      if [ -x "$candidate" ] && [ ! -d "$candidate" ]; then
+        printf '%s\n' "$candidate"
+        return 0
+      fi
+    done
+  fi
+  return 1
+}
+
+is_usable_python3() {
+  py="$1"
+  # On macOS, /usr/bin/python3 is an Xcode CLT stub that opens a GUI dialog
+  # if CLT is not installed; skip it unless xcode-select confirms CLT exists.
+  if [ "$py" = "/usr/bin/python3" ] && [ "$(uname -s)" = "Darwin" ]; then
+    if ! xcode-select -p >/dev/null 2>&1; then
+      return 1
+    fi
+  fi
+  "$py" -B -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 9) else 1)' >/dev/null 2>&1
+}
+
+if UV_BIN="$(find_uv)"; then
+  exec "$UV_BIN" run --no-project --no-cache --script "$GARAGE_PY" "$@"
+fi
+
+if PY_BIN="$(command -v python3 2>/dev/null)" && is_usable_python3 "$PY_BIN"; then
+  exec "$PY_BIN" -B "$GARAGE_PY" "$@"
+fi
+
+cat >&2 <<'EOF'
+garage: requires uv or python3 (>= 3.9), neither of which was found.
+Install uv (works with any Python, no system python3 needed):
+  curl -LsSf https://astral.sh/uv/install.sh | sh
+EOF
+exit 127

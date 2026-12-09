@@ -14,7 +14,7 @@ A skill written for one harness often carries that harness's tooling inside its 
 
 - **Target skill**: a parked skill name (resolved to `$GARAGE/skills/<name>`) or any directory holding a `SKILL.md`.
 - **`--for <target>`**: one of `claude`, `codex`, `antigravity`, `opencode`, or `portable`.
-  - If omitted: check the skill's recorded wiring via `python3 "<this-skill-base-dir>/../../scripts/garage.py" wires "<name>" --json` (if parked). If wired into multiple harnesses, default to `portable`; if wired into one harness, default to that harness; otherwise default to the harness currently running this session.
+  - If omitted: check the skill's recorded wiring via `"<this-skill-base-dir>/../../scripts/garage" wires "<name>" --json` (if parked). If wired into multiple harnesses, default to `portable`; if wired into one harness, default to that harness; otherwise default to the harness currently running this session.
 - **Modes**:
   - Default: adapt foreign features in place (exact & approximate tiers), follow affected prose, mark unsubstitutable misread frontmatter fields, and validate frontmatter.
   - `--detect`: report every finding and foreign sidecar without modifying any file.
@@ -93,7 +93,7 @@ Then list foreign sidecars in a separate section: path, owner harness, and why i
 
 ## 4. Substitute the lines
 
-If invoked directly on a parked skill inside `$GARAGE` (not called mid-flow by `park-it` or `service-it`), run `python3 "<this-skill-base-dir>/../../scripts/garage.py" checkpoint "<name>"` before editing so any prior manual tweaks are preserved as their own git commit.
+If invoked directly on a parked skill inside `$GARAGE` (not called mid-flow by `park-it` or `service-it`), run `"<this-skill-base-dir>/../../scripts/garage" checkpoint "<name>"` before editing so any prior manual tweaks are preserved as their own git commit.
 
 - Rewrite every `exact` and `approximate` feature for the target harness (or neutral cross-harness phrasing when `--for portable`).
 - Leave `none` features untouched in prose/commands.
@@ -113,15 +113,10 @@ If prose immediately surrounding a substituted line defends or explains the old 
 Verify the skill still loads cleanly after edits:
 
 ```sh
-python3 -c '
-import sys
-lines = open(sys.argv[1], encoding="utf-8").read().splitlines()
-assert lines and lines[0].strip() == "---" and "---" in lines[1:], "Missing YAML frontmatter delimiters"
-' "<dir>/SKILL.md"
-grep -n "^name:" "<dir>/SKILL.md"
+"<this-skill-base-dir>/../../scripts/garage" check-frontmatter "<dir>"
 ```
 
-If `ruby` with `yaml` or `python3` with `yaml` is available, parse the YAML frontmatter strictly to confirm valid YAML syntax. Confirm `name:` still equals the skill directory name. For any misread frontmatter field marked in step 4, confirm the `# tune-it:` comment sits directly above it inside the frontmatter block.
+If `ruby` with `yaml`, `python3` with `yaml`, or `uv run --with pyyaml` is available, parse the YAML frontmatter strictly to confirm valid YAML syntax. For any misread frontmatter field marked in step 4, confirm the `# tune-it:` comment sits directly above it inside the frontmatter block.
 
 ## 7. Report
 
@@ -129,5 +124,5 @@ Summarize:
 - Target harness (`claude`, `codex`, `antigravity`, `opencode`, or `portable`) and mode (`adapt`, `--detect`, or `--remove`).
 - Changes made per file, shortfalls of any `approximate` substitutions, any prose dropped as dead, and any `none` features (including still-live misread frontmatter fields).
 - Sidecars removed (on `--remove`) or left intact because an active harness uses them.
-- If invoked directly on a parked skill in `$GARAGE` (not mid-flow inside `park-it` or `service-it`): update `"state"` to `"forked"` in `provenance.json` when instructions changed (leave `"tracked"` on `--remove`), and create a checkpoint commit (`python3 "<this-skill-base-dir>/../../scripts/garage.py" commit "tune: <name> for <target>"`, or `"tune: remove unused sidecars from <name>"` on `--remove`).
+- If invoked directly on a parked skill in `$GARAGE` (not mid-flow inside `park-it` or `service-it`): update `"state"` to `"forked"` in `provenance.json` when instructions changed (leave `"tracked"` on `--remove`), and create a checkpoint commit (`"<this-skill-base-dir>/../../scripts/garage" commit "tune: <name> for <target>"`, or `"tune: remove unused sidecars from <name>"` on `--remove`).
 - Remind the user that passing static adaptation does not prove the skill works end-to-end — test it against real work.

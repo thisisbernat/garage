@@ -2,7 +2,13 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+GARAGE_BIN="$ROOT/scripts/garage"
 GARAGE_PY="$ROOT/scripts/garage.py"
+
+echo "==> Checking scripts/garage wrapper"
+[ -x "$GARAGE_BIN" ] || { echo "Missing executable $GARAGE_BIN" >&2; exit 1; }
+sh -n "$GARAGE_BIN"
+echo "  ok: scripts/garage is executable and valid POSIX sh"
 
 echo "==> Checking Python syntax"
 python3 -B -c 'import ast, sys; ast.parse(open(sys.argv[1], encoding="utf-8").read(), filename=sys.argv[1])' "$GARAGE_PY"
@@ -40,8 +46,9 @@ for skill_dir in "$ROOT"/skills/*; do
 done
 
 run_smoke_tests() {
-  local py_bin="$1"
-  local label="$2"
+  local label="$1"
+  shift
+  local cmd=("$@")
   local tmp_dir
   tmp_dir="$(mktemp -d)"
 
@@ -55,7 +62,7 @@ run_smoke_tests() {
     export HOME="$fake_home"
     export GARAGE_HOME="$fake_garage"
 
-    "$py_bin" "$GARAGE_PY" init >/dev/null
+    "${cmd[@]}" init >/dev/null
     [ -f "$fake_garage/provenance.json" ]
     [ -f "$fake_garage/wiring.json" ]
     [ -d "$fake_garage/.git" ]
@@ -68,7 +75,8 @@ name: alpha
 description: "Alpha test skill."
 ---
 
-Run `python3 scripts/audit.py` or `{baseDir}/../../scripts/helper.sh`.
+Run `python3 scripts/audit.py`, `uv run --with pyyaml scripts/check.py`, or `{baseDir}/../../scripts/helper.sh`.
+Ignore `uv run pytest tests/test_alpha.py`.
 Also call `/old-beta` when needed.
 EOF
 
@@ -83,7 +91,7 @@ EOF
 
     echo '#!/bin/sh' > "$fake_garage/scripts/helper.sh"
 
-    cat <<'EOF' | "$py_bin" "$GARAGE_PY" provenance-set alpha
+    cat <<'EOF' | "${cmd[@]}" provenance-set alpha
 {
   "url": "https://github.com/example/skills",
   "path": "skills/alpha",
@@ -98,7 +106,7 @@ EOF
 }
 EOF
 
-    cat <<'EOF' | "$py_bin" "$GARAGE_PY" provenance-set beta
+    cat <<'EOF' | "${cmd[@]}" provenance-set beta
 {
   "url": "https://github.com/example/skills",
   "path": "skills/old-beta",
@@ -113,31 +121,37 @@ EOF
 }
 EOF
 
-    # Test shell-pointers
-    sp_out="$("$py_bin" "$GARAGE_PY" shell-pointers alpha)"
+    # Test check-frontmatter
+    "${cmd[@]}" check-frontmatter "$fake_garage/skills/alpha" >/dev/null
+    "${cmd[@]}" check-frontmatter "$fake_garage/skills/alpha/SKILL.md" >/dev/null
+
+    # Test shell-pointers (python3 + uv run, excluding non-script commands)
+    sp_out="$("${cmd[@]}" shell-pointers alpha)"
     echo "$sp_out" | grep -q "scripts/audit.py"
+    echo "$sp_out" | grep -q "scripts/check.py"
+    ! echo "$sp_out" | grep -q "tests/test_alpha.py"
 
     # Test shared-files
-    sf_out="$("$py_bin" "$GARAGE_PY" shared-files alpha)"
+    sf_out="$("${cmd[@]}" shared-files alpha)"
     echo "$sf_out" | grep -q -- "->  scripts"
 
     # Test stale-name detection and rewrite
-    stale_out="$("$py_bin" "$GARAGE_PY" find-mentions)"
+    stale_out="$("${cmd[@]}" find-mentions)"
     echo "$stale_out" | grep -q "old-beta  (parked as beta)"
-    echo "$stale_out" | "$py_bin" "$GARAGE_PY" rewrite-mentions
+    echo "$stale_out" | "${cmd[@]}" rewrite-mentions
     grep -q "/beta" "$fake_garage/skills/alpha/SKILL.md"
 
     # Test commit + checkpoint + history + wiring.json gitignore isolation
-    "$py_bin" "$GARAGE_PY" commit "park: alpha and beta" >/dev/null
+    "${cmd[@]}" commit "park: alpha and beta" >/dev/null
     echo "local tweak" >> "$fake_garage/skills/alpha/SKILL.md"
-    "$py_bin" "$GARAGE_PY" checkpoint alpha >/dev/null
-    "$py_bin" "$GARAGE_PY" history alpha | grep -q "edit: local changes to alpha"
+    "${cmd[@]}" checkpoint alpha >/dev/null
+    "${cmd[@]}" history alpha | grep -q "edit: local changes to alpha"
 
     # Test user + project wiring with --exclude (and confirm git status stays clean!)
-    "$py_bin" "$GARAGE_PY" wire alpha --scope user --harness all >/dev/null
-    "$py_bin" "$GARAGE_PY" wire alpha --scope project --harness all --project "$fake_project" --exclude >/dev/null
+    "${cmd[@]}" wire alpha --scope user --harness all >/dev/null
+    "${cmd[@]}" wire alpha --scope project --harness all --project "$fake_project" --exclude >/dev/null
     [ -z "$(git -C "$fake_garage" status --porcelain)" ]
-    "$py_bin" "$GARAGE_PY" wires alpha | grep -q "ok"
+    "${cmd[@]}" wires alpha | grep -q "ok"
     [ -L "$fake_home/.claude/skills/alpha" ]
     [ -L "$fake_home/.agents/skills/alpha" ]
     [ -L "$fake_home/.gemini/config/skills/alpha" ]
@@ -151,14 +165,14 @@ EOF
 
     # Test missing-wire detection and --prune
     rm "$fake_project/.opencode/skills/alpha"
-    "$py_bin" "$GARAGE_PY" wires alpha | grep -q "missing"
-    "$py_bin" "$GARAGE_PY" unwire alpha --prune >/dev/null
-    ! "$py_bin" "$GARAGE_PY" wires alpha | grep -q "\.opencode/skills/alpha"
-    "$py_bin" "$GARAGE_PY" wire alpha --scope project --harness opencode --project "$fake_project" --exclude >/dev/null
+    "${cmd[@]}" wires alpha | grep -q "missing"
+    "${cmd[@]}" unwire alpha --prune >/dev/null
+    ! "${cmd[@]}" wires alpha | grep -q "\.opencode/skills/alpha"
+    "${cmd[@]}" wire alpha --scope project --harness opencode --project "$fake_project" --exclude >/dev/null
 
     # Test rebadge-wires
     mv "$fake_garage/skills/alpha" "$fake_garage/skills/alpha-two"
-    "$py_bin" "$GARAGE_PY" rebadge-wires alpha alpha-two >/dev/null
+    "${cmd[@]}" rebadge-wires alpha alpha-two >/dev/null
     [ ! -L "$fake_home/.claude/skills/alpha" ]
     [ -L "$fake_home/.claude/skills/alpha-two" ]
     [ -L "$fake_home/.config/opencode/skills/alpha-two" ]
@@ -168,22 +182,75 @@ EOF
     grep -q "^\.opencode/skills/alpha-two$" "$fake_project/.git/info/exclude"
 
     # Test unwire + provenance-delete
-    "$py_bin" "$GARAGE_PY" unwire alpha-two --all >/dev/null
+    "${cmd[@]}" unwire alpha-two --all >/dev/null
     [ ! -L "$fake_home/.claude/skills/alpha-two" ]
     [ ! -L "$fake_home/.config/opencode/skills/alpha-two" ]
     [ ! -L "$fake_project/.agents/skills/alpha-two" ]
     [ ! -L "$fake_project/.opencode/skills/alpha-two" ]
     ! grep -q "alpha-two" "$fake_project/.git/info/exclude"
-    "$py_bin" "$GARAGE_PY" provenance-delete alpha-two
+    "${cmd[@]}" provenance-delete alpha-two
   )
   rm -rf "$tmp_dir"
   echo "  ok: smoke tests passed ($label)"
 }
 
-echo "==> Running isolated smoke tests for scripts/garage.py"
-run_smoke_tests python3 "$(python3 --version)"
+echo "==> Running isolated smoke tests for scripts/garage and scripts/garage.py"
+if command -v uv >/dev/null 2>&1; then
+  run_smoke_tests "scripts/garage via $(uv --version)" "$GARAGE_BIN"
+  # Verify uv script mode ignores CWD pyproject.toml and works with a read-only HOME.
+  UV_ISO_TMP="$(mktemp -d)"
+  mkdir -p "$UV_ISO_TMP/proj" "$UV_ISO_TMP/rohome"
+  printf '[project]\nname="x"\nversion="0.1.0"\nrequires-python=">=3.99"\n' > "$UV_ISO_TMP/proj/pyproject.toml"
+  chmod 555 "$UV_ISO_TMP/rohome"
+  (
+    cd "$UV_ISO_TMP/proj"
+    HOME="$UV_ISO_TMP/rohome" "$GARAGE_BIN" --help >/dev/null
+  )
+  chmod 755 "$UV_ISO_TMP/rohome"
+  rm -rf "$UV_ISO_TMP"
+  echo "  ok: scripts/garage via uv ignores CWD pyproject.toml and handles read-only HOME"
+else
+  echo "  note: uv not on PATH; skipping uv-specific wrapper check"
+fi
+
+# Test scripts/garage python3 fallback with uv hidden from PATH and HOME.
+FALLBACK_TMP="$(mktemp -d)"
+mkdir -p "$FALLBACK_TMP/bin" "$FALLBACK_TMP/home"
+for tool in sh dirname readlink uname cat git python3 mktemp mkdir grep rm mv; do
+  if tool_path="$(command -v "$tool" 2>/dev/null)"; then
+    ln -sf "$tool_path" "$FALLBACK_TMP/bin/$tool"
+  fi
+done
+if [ -x /usr/bin/xcode-select ]; then
+  ln -sf /usr/bin/xcode-select "$FALLBACK_TMP/bin/xcode-select"
+fi
+(
+  export PATH="$FALLBACK_TMP/bin"
+  export XDG_BIN_HOME=""
+  run_smoke_tests "scripts/garage fallback ($(python3 --version))" "$GARAGE_BIN"
+)
+rm -rf "$FALLBACK_TMP"
+
+# Test missing-runtime error message (neither uv nor python3 available).
+NORUN_TMP="$(mktemp -d)"
+mkdir -p "$NORUN_TMP/bin" "$NORUN_TMP/home"
+for tool in sh dirname readlink uname cat; do
+  if tool_path="$(command -v "$tool" 2>/dev/null)"; then
+    ln -sf "$tool_path" "$NORUN_TMP/bin/$tool"
+  fi
+done
+norun_status=0
+norun_err="$(PATH="$NORUN_TMP/bin" HOME="$NORUN_TMP/home" XDG_BIN_HOME="" "$GARAGE_BIN" home 2>&1)" || norun_status=$?
+rm -rf "$NORUN_TMP"
+if [ "$norun_status" -ne 127 ] || ! echo "$norun_err" | grep -q "https://astral.sh/uv/install.sh"; then
+  echo "Expected exit 127 with uv curl hint when no runtime exists; got status=$norun_status output=$norun_err" >&2
+  exit 1
+fi
+echo "  ok: scripts/garage prints uv curl install hint when neither uv nor python3 is present"
+
+run_smoke_tests "direct $(python3 --version)" python3 "$GARAGE_PY"
 if [ -x /usr/bin/python3 ] && [ "$(command -v python3)" != "/usr/bin/python3" ]; then
-  run_smoke_tests /usr/bin/python3 "$(/usr/bin/python3 --version)"
+  run_smoke_tests "direct $(/usr/bin/python3 --version)" /usr/bin/python3 "$GARAGE_PY"
 fi
 
 if command -v claude >/dev/null 2>&1; then
@@ -248,6 +315,7 @@ fi
 if command -v opencode >/dev/null 2>&1; then
   echo "==> Validating OpenCode plugin loading (isolated server)"
   OC_TMP="$(mktemp -d)"
+  mkdir -p "$OC_TMP/home" "$OC_TMP/config" "$OC_TMP/data" "$OC_TMP/state" "$OC_TMP/cache"
   OC_PORT="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')"
   cat > "$OC_TMP/opencode.json" <<EOF
 {
@@ -255,7 +323,12 @@ if command -v opencode >/dev/null 2>&1; then
   "plugins": ["$ROOT"]
 }
 EOF
-  OPENCODE_SERVER_PASSWORD=validate-test OPENCODE_CONFIG="$OC_TMP/opencode.json" \
+  HOME="$OC_TMP/home" \
+    XDG_CONFIG_HOME="$OC_TMP/config" \
+    XDG_DATA_HOME="$OC_TMP/data" \
+    XDG_STATE_HOME="$OC_TMP/state" \
+    XDG_CACHE_HOME="$OC_TMP/cache" \
+    OPENCODE_SERVER_PASSWORD=validate-test OPENCODE_CONFIG="$OC_TMP/opencode.json" \
     opencode serve --port "$OC_PORT" >"$OC_TMP/server.log" 2>&1 &
   OC_PID=$!
   cleanup_oc() {

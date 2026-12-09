@@ -13,13 +13,13 @@ Use `--unwire-only` (or `garage:wire-it`) when the user only wants to hide a par
 Locate the helper script from this skill's base directory:
 
 ```sh
-GARAGE_PY="<this-skill-base-dir>/../../scripts/garage.py"
-GARAGE="$(python3 "$GARAGE_PY" home)"
+GARAGE_CLI="<this-skill-base-dir>/../../scripts/garage"
+GARAGE="$("$GARAGE_CLI" home)"
 ```
 
 ## 1. Read the record
 
-Read `<skill>`'s entry in `$GARAGE/provenance.json`, check `$GARAGE/skills/<skill>`, and inspect its active symlinks with `python3 "$GARAGE_PY" wires "<skill>"`. If it is not in the garage, say so and stop.
+Read `<skill>`'s entry in `$GARAGE/provenance.json`, check `$GARAGE/skills/<skill>`, and inspect its active symlinks with `"$GARAGE_CLI" wires "<skill>"`. If it is not in the garage, say so and stop.
 
 Note:
 - Its recorded wiring in `wiring.json` (user-level and project-scoped symlinks).
@@ -32,7 +32,7 @@ Note:
 Unless running `--unwire-only`, check whether any other parked skill or shared file mentions `<skill>`:
 
 ```sh
-python3 "$GARAGE_PY" find-mentions --old "<skill>"
+"$GARAGE_CLI" find-mentions --old "<skill>"
 ```
 
 Filter out hits inside `$GARAGE/skills/<skill>/` itself. If other parked skills call `<skill>`, list those callers clearly so the user knows removing it will leave dangling references.
@@ -48,14 +48,14 @@ Ask the user to confirm (using your question tool if available, or directly in c
 
 - To remove a single link (`--unwire-only` with a specific path):
   ```sh
-  python3 "$GARAGE_PY" unwire "<skill>" --path "<symlink-path>"
+  "$GARAGE_CLI" unwire "<skill>" --path "<symlink-path>"
   ```
 - To remove all links (full unpark):
   ```sh
-  python3 "$GARAGE_PY" unwire "<skill>" --all
+  "$GARAGE_CLI" unwire "<skill>" --all
   ```
 
-`garage.py unwire` verifies that each recorded link is actually a symlink pointing to `$GARAGE/skills/<skill>` before unlinking it, skips any non-symlink file or directory with a warning, and removes any matching entry from `<project>/.git/info/exclude`.
+`garage unwire` verifies that each recorded link is actually a symlink pointing to `$GARAGE/skills/<skill>` before unlinking it, skips any non-symlink file or directory with a warning, and removes any matching entry from `<project>/.git/info/exclude`.
 
 If `--unwire-only`, stop here and jump to step 6.
 
@@ -67,16 +67,16 @@ If `--unwire-only`, stop here and jump to step 6.
    ```
 2. Remove the entry from `$GARAGE/provenance.json`:
    ```sh
-   python3 "$GARAGE_PY" provenance-delete "<skill>"
+   "$GARAGE_CLI" provenance-delete "<skill>"
    ```
 3. **Prune unused license**: If the entry carried `licensePath`, check whether any remaining entry in `$GARAGE/provenance.json` still references the same `licensePath`. If none does, delete `$GARAGE/licenses/<licensePath>` and prune any empty parent directories under `$GARAGE/licenses/`.
-4. **Prune unused shared directory**: If the skill belonged to a `sharedFiles` group under its `url`, check whether any remaining parked skill with that `url` still reaches that shared directory (via `python3 "$GARAGE_PY" shared-files`). If none does, remove the shared directory `$GARAGE/<shared-dir>` and delete the shared record:
+4. **Prune unused shared directory**: If the skill belonged to a `sharedFiles` group under its `url`, check whether any remaining parked skill with that `url` still reaches that shared directory (via `"$GARAGE_CLI" shared-files`). If none does, remove the shared directory `$GARAGE/<shared-dir>` and delete the shared record:
    ```sh
-   python3 "$GARAGE_PY" provenance-delete-shared "<url>"
+   "$GARAGE_CLI" provenance-delete-shared "<url>"
    ```
 5. **Git checkpoint**: Record the removal in `$GARAGE` (note: if the user ever wants it back, it remains recoverable from `git -C "$GARAGE" log`):
    ```sh
-   python3 "$GARAGE_PY" commit "unpark: <skill>"
+   "$GARAGE_CLI" commit "unpark: <skill>"
    ```
 
 ## 6. Report

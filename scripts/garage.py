@@ -1,4 +1,8 @@
 #!/usr/bin/env python3
+# /// script
+# requires-python = ">=3.9"
+# dependencies = []
+# ///
 """garage helper CLI (Python 3.9+ stdlib only; macOS & Linux)."""
 from __future__ import annotations
 
@@ -323,7 +327,7 @@ def cmd_checkpoint(args: argparse.Namespace) -> None:
 def cmd_history(args: argparse.Namespace) -> None:
     home = garage_home()
     if not is_git_repo(home):
-        print(f"Garage at {home} is not a git repository (run 'garage.py init' to enable git tracking)")
+        print(f"Garage at {home} is not a git repository (run 'garage init' to enable git tracking)")
         return
     git_args = ["log", f"-n{args.limit}", "--oneline"]
     if args.stat:
@@ -374,7 +378,7 @@ def cmd_detect_harnesses(args: argparse.Namespace) -> None:
 def cmd_shell_pointers(args: argparse.Namespace) -> None:
     home = garage_home()
     runner_re = re.compile(
-        r"""(?<![\w./-])(?:python3|python|node|bash|sh|ruby|perl)[ \t]+([^\s`'";|&()\[\]]*/[^\s`'";|&()\[\]]*)"""
+        r"""(?<![\w./-])(?:python3|python|node|bash|sh|ruby|perl|uv[ \t]+run(?:[ \t]+(?:(?:--with|--python|-p|--group|--extra|--from)[ \t]+[^\s`'";|&()\[\]]+|--?[A-Za-z0-9-]+(?:=[^\s`'";|&()\[\]]+)?))*)[ \t]+([^\s`'";|&()\[\]]*/[^\s`'";|&()\[\]]*)"""
     )
     dotslash_re = re.compile(r"""(?<![\w./-])(\./[^\s`'";|&()\[\]]*/[^\s`'";|&()\[\]]*)""")
     anchor_re = re.compile(r"^[\$\{<~/]")
@@ -939,8 +943,36 @@ def cmd_provenance_delete_shared(args: argparse.Namespace) -> None:
         write_provenance(prov)
 
 
+def cmd_check_frontmatter(args: argparse.Namespace) -> None:
+    target = Path(os.path.expanduser(args.path))
+    skill_md = target / "SKILL.md" if target.is_dir() else target
+    if not skill_md.is_file():
+        raise SystemExit(f"Not found: {skill_md}")
+    lines = skill_md.read_text(encoding="utf-8").splitlines()
+    if not lines or lines[0].strip() != "---":
+        raise SystemExit(f"{skill_md}: missing opening '---' YAML frontmatter delimiter")
+    end_idx = None
+    for idx in range(1, len(lines)):
+        if lines[idx].strip() == "---":
+            end_idx = idx
+            break
+    if end_idx is None:
+        raise SystemExit(f"{skill_md}: missing closing '---' YAML frontmatter delimiter")
+    fm_name = None
+    for line in lines[1:end_idx]:
+        if line.startswith("name:"):
+            fm_name = line.split(":", 1)[1].strip().strip("\"'")
+            break
+    if not fm_name:
+        raise SystemExit(f"{skill_md}: missing 'name:' field in frontmatter")
+    dir_name = skill_md.parent.name
+    if fm_name != dir_name:
+        raise SystemExit(f"{skill_md}: frontmatter name '{fm_name}' != directory name '{dir_name}'")
+    print(f"ok: {skill_md} (name: {fm_name})")
+
+
 def build_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(prog="garage.py", description="garage helper CLI")
+    p = argparse.ArgumentParser(prog="garage", description="garage helper CLI")
     sub = p.add_subparsers(dest="command", required=True)
 
     sub.add_parser("home", help="Print the garage home directory").set_defaults(func=cmd_home)
@@ -1032,6 +1064,10 @@ def build_parser() -> argparse.ArgumentParser:
     pds = sub.add_parser("provenance-delete-shared", help="Remove a sharedFiles entry")
     pds.add_argument("url")
     pds.set_defaults(func=cmd_provenance_delete_shared)
+
+    cf = sub.add_parser("check-frontmatter", help="Verify SKILL.md frontmatter delimiters and name alignment")
+    cf.add_argument("path", help="Path to a skill directory or SKILL.md file")
+    cf.set_defaults(func=cmd_check_frontmatter)
 
     return p
 
