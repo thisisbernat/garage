@@ -438,6 +438,7 @@ _UV_RUN_RE = re.compile(r"""(?<![\w./-])uv[ \t]+run(?=[ \t])""")
 _UV_STOP_CHARS = frozenset("`';|&()[]\"")
 _UV_OPT_PREFIX_RE = re.compile(r"^--?[A-Za-z0-9-]+$")
 _UV_FLAG_RE = re.compile(r"^--?[A-Za-z0-9-]+(?:=.*)?$")
+_ANCHOR_RE = re.compile(r"^[\$\{<~/]")
 
 
 def _read_quoted_token(
@@ -523,6 +524,7 @@ def _find_uv_run_pointers(line: str) -> tuple[list[tuple[int, str]], list[tuple[
         opt_end = m.end()
         is_module = False
         explicit_script = False
+        uv_dir: str | None = None
         cmd_tok: tuple[str, int, int, bool] | None = None
         while True:
             tok_info = _next_uv_token(line, cur, unclosed_at)
@@ -540,6 +542,8 @@ def _find_uv_run_pointers(line: str) -> tuple[list[tuple[int, str]], list[tuple[
                 val_info = _next_uv_token(line, cur, unclosed_at)
                 if val_info is None:
                     break
+                if tok == "--directory":
+                    uv_dir = val_info[0]
                 opt_end = val_info[2]
                 cur = val_info[2]
                 continue
@@ -552,6 +556,8 @@ def _find_uv_run_pointers(line: str) -> tuple[list[tuple[int, str]], list[tuple[
                     is_module = True
                 elif tok in ("-s", "--script", "--gui-script"):
                     explicit_script = True
+                elif tok.startswith("--directory="):
+                    uv_dir = tok.split("=", 1)[1]
                 opt_end = tok_end
                 cur = tok_end
                 continue
@@ -566,7 +572,8 @@ def _find_uv_run_pointers(line: str) -> tuple[list[tuple[int, str]], list[tuple[
             if not is_module and not is_remote and (
                 _is_uv_script_path(path) or (explicit_script and path and path != "-")
             ):
-                matches.append((m.start(), path))
+                if not (uv_dir and _ANCHOR_RE.match(uv_dir)):
+                    matches.append((m.start(), path))
                 span_end = cmd_end
                 next_scan = cmd_end
             elif is_quoted:
@@ -580,7 +587,6 @@ def _find_uv_run_pointers(line: str) -> tuple[list[tuple[int, str]], list[tuple[
 def cmd_shell_pointers(args: argparse.Namespace) -> None:
     home = garage_home()
     dotslash_re = re.compile(r"""(?<![\w./-])(\./[^\s`'";|&()\[\]]*/[^\s`'";|&()\[\]]*)""")
-    anchor_re = re.compile(r"^[\$\{<~/]")
     dotslash_anchor_re = re.compile(r"^\./[\$\{<~/]")
     cmd_start_re = re.compile(r"^[\s>]*(?:[-*+]|\d+\.)?[ \t]*`?$")
     cmd_op_re = re.compile(r"(?:\||;|&&|\$\()[ \t]*`?$")
@@ -604,7 +610,7 @@ def cmd_shell_pointers(args: argparse.Namespace) -> None:
                     runner_matches.append((m.start(), m.group(1)))
                 runner_matches.sort(key=lambda item: item[0])
                 for _, path in runner_matches:
-                    if not anchor_re.match(path):
+                    if not _ANCHOR_RE.match(path):
                         print(f"{rel}:{lineno}  {path}")
                 for m in dotslash_re.finditer(line):
                     path = m.group(1)
