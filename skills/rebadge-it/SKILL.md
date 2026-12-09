@@ -37,15 +37,15 @@ If the entry carries `origin` with no upstream `path`, note that once renamed, f
 
 ## 3. Rename the bundle, frontmatter, wires, and record
 
-1. Rename the directory inside the garage:
+1. Update the `name:` line in `$GARAGE/skills/<skill>/SKILL.md` frontmatter to `<new-name>`, and validate **before** moving the directory or touching wires:
+   ```sh
+   python3 "$GARAGE_PY" validate-skill "<skill>" --expect-name "<new-name>"
+   ```
+   If validation fails, fix the frontmatter error and re-run until it exits 0 before continuing.
+2. Rename the directory inside the garage:
    ```sh
    mv "$GARAGE/skills/<skill>" "$GARAGE/skills/<new-name>"
    ```
-2. Update the `name:` line in `$GARAGE/skills/<new-name>/SKILL.md` frontmatter so it equals `<new-name>`, then validate:
-   ```sh
-   python3 "$GARAGE_PY" validate-skill "<new-name>"
-   ```
-   If validation fails, fix the frontmatter error and re-run until it exits 0 before continuing.
 3. Repoint all recorded wires in `wiring.json`, update any `.git/info/exclude` lines for project wires, and move the provenance entry atomically:
    ```sh
    python3 "$GARAGE_PY" rebadge-wires "<skill>" "<new-name>"

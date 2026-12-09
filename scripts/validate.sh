@@ -170,6 +170,12 @@ EOF
     ! "$py_bin" "$GARAGE_PY" validate-skill "$bad_skill" >/dev/null 2>&1
     printf -- '---\nname: bad-skill\nname: bad-skill\ndescription: "ok"\n---\n' > "$bad_skill/SKILL.md"
     ! "$py_bin" "$GARAGE_PY" validate-skill "$bad_skill" >/dev/null 2>&1
+    printf -- '---\nname: bad-skill\ndescription: Use when: requested\n---\n' > "$bad_skill/SKILL.md"
+    ! "$py_bin" "$GARAGE_PY" validate-skill "$bad_skill" >/dev/null 2>&1
+    printf -- "---\nname: bad-skill\ndescription: '' # empty with comment\n---\n" > "$bad_skill/SKILL.md"
+    ! "$py_bin" "$GARAGE_PY" validate-skill "$bad_skill" >/dev/null 2>&1
+    printf -- '---\nname: bad-skill # trailing comment\ndescription: valid plain value # inline comment\n---\n' > "$bad_skill/SKILL.md"
+    "$py_bin" "$GARAGE_PY" validate-skill "$bad_skill" >/dev/null
 
     mkdir -p "$fake_garage/skills/alpha/agents"
     echo "interface: {}" > "$fake_garage/skills/alpha/agents/openai.yaml"

@@ -1206,7 +1206,13 @@ def parse_yaml_scalar(raw: str, skill_md: Path, lineno: int) -> str:
         if trailing and not trailing.startswith("#"):
             raise SystemExit(f"{skill_md}:{lineno}: unexpected trailing content after quoted string")
         return "".join(chars)
-    return val
+    # Unquoted plain scalar: strip YAML inline comment (' #...') and reject unquoted ': ' or trailing ':'
+    unquoted = re.split(r"\s+#", val, maxsplit=1)[0].rstrip()
+    if re.search(r":(?:\s|$)", unquoted):
+        raise SystemExit(
+            f"{skill_md}:{lineno}: unquoted ':' in plain YAML scalar; quote the value"
+        )
+    return unquoted
 
 
 def parse_frontmatter_strict(fm_lines: list[str], skill_md: Path) -> dict[str, str]:
@@ -1278,8 +1284,14 @@ def cmd_validate_skill(args: argparse.Namespace) -> None:
             raise SystemExit(f"{skill_md}: invalid YAML frontmatter: {exc}")
         if not isinstance(loaded, dict):
             raise SystemExit(f"{skill_md}: YAML frontmatter must be a mapping")
+        raw_name = loaded.get("name")
+        raw_desc = loaded.get("description")
+        name = raw_name.strip() if isinstance(raw_name, str) else ""
+        desc = raw_desc.strip() if isinstance(raw_desc, str) else ""
+    else:
+        name = parsed_fields.get("name", "").strip()
+        desc = parsed_fields.get("description", "").strip()
 
-    name = parsed_fields.get("name", "")
     if not name:
         raise SystemExit(f"{skill_md}: missing 'name:' in frontmatter")
     if not SKILL_NAME_RE.match(name):
@@ -1287,7 +1299,7 @@ def cmd_validate_skill(args: argparse.Namespace) -> None:
     expected = args.expect_name or target_dir.name
     if name != expected:
         raise SystemExit(f"{skill_md}: frontmatter name '{name}' does not match expected '{expected}'")
-    if not parsed_fields.get("description", "").strip():
+    if not desc:
         raise SystemExit(f"{skill_md}: missing non-empty 'description:' in frontmatter")
 
     print(f"ok: {contract_tilde(target_dir)} (name={name})")

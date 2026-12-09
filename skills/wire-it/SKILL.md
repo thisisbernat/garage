@@ -68,7 +68,7 @@ Otherwise, if the desired action, scope, or harnesses are not already specified,
   python3 "$GARAGE_PY" unwire "<skill>" --path "<wire-path>"
   ```
   (Or `--all` to unwire every symlink while keeping `<skill>` parked in `$GARAGE/skills/<skill>`.)
-- **Move between scopes**: run `wire` for the new destination first and verify it succeeds before running `unwire --path` on the old wire(s), so a destination conflict never leaves the skill unwired everywhere.
+- **Move between scopes**: first check whether the source and destination wire paths resolve to the same path (which happens for Claude Code or Codex when `$HOME` is the project directory). If they are identical, do not run `unwire --path` — explain that user and project scopes share one path there. Otherwise, run `wire` for the new destination first and verify it succeeds before running `unwire --path` on the old wire(s), so a destination conflict never leaves the skill unwired everywhere.
 - **Repair / prune**:
   - To prune `missing` / `dangling` records:
     ```sh
