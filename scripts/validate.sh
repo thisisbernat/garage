@@ -75,8 +75,8 @@ name: alpha # upstream name
 description: "Alpha test skill."
 ---
 
-Run `python3 scripts/audit.py`, `uv run --with pyyaml scripts/check.py`, `uv run --with 'rich' scripts/quoted.py`, `uv run --with "pyyaml" "scripts/quoted_path.py"`, `uv run --resolution lowest-direct scripts/res_space.py`, `uv run --resolution=lowest-direct scripts/res_eq.py`, `uv run check.py`, `uv run --script audit`, `uv run -s tool`, or `{baseDir}/../../scripts/helper.sh`.
-Ignore `uv run pytest tests/test_alpha.py`, `uv run --with ./local/pkg pytest tests/test_alpha.py`, `uv run --with 'rich' pytest tests/test_alpha.py`, `uv run https://example.com/check.py`, and `uv run --script https://example.com/remote`.
+Run `python3 scripts/audit.py`, `uv run --with pyyaml scripts/check.py`, `uv run --with 'rich' scripts/quoted.py`, `uv run "--with" rich scripts/quoted_opt.py`, `uv run --with "pyyaml" "scripts/quoted_path.py"`, `uv run --resolution lowest-direct scripts/res_space.py`, `uv run --resolution=lowest-direct scripts/res_eq.py`, `uv run check.py`, `uv run --script audit`, `uv run -s tool`, or `{baseDir}/../../scripts/helper.sh`.
+Ignore `uv run pytest tests/test_alpha.py`, `uv run --with ./local/pkg pytest tests/test_alpha.py`, `uv run "--with=./local/pkg" pytest`, `uv run --with 'rich' pytest tests/test_alpha.py`, `uv run https://example.com/check.py`, and `uv run --script https://example.com/remote`.
 Also call `/old-beta` when needed.
 EOF
 
@@ -172,6 +172,7 @@ EOF
     echo "$sp_out" | grep -q "scripts/audit.py"
     echo "$sp_out" | grep -q "scripts/check.py"
     echo "$sp_out" | grep -q "scripts/quoted.py"
+    echo "$sp_out" | grep -q "scripts/quoted_opt.py"
     echo "$sp_out" | grep -q "scripts/quoted_path.py"
     echo "$sp_out" | grep -q "scripts/res_space.py"
     echo "$sp_out" | grep -q "scripts/res_eq.py"

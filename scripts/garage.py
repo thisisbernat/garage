@@ -528,13 +528,13 @@ def _find_uv_run_pointers(line: str) -> tuple[list[tuple[int, str]], list[tuple[
             tok_info = _next_uv_token(line, cur, unclosed_at)
             if tok_info is None:
                 break
-            tok, _, tok_end, is_quoted = tok_info
-            if not is_quoted and tok == "--":
+            tok, _, tok_end, _ = tok_info
+            if tok == "--":
                 opt_end = tok_end
                 cur = tok_end
                 cmd_tok = _next_uv_token(line, cur, unclosed_at)
                 break
-            if not is_quoted and tok in _UV_RUN_VALUE_OPTS:
+            if tok in _UV_RUN_VALUE_OPTS:
                 opt_end = tok_end
                 cur = tok_end
                 val_info = _next_uv_token(line, cur, unclosed_at)
@@ -543,7 +543,7 @@ def _find_uv_run_pointers(line: str) -> tuple[list[tuple[int, str]], list[tuple[
                 opt_end = val_info[2]
                 cur = val_info[2]
                 continue
-            if not is_quoted and _UV_FLAG_RE.match(tok):
+            if _UV_FLAG_RE.match(tok):
                 if tok in ("-m", "--module"):
                     is_module = True
                 elif tok in ("-s", "--script", "--gui-script"):
