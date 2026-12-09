@@ -160,7 +160,7 @@ Hold approved instruction edits until step 7 commits the clean upstream merge so
      ```
    - If every file merged cleanly and step 6 approved `tune-it` adaptation or stale-name rewrites:
      - Commit the upstream merge **first** (`python3 "$GARAGE_PY" commit "service: <name> <base-short>..<new-short>" --paths "<serviced-paths>,provenance.json"`).
-     - Apply the approved edits (`tune-it`, `tune-it --remove` if approved, and/or `rewrite-mentions`), update `"state"` to `"forked"` only on members (and/or the `sharedFiles` record) whose instructions were edited — keep members whose only change was sidecar removal `"tracked"` — and commit the adaptation separately with `--paths "<modified-paths>,provenance.json"` (`tune: <name> for <target>` or `service: rewrite stale names in <name>`).
+     - Apply the approved edits (`tune-it`, `tune-it --remove` if approved, and/or `rewrite-mentions`), update `"state"` to `"forked"` only on members (and/or the `sharedFiles` record) whose instructions were edited — preserve step 4's `state` on members whose only change was sidecar removal — and commit the adaptation separately with `--paths "<modified-paths>,provenance.json"` (`tune: <name> for <target>` or `service: rewrite stale names in <name>`).
 
 Clean up temporary `/tmp/service-*` files.
 

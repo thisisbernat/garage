@@ -250,7 +250,13 @@ def git_commit_scoped_paths(directory: Path, message: str, paths: list[str]) -> 
         return git_run(directory, ["rev-parse", "--short", "HEAD"]).stdout.strip()
 
     head_sha = head_res.stdout.strip()
-    fd, tmp_index_path = tempfile.mkstemp(prefix="garage-index-", dir=str(directory / ".git"))
+    git_dir_res = git_run(directory, ["rev-parse", "--git-dir"])
+    if git_dir_res.returncode != 0 or not git_dir_res.stdout.strip():
+        raise SystemExit(f"git rev-parse --git-dir failed: {git_dir_res.stderr.strip()}")
+    git_dir = Path(git_dir_res.stdout.strip())
+    if not git_dir.is_absolute():
+        git_dir = (directory / git_dir).resolve()
+    fd, tmp_index_path = tempfile.mkstemp(prefix="garage-index-", dir=str(git_dir))
     os.close(fd)
     os.unlink(tmp_index_path)
     scoped_env = os.environ.copy()
@@ -270,7 +276,13 @@ def git_commit_scoped_paths(directory: Path, message: str, paths: list[str]) -> 
             raise SystemExit(f"git write-tree failed: {wt.stderr.strip()}")
         tree_sha = wt.stdout.strip()
         extra = _git_identity_args(directory)
-        ct = git_run(directory, [*extra, "commit-tree", tree_sha, "-p", head_sha, "-m", message], env=scoped_env)
+        gpg_res = git_run(directory, ["config", "--bool", "--get", "commit.gpgSign"])
+        sign_args = ["-S"] if gpg_res.returncode == 0 and gpg_res.stdout.strip() == "true" else []
+        ct = git_run(
+            directory,
+            [*extra, "commit-tree", *sign_args, tree_sha, "-p", head_sha, "-m", message],
+            env=scoped_env,
+        )
         if ct.returncode != 0:
             raise SystemExit(f"git commit-tree failed: {ct.stderr.strip()}")
         new_sha = ct.stdout.strip()
@@ -278,7 +290,9 @@ def git_commit_scoped_paths(directory: Path, message: str, paths: list[str]) -> 
         if ur.returncode != 0:
             raise SystemExit(f"git update-ref failed: {ur.stderr.strip()}")
         # Refresh only the committed paths in the real index without disturbing other staged files
-        git_run(directory, ["reset", "-q", "HEAD", "--", *paths])
+        rst = git_run(directory, ["reset", "-q", "HEAD", "--", *paths])
+        if rst.returncode != 0:
+            raise SystemExit(f"git reset failed after commit {new_sha[:7]}: {rst.stderr.strip()}")
         return git_run(directory, ["rev-parse", "--short", "HEAD"]).stdout.strip()
     finally:
         if os.path.exists(tmp_index_path):
@@ -1401,9 +1415,28 @@ def parse_yaml_frontmatter(fm_text: str, skill_md: Path) -> dict[str, Any]:
             raise SystemExit(f"{skill_md}: YAML frontmatter must be a mapping")
         return parsed
 
-    raise SystemExit(
-        f"{skill_md}: cannot validate YAML frontmatter strictly (install PyYAML or ensure ruby is on PATH)"
+    # Minimal stdlib fallback when neither PyYAML nor Ruby is installed
+    print(
+        f"Warning: neither PyYAML nor ruby is available; performing basic frontmatter checks on {skill_md}",
+        file=sys.stderr,
     )
+    fallback: dict[str, Any] = {}
+    for line in fm_text.splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        m = re.match(r"^(name|description):\s*(.*)$", line)
+        if not m:
+            continue
+        val = m.group(2).strip()
+        if val.startswith("#"):
+            val = ""
+        elif (len(val) >= 2 and val[0] == '"' and val[-1] == '"') or (
+            len(val) >= 2 and val[0] == "'" and val[-1] == "'"
+        ):
+            val = val[1:-1]
+        fallback[m.group(1)] = val
+    return fallback
 
 
 def cmd_validate_skill(args: argparse.Namespace) -> None:

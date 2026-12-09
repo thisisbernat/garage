@@ -168,7 +168,7 @@ If step 3 placed a new shared directory, record it with `python3 "$GARAGE_PY" pr
 (`path` is the upstream repo-relative directory whose leaf name matches `$GARAGE/<shared-dir>` — `find-mentions` reads `path` to locate shared directories.)
 
 **Commit the raw park first, then apply approved adaptations**:
-Determine the selected `--for <target>` from the user's wiring choice in step 5 (`portable` when multiple harnesses were selected, that single harness when one was selected, or the active harness if parked in the garage only). If that target differs from the one used in step 5's `--detect` pass, re-run `tune-it --detect --for "<target>"` so the adaptation and sidecar list match the user's chosen harness(es).
+Determine the selected `--for <target>` from the user's wiring choice in step 5 (`portable` when multiple harnesses were selected, that single harness when one was selected, or the active harness if parked in the garage only). If that target differs from the one used in step 5's `--detect` pass, re-run `tune-it --detect --for "<target>"`; if the findings or removable sidecars differ from what the user already approved in step 5, show the delta and confirm before applying.
 1. If step 5 approved no instruction edits (no `tune-it` adaptation or stale-name rewrites): run `tune-it --remove --for "<target>"` on `$GARAGE/skills/<name>` if sidecar removal was approved (leaves `state: "tracked"`), then commit once:
    ```sh
    python3 "$GARAGE_PY" commit "park: <name> @ <short-sha>"
