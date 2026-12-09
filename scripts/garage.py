@@ -1205,75 +1205,138 @@ def check_quoted_trailing(rest: str, skill_md: Path, lineno: int) -> None:
 
 
 YAML_PLAIN_FORBIDDEN_LEAD = set(",]}&*!|>%@`")
+YAML_FLOW_DELIMS = set(",[]{}")
+
+
+def _skip_flow_ws(val: str, i: int) -> int:
+    while i < len(val) and val[i] in (" ", "\t"):
+        i += 1
+    return i
+
+
+def _parse_flow_quoted_double(val: str, i: int, skill_md: Path, lineno: int) -> tuple[str, int]:
+    i += 1
+    chars: list[str] = []
+    while i < len(val):
+        ch = val[i]
+        if ch == "\\":
+            if i + 1 >= len(val):
+                raise SystemExit(f"{skill_md}:{lineno}: incomplete escape in flow collection")
+            esc = val[i + 1]
+            if esc in YAML_SIMPLE_ESCAPES:
+                chars.append(YAML_SIMPLE_ESCAPES[esc])
+                i += 2
+                continue
+            if esc in YAML_HEX_ESCAPE_LEN:
+                width = YAML_HEX_ESCAPE_LEN[esc]
+                hex_digits = val[i + 2 : i + 2 + width]
+                if len(hex_digits) != width or not re.fullmatch(r"[0-9a-fA-F]+", hex_digits):
+                    raise SystemExit(f"{skill_md}:{lineno}: invalid '\\{esc}' escape in flow collection")
+                codepoint = int(hex_digits, 16)
+                if codepoint > 0x10FFFF:
+                    raise SystemExit(f"{skill_md}:{lineno}: Unicode escape out of range in flow collection")
+                chars.append(chr(codepoint))
+                i += 2 + width
+                continue
+            raise SystemExit(f"{skill_md}:{lineno}: invalid YAML escape '\\{esc}' in flow collection")
+        if ch == '"':
+            return "".join(chars), i + 1
+        chars.append(ch)
+        i += 1
+    raise SystemExit(f"{skill_md}:{lineno}: unterminated double-quoted string in flow collection")
+
+
+def _parse_flow_quoted_single(val: str, i: int, skill_md: Path, lineno: int) -> tuple[str, int]:
+    i += 1
+    chars: list[str] = []
+    while i < len(val):
+        if val[i] == "'":
+            if i + 1 < len(val) and val[i + 1] == "'":
+                chars.append("'")
+                i += 2
+                continue
+            return "".join(chars), i + 1
+        chars.append(val[i])
+        i += 1
+    raise SystemExit(f"{skill_md}:{lineno}: unterminated single-quoted string in flow collection")
+
+
+def _parse_flow_node(val: str, i: int, skill_md: Path, lineno: int) -> tuple[Any, int]:
+    i = _skip_flow_ws(val, i)
+    if i >= len(val):
+        raise SystemExit(f"{skill_md}:{lineno}: unexpected end of YAML flow collection")
+    ch = val[i]
+    if ch == "[":
+        i = _skip_flow_ws(val, i + 1)
+        if i < len(val) and val[i] == "]":
+            return [], i + 1
+        while True:
+            _, i = _parse_flow_node(val, i, skill_md, lineno)
+            i = _skip_flow_ws(val, i)
+            if i >= len(val):
+                raise SystemExit(f"{skill_md}:{lineno}: unterminated YAML flow sequence")
+            if val[i] == "]":
+                return [], i + 1
+            if val[i] == ",":
+                i = _skip_flow_ws(val, i + 1)
+                if i < len(val) and val[i] == "]":
+                    return [], i + 1
+                continue
+            raise SystemExit(f"{skill_md}:{lineno}: expected ',' or ']' in YAML flow sequence")
+    if ch == "{":
+        i = _skip_flow_ws(val, i + 1)
+        if i < len(val) and val[i] == "}":
+            return {}, i + 1
+        while True:
+            _, i = _parse_flow_node(val, i, skill_md, lineno)
+            i = _skip_flow_ws(val, i)
+            if i >= len(val) or val[i] != ":":
+                raise SystemExit(f"{skill_md}:{lineno}: expected ':' after key in YAML flow mapping")
+            if i + 1 < len(val) and val[i + 1] not in (" ", "\t", ",", "}", "]"):
+                raise SystemExit(f"{skill_md}:{lineno}: expected space or delimiter after ':' in YAML flow mapping")
+            i = _skip_flow_ws(val, i + 1)
+            if i < len(val) and val[i] not in (",", "}"):
+                _, i = _parse_flow_node(val, i, skill_md, lineno)
+                i = _skip_flow_ws(val, i)
+            if i >= len(val):
+                raise SystemExit(f"{skill_md}:{lineno}: unterminated YAML flow mapping")
+            if val[i] == "}":
+                return {}, i + 1
+            if val[i] == ",":
+                i = _skip_flow_ws(val, i + 1)
+                if i < len(val) and val[i] == "}":
+                    return {}, i + 1
+                continue
+            raise SystemExit(f"{skill_md}:{lineno}: expected ',' or '}}' in YAML flow mapping")
+    if ch == '"':
+        return _parse_flow_quoted_double(val, i, skill_md, lineno)
+    if ch == "'":
+        return _parse_flow_quoted_single(val, i, skill_md, lineno)
+    if ch in YAML_PLAIN_FORBIDDEN_LEAD or ch in ("#", ","):
+        raise SystemExit(f"{skill_md}:{lineno}: unexpected '{ch}' in YAML flow collection")
+    if ch in ("-", "?", ":") and (i + 1 >= len(val) or val[i + 1] in (" ", "\t") or val[i + 1] in YAML_FLOW_DELIMS):
+        raise SystemExit(f"{skill_md}:{lineno}: invalid plain scalar start '{ch}' in YAML flow collection")
+    start = i
+    while i < len(val):
+        c = val[i]
+        if c in YAML_FLOW_DELIMS:
+            break
+        if c == ":" and (i + 1 >= len(val) or val[i + 1] in (" ", "\t") or val[i + 1] in YAML_FLOW_DELIMS):
+            break
+        if c == "#" and i > start and val[i - 1] in (" ", "\t"):
+            raise SystemExit(f"{skill_md}:{lineno}: unexpected comment inside single-line YAML flow collection")
+        i += 1
+    seg = val[start:i].strip()
+    if not seg:
+        raise SystemExit(f"{skill_md}:{lineno}: empty item in YAML flow collection")
+    return seg, i
 
 
 def validate_yaml_flow_collection(val: str, skill_md: Path, lineno: int) -> Any:
     """Validate a single-line YAML flow sequence [...] or mapping {...}."""
-    stack: list[str] = []
-    closing_for = {"[": "]", "{": "}"}
-    i = 0
-    while i < len(val):
-        ch = val[i]
-        if ch in ("[", "{"):
-            stack.append(closing_for[ch])
-            i += 1
-            continue
-        if ch in ("]", "}"):
-            if not stack or stack[-1] != ch:
-                raise SystemExit(f"{skill_md}:{lineno}: mismatched '{ch}' in YAML flow collection")
-            stack.pop()
-            i += 1
-            if not stack:
-                check_quoted_trailing(val[i:], skill_md, lineno)
-                return [] if val[0] == "[" else {}
-            continue
-        if ch == '"':
-            i += 1
-            closed = False
-            while i < len(val):
-                c = val[i]
-                if c == "\\":
-                    if i + 1 >= len(val):
-                        raise SystemExit(f"{skill_md}:{lineno}: incomplete escape in flow collection")
-                    esc = val[i + 1]
-                    if esc in YAML_SIMPLE_ESCAPES:
-                        i += 2
-                        continue
-                    if esc in YAML_HEX_ESCAPE_LEN:
-                        width = YAML_HEX_ESCAPE_LEN[esc]
-                        hex_digits = val[i + 2 : i + 2 + width]
-                        if len(hex_digits) != width or not re.fullmatch(r"[0-9a-fA-F]+", hex_digits):
-                            raise SystemExit(f"{skill_md}:{lineno}: invalid '\\{esc}' escape in flow collection")
-                        if int(hex_digits, 16) > 0x10FFFF:
-                            raise SystemExit(f"{skill_md}:{lineno}: Unicode escape out of range in flow collection")
-                        i += 2 + width
-                        continue
-                    raise SystemExit(f"{skill_md}:{lineno}: invalid YAML escape '\\{esc}' in flow collection")
-                if c == '"':
-                    closed = True
-                    i += 1
-                    break
-                i += 1
-            if not closed:
-                raise SystemExit(f"{skill_md}:{lineno}: unterminated double-quoted string in flow collection")
-            continue
-        if ch == "'":
-            i += 1
-            closed = False
-            while i < len(val):
-                if val[i] == "'":
-                    if i + 1 < len(val) and val[i + 1] == "'":
-                        i += 2
-                        continue
-                    closed = True
-                    i += 1
-                    break
-                i += 1
-            if not closed:
-                raise SystemExit(f"{skill_md}:{lineno}: unterminated single-quoted string in flow collection")
-            continue
-        i += 1
-    raise SystemExit(f"{skill_md}:{lineno}: unterminated YAML flow collection in frontmatter")
+    result, end_i = _parse_flow_node(val, 0, skill_md, lineno)
+    check_quoted_trailing(val[end_i:], skill_md, lineno)
+    return result
 
 
 def parse_plain_scalar_segment(raw: str, skill_md: Path, lineno: int, is_start: bool) -> str:
@@ -1289,7 +1352,7 @@ def parse_plain_scalar_segment(raw: str, skill_md: Path, lineno: int, is_start: 
             raise SystemExit(
                 f"{skill_md}:{lineno}: invalid unquoted YAML indicator '{val[0]}' at start of plain scalar"
             )
-    unquoted = re.split(r"\s+#", val, maxsplit=1)[0].rstrip()
+    unquoted = re.split(r"\s#", val, maxsplit=1)[0].rstrip()
     if re.search(r":(?:\s|$)", unquoted):
         raise SystemExit(
             f"{skill_md}:{lineno}: unquoted ':' in plain YAML scalar; quote the value"
