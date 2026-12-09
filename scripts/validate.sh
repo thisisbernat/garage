@@ -230,6 +230,8 @@ EOF
     expect_validate_pass
     printf -- '---\nname: bad-skill\ndescription: "[first, second]"\nmetadata: {owner: example}\n---\n' > "$bad_skill/SKILL.md"
     expect_validate_pass
+    printf -- '---\nname: bad-skill\ndescription: valid\nmetadata: {"owner":"example"}\n---\n' > "$bad_skill/SKILL.md"
+    expect_validate_pass
     printf -- '---\nname: bad-skill\ndescription: Use when inspecting\n  project logs\n---\n' > "$bad_skill/SKILL.md"
     expect_validate_pass
     printf -- '---\ndescription: |\n  line one\n  ---\n  line two\nname: bad-skill\n---\n' > "$bad_skill/SKILL.md"

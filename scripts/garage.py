@@ -1288,11 +1288,13 @@ def _parse_flow_node(val: str, i: int, skill_md: Path, lineno: int) -> tuple[Any
         if i < len(val) and val[i] == "}":
             return {}, i + 1
         while True:
+            i = _skip_flow_ws(val, i)
+            key_was_json_like = i < len(val) and val[i] in ('"', "'", "[", "{")
             _, i = _parse_flow_node(val, i, skill_md, lineno)
             i = _skip_flow_ws(val, i)
             if i >= len(val) or val[i] != ":":
                 raise SystemExit(f"{skill_md}:{lineno}: expected ':' after key in YAML flow mapping")
-            if i + 1 < len(val) and val[i + 1] not in (" ", "\t", ",", "}", "]"):
+            if not key_was_json_like and i + 1 < len(val) and val[i + 1] not in (" ", "\t", ",", "}", "]"):
                 raise SystemExit(f"{skill_md}:{lineno}: expected space or delimiter after ':' in YAML flow mapping")
             i = _skip_flow_ws(val, i + 1)
             if i < len(val) and val[i] not in (",", "}"):
