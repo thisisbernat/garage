@@ -88,7 +88,7 @@ See [GLOSSARY.md](GLOSSARY.md) for the domain vocabulary and [docs/garage.md](do
 
 ## Developing and validating
 
-Run the validation script to check `scripts/garage` and `scripts/garage.py`, execute isolated end-to-end smoke tests (via `uv`, `python3` fallback, and direct Python), and validate manifests with whichever of `claude`, `codex`, `agy`, and `opencode` are installed locally:
+Running the validation script requires `python3` (3.9+) to check `scripts/garage` and `scripts/garage.py`, execute isolated end-to-end smoke tests (via `uv`, `python3` fallback, and direct Python), and validate manifests with whichever of `claude`, `codex`, `agy`, and `opencode` are installed locally:
 
 ```sh
 ./scripts/validate.sh

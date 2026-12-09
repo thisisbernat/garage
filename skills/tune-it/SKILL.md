@@ -116,7 +116,7 @@ Verify the skill still loads cleanly after edits:
 "<this-skill-base-dir>/../../scripts/garage" check-frontmatter "<dir>"
 ```
 
-If `ruby` with `yaml`, `python3` with `yaml`, or `uv run --with pyyaml` is available, parse the YAML frontmatter strictly to confirm valid YAML syntax. For any misread frontmatter field marked in step 4, confirm the `# tune-it:` comment sits directly above it inside the frontmatter block.
+If `ruby` with `yaml`, `python3` with `yaml`, or `uv run --with pyyaml` is available, parse the YAML frontmatter strictly to confirm valid YAML syntax and that the parsed `name` matches the directory name. For any misread frontmatter field marked in step 4, confirm the `# tune-it:` comment sits directly above it inside the frontmatter block.
 
 ## 7. Report
 

@@ -144,7 +144,7 @@ description: "YAML Unicode escape test."
 ---
 EOF
     "${cmd[@]}" check-frontmatter "$tmp_dir/foo" >/dev/null
-    mkdir -p "$tmp_dir/bad-indent" "$tmp_dir/bad-dup"
+    mkdir -p "$tmp_dir/bad-indent" "$tmp_dir/bad-dup" "$tmp_dir/bad-multi"
     cat > "$tmp_dir/bad-indent/SKILL.md" <<'EOF'
 ---
 name: bad-indent
@@ -164,6 +164,17 @@ description: "Duplicate name field."
 EOF
     if "${cmd[@]}" check-frontmatter "$tmp_dir/bad-dup" >/dev/null 2>&1; then
       echo "Expected duplicate 'name:' field to fail check-frontmatter" >&2
+      exit 1
+    fi
+    cat > "$tmp_dir/bad-multi/SKILL.md" <<'EOF'
+---
+name: bad-multi
+  continuation
+description: "Multiline name value."
+---
+EOF
+    if "${cmd[@]}" check-frontmatter "$tmp_dir/bad-multi" >/dev/null 2>&1; then
+      echo "Expected multiline 'name:' value to fail check-frontmatter" >&2
       exit 1
     fi
 

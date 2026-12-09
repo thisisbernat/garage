@@ -1259,8 +1259,17 @@ def cmd_check_frontmatter(args: argparse.Namespace) -> None:
     if end_idx is None:
         raise SystemExit(f"{skill_md}: missing closing '---' YAML frontmatter delimiter")
     fm_names: list[str] = []
-    for line in lines[1:end_idx]:
+    for idx in range(1, end_idx):
+        line = lines[idx]
         if line.startswith("name:"):
+            for nxt in lines[idx + 1 : end_idx]:
+                if not nxt.strip() or nxt.lstrip(" \t").startswith("#"):
+                    continue
+                if nxt[0] in (" ", "\t"):
+                    raise SystemExit(
+                        f"{skill_md}: multiline 'name:' value in frontmatter is not supported"
+                    )
+                break
             fm_names.append(_parse_yaml_scalar(line.split(":", 1)[1]))
     if not fm_names:
         raise SystemExit(f"{skill_md}: missing 'name:' field in frontmatter")
