@@ -10,6 +10,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -192,18 +193,22 @@ def is_git_repo(directory: Path) -> bool:
     return (directory / ".git").exists()
 
 
-def git_run(directory: Path, args: list[str], check: bool = False) -> subprocess.CompletedProcess[str]:
+def git_run(
+    directory: Path,
+    args: list[str],
+    check: bool = False,
+    env: dict[str, str] | None = None,
+) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         ["git", "-C", str(directory), *args],
         capture_output=True,
         text=True,
         check=check,
+        env=env,
     )
 
 
-def git_commit_with_fallback(
-    directory: Path, message: str, paths: list[str] | None = None
-) -> subprocess.CompletedProcess[str]:
+def _git_identity_args(directory: Path) -> list[str]:
     name_res = git_run(directory, ["config", "--get", "user.name"])
     email_res = git_run(directory, ["config", "--get", "user.email"])
     extra: list[str] = []
@@ -211,10 +216,73 @@ def git_commit_with_fallback(
         extra.extend(["-c", "user.name=garage"])
     if email_res.returncode != 0 or not email_res.stdout.strip():
         extra.extend(["-c", "user.email=garage@local"])
+    return extra
+
+
+def git_commit_with_fallback(
+    directory: Path, message: str, paths: list[str] | None = None
+) -> subprocess.CompletedProcess[str]:
+    extra = _git_identity_args(directory)
     cmd = [*extra, "commit", "-m", message]
     if paths:
         cmd.extend(["--only", "--", *paths])
     return git_run(directory, cmd)
+
+
+def git_commit_scoped_paths(directory: Path, message: str, paths: list[str]) -> str | None:
+    """Atomically stage and commit only `paths` using an isolated temporary index.
+
+    Commits the exact snapshot verified by `diff --cached`, leaving any unrelated
+    staged entries in the repository's real index untouched. Returns the short
+    commit SHA, or None if `paths` have no changes relative to HEAD.
+    """
+    head_res = git_run(directory, ["rev-parse", "--verify", "HEAD"])
+    if head_res.returncode != 0:
+        add_res = git_run(directory, ["add", "-A", "--", *paths])
+        if add_res.returncode != 0:
+            raise SystemExit(f"git add failed: {add_res.stderr.strip()}")
+        diff_res = git_run(directory, ["diff", "--cached", "--quiet", "--", *paths])
+        if diff_res.returncode == 0:
+            return None
+        res = git_commit_with_fallback(directory, message, paths=paths)
+        if res.returncode != 0:
+            raise SystemExit(f"git commit failed: {res.stderr.strip()}")
+        return git_run(directory, ["rev-parse", "--short", "HEAD"]).stdout.strip()
+
+    head_sha = head_res.stdout.strip()
+    fd, tmp_index_path = tempfile.mkstemp(prefix="garage-index-", dir=str(directory / ".git"))
+    os.close(fd)
+    os.unlink(tmp_index_path)
+    scoped_env = os.environ.copy()
+    scoped_env["GIT_INDEX_FILE"] = tmp_index_path
+    try:
+        rt = git_run(directory, ["read-tree", head_sha], env=scoped_env)
+        if rt.returncode != 0:
+            raise SystemExit(f"git read-tree failed: {rt.stderr.strip()}")
+        add_res = git_run(directory, ["add", "-A", "--", *paths], env=scoped_env)
+        if add_res.returncode != 0:
+            raise SystemExit(f"git add failed: {add_res.stderr.strip()}")
+        diff_res = git_run(directory, ["diff", "--cached", "--quiet", head_sha], env=scoped_env)
+        if diff_res.returncode == 0:
+            return None
+        wt = git_run(directory, ["write-tree"], env=scoped_env)
+        if wt.returncode != 0:
+            raise SystemExit(f"git write-tree failed: {wt.stderr.strip()}")
+        tree_sha = wt.stdout.strip()
+        extra = _git_identity_args(directory)
+        ct = git_run(directory, [*extra, "commit-tree", tree_sha, "-p", head_sha, "-m", message], env=scoped_env)
+        if ct.returncode != 0:
+            raise SystemExit(f"git commit-tree failed: {ct.stderr.strip()}")
+        new_sha = ct.stdout.strip()
+        ur = git_run(directory, ["update-ref", "-m", f"commit: {message}", "HEAD", new_sha, head_sha])
+        if ur.returncode != 0:
+            raise SystemExit(f"git update-ref failed: {ur.stderr.strip()}")
+        # Refresh only the committed paths in the real index without disturbing other staged files
+        git_run(directory, ["reset", "-q", "HEAD", "--", *paths])
+        return git_run(directory, ["rev-parse", "--short", "HEAD"]).stdout.strip()
+    finally:
+        if os.path.exists(tmp_index_path):
+            os.unlink(tmp_index_path)
 
 
 def ensure_garage_gitignore(home: Path) -> None:
@@ -291,24 +359,26 @@ def cmd_commit(args: argparse.Namespace) -> None:
         return
 
     ensure_garage_gitignore(home)
-    paths: list[str] | None = None
     if args.paths:
         paths = [p.strip() for raw in args.paths for p in raw.split(",") if p.strip()]
-        add_res = git_run(home, ["add", "-A", "--", *paths])
-    else:
-        add_res = git_run(home, ["add", "-A"])
+        if paths:
+            sha = git_commit_scoped_paths(home, args.message, paths)
+            if sha is None:
+                print("Nothing to commit in garage")
+                return
+            print(f"committed       {sha}  {args.message}")
+            return
+
+    add_res = git_run(home, ["add", "-A"])
     if add_res.returncode != 0:
         raise SystemExit(f"git add failed: {add_res.stderr.strip()}")
 
-    diff_args = ["diff", "--cached", "--quiet"]
-    if paths:
-        diff_args.extend(["--", *paths])
-    diff_res = git_run(home, diff_args)
+    diff_res = git_run(home, ["diff", "--cached", "--quiet"])
     if diff_res.returncode == 0:
         print("Nothing to commit in garage")
         return
 
-    res = git_commit_with_fallback(home, args.message, paths=paths)
+    res = git_commit_with_fallback(home, args.message)
     if res.returncode != 0:
         raise SystemExit(f"git commit failed: {res.stderr.strip()}")
     sha = git_run(home, ["rev-parse", "--short", "HEAD"]).stdout.strip()
@@ -326,14 +396,9 @@ def cmd_checkpoint(args: argparse.Namespace) -> None:
         return
 
     msg = args.message or f"edit: local changes to {args.skill}"
-    git_run(home, ["add", "-A", "--", target], check=True)
-    diff_res = git_run(home, ["diff", "--cached", "--quiet", "--", target])
-    if diff_res.returncode == 0:
+    sha = git_commit_scoped_paths(home, msg, [target])
+    if sha is None:
         return
-    res = git_commit_with_fallback(home, msg, paths=[target])
-    if res.returncode != 0:
-        raise SystemExit(f"git checkpoint commit failed: {res.stderr.strip()}")
-    sha = git_run(home, ["rev-parse", "--short", "HEAD"]).stdout.strip()
     print(f"checkpoint      {sha}  {msg}")
 
 
@@ -774,14 +839,17 @@ def cmd_wire(args: argparse.Namespace) -> None:
             if add_git_exclude(project_dir, rel):
                 print(f"excluded        {rel} (in .git/info/exclude)")
 
+        record_path = contract_tilde(dest) if args.scope == "user" else str(dest)
         if str(dest) not in existing:
-            wires.append(
-                {
-                    "scope": args.scope,
-                    "path": contract_tilde(dest) if args.scope == "user" else str(dest),
-                }
-            )
+            wires.append({"scope": args.scope, "path": record_path})
             existing.add(str(dest))
+        else:
+            # Update existing record's scope when a shared location (e.g. $HOME project) changes scope
+            for w in wires:
+                if str(expand_tilde(w["path"])) == str(dest):
+                    w["scope"] = args.scope
+                    w["path"] = record_path
+                    break
 
     write_wiring(all_wiring)
 
@@ -984,11 +1052,17 @@ def resolve_skill_dir(target: str) -> tuple[Path, str | None]:
 
 def wired_harnesses_for(skill: str) -> set[str]:
     harnesses: set[str] = set()
+    expected = (garage_home() / "skills" / skill).resolve()
     for w in read_wiring().get(skill, []):
-        status, _ = wire_status(skill, w)
-        if status != "ok":
+        abs_w = expand_tilde(w["path"])
+        if not abs_w.is_symlink() or not abs_w.exists():
             continue
-        parent = str(expand_tilde(w["path"]).parent).replace("\\", "/").rstrip("/")
+        try:
+            if abs_w.resolve() != expected:
+                continue
+        except OSError:
+            continue
+        parent = str(abs_w.parent).replace("\\", "/").rstrip("/")
         scope = w.get("scope", "user")
         if parent.endswith("/.claude/skills"):
             harnesses.add("claude")
@@ -1107,8 +1181,9 @@ def entries_equal(local_path: Path, base_path: Path, ignore_frontmatter_name: bo
         return streams_equal(f1, f2)
 
 
-def tree_files(root: Path) -> dict[str, Path]:
-    out: dict[str, Path] = {}
+def tree_entries(root: Path) -> tuple[dict[str, Path], set[str]]:
+    files: dict[str, Path] = {}
+    dirs: set[str] = set()
 
     def on_walk_error(exc: OSError) -> None:
         raise SystemExit(f"Cannot scan directory {exc.filename or root}: {exc.strerror or exc}")
@@ -1119,17 +1194,28 @@ def tree_files(root: Path) -> dict[str, Path]:
             if d == ".git":
                 continue
             dpath = Path(dirpath) / d
+            rel = dpath.relative_to(root).as_posix()
             if dpath.is_symlink():
-                rel = dpath.relative_to(root).as_posix()
-                out[rel] = dpath
+                files[rel] = dpath
             else:
+                dirs.add(rel)
                 kept_dirs.append(d)
         dirnames[:] = kept_dirs
         for fname in sorted(filenames):
             fpath = Path(dirpath) / fname
             rel = fpath.relative_to(root).as_posix()
-            out[rel] = fpath
-    return out
+            files[rel] = fpath
+    return files, dirs
+
+
+def sidecar_parent_dirs() -> set[str]:
+    parents: set[str] = set()
+    for rel_path, _ in KNOWN_SIDECARS:
+        p = Path(rel_path).parent
+        while str(p) not in ("", "."):
+            parents.add(p.as_posix())
+            p = p.parent
+    return parents
 
 
 def cmd_skill_state(args: argparse.Namespace) -> None:
@@ -1144,9 +1230,10 @@ def cmd_skill_state(args: argparse.Namespace) -> None:
     if not base_dir.is_dir():
         raise SystemExit(f"Base directory not found: {base_dir}")
 
-    local_files = tree_files(local_dir)
-    base_files = tree_files(base_dir)
+    local_files, local_dirs = tree_entries(local_dir)
+    base_files, base_dirs = tree_entries(base_dir)
     sidecar_paths = {p for p, _ in KNOWN_SIDECARS}
+    sidecar_parents = sidecar_parent_dirs()
 
     diffs: list[str] = []
     for rel in sorted(set(local_files) | set(base_files)):
@@ -1163,33 +1250,21 @@ def cmd_skill_state(args: argparse.Namespace) -> None:
             if not entries_equal(local_files[rel], base_files[rel], ignore_name):
                 diffs.append(f"modified: {rel}")
 
+    for rel_dir in sorted(local_dirs | base_dirs):
+        if rel_dir in base_dirs and rel_dir not in local_dirs:
+            if not args.raw and rel_dir in sidecar_parents:
+                # Ignore empty parent dir pruned alongside a removed known sidecar
+                prefix = rel_dir + "/"
+                if any(sp.startswith(prefix) and sp in base_files and sp not in local_files for sp in sidecar_paths):
+                    continue
+            diffs.append(f"deleted dir: {rel_dir}")
+        elif rel_dir in local_dirs and rel_dir not in base_dirs:
+            diffs.append(f"added dir: {rel_dir}")
+
     print("forked" if diffs else "tracked")
     if args.verbose and diffs:
         for d in diffs:
             print(f"  {d}", file=sys.stderr)
-
-
-YAML_SIMPLE_ESCAPES: dict[str, str] = {
-    "0": "\x00",
-    "a": "\x07",
-    "b": "\x08",
-    "t": "\t",
-    "\t": "\t",
-    "n": "\n",
-    "v": "\x0b",
-    "f": "\x0c",
-    "r": "\r",
-    "e": "\x1b",
-    " ": " ",
-    '"': '"',
-    "/": "/",
-    "\\": "\\",
-    "N": "\u0085",
-    "_": "\u00a0",
-    "L": "\u2028",
-    "P": "\u2029",
-}
-YAML_HEX_ESCAPE_LEN: dict[str, int] = {"x": 2, "u": 4, "U": 8}
 
 
 def check_quoted_trailing(rest: str, skill_md: Path, lineno: int) -> None:
@@ -1204,235 +1279,12 @@ def check_quoted_trailing(rest: str, skill_md: Path, lineno: int) -> None:
         raise SystemExit(f"{skill_md}:{lineno}: unexpected trailing content after quoted string")
 
 
-YAML_PLAIN_FORBIDDEN_LEAD = set(",]}&*!|>%@`")
-YAML_FLOW_DELIMS = set(",[]{}")
-
-
-def _skip_flow_ws(val: str, i: int) -> int:
-    while i < len(val) and val[i] in (" ", "\t"):
-        i += 1
-    return i
-
-
-def _parse_flow_quoted_double(val: str, i: int, skill_md: Path, lineno: int) -> tuple[str, int]:
-    i += 1
-    chars: list[str] = []
-    while i < len(val):
-        ch = val[i]
-        if ch == "\\":
-            if i + 1 >= len(val):
-                raise SystemExit(f"{skill_md}:{lineno}: incomplete escape in flow collection")
-            esc = val[i + 1]
-            if esc in YAML_SIMPLE_ESCAPES:
-                chars.append(YAML_SIMPLE_ESCAPES[esc])
-                i += 2
-                continue
-            if esc in YAML_HEX_ESCAPE_LEN:
-                width = YAML_HEX_ESCAPE_LEN[esc]
-                hex_digits = val[i + 2 : i + 2 + width]
-                if len(hex_digits) != width or not re.fullmatch(r"[0-9a-fA-F]+", hex_digits):
-                    raise SystemExit(f"{skill_md}:{lineno}: invalid '\\{esc}' escape in flow collection")
-                codepoint = int(hex_digits, 16)
-                if codepoint > 0x10FFFF:
-                    raise SystemExit(f"{skill_md}:{lineno}: Unicode escape out of range in flow collection")
-                chars.append(chr(codepoint))
-                i += 2 + width
-                continue
-            raise SystemExit(f"{skill_md}:{lineno}: invalid YAML escape '\\{esc}' in flow collection")
-        if ch == '"':
-            return "".join(chars), i + 1
-        chars.append(ch)
-        i += 1
-    raise SystemExit(f"{skill_md}:{lineno}: unterminated double-quoted string in flow collection")
-
-
-def _parse_flow_quoted_single(val: str, i: int, skill_md: Path, lineno: int) -> tuple[str, int]:
-    i += 1
-    chars: list[str] = []
-    while i < len(val):
-        if val[i] == "'":
-            if i + 1 < len(val) and val[i + 1] == "'":
-                chars.append("'")
-                i += 2
-                continue
-            return "".join(chars), i + 1
-        chars.append(val[i])
-        i += 1
-    raise SystemExit(f"{skill_md}:{lineno}: unterminated single-quoted string in flow collection")
-
-
-def _parse_flow_node(val: str, i: int, skill_md: Path, lineno: int) -> tuple[Any, int]:
-    i = _skip_flow_ws(val, i)
-    if i >= len(val):
-        raise SystemExit(f"{skill_md}:{lineno}: unexpected end of YAML flow collection")
-    ch = val[i]
-    if ch == "[":
-        i = _skip_flow_ws(val, i + 1)
-        if i < len(val) and val[i] == "]":
-            return [], i + 1
-        while True:
-            _, i = _parse_flow_node(val, i, skill_md, lineno)
-            i = _skip_flow_ws(val, i)
-            if i >= len(val):
-                raise SystemExit(f"{skill_md}:{lineno}: unterminated YAML flow sequence")
-            if val[i] == "]":
-                return [], i + 1
-            if val[i] == ",":
-                i = _skip_flow_ws(val, i + 1)
-                if i < len(val) and val[i] == "]":
-                    return [], i + 1
-                continue
-            raise SystemExit(f"{skill_md}:{lineno}: expected ',' or ']' in YAML flow sequence")
-    if ch == "{":
-        i = _skip_flow_ws(val, i + 1)
-        if i < len(val) and val[i] == "}":
-            return {}, i + 1
-        while True:
-            i = _skip_flow_ws(val, i)
-            key_was_json_like = i < len(val) and val[i] in ('"', "'", "[", "{")
-            _, i = _parse_flow_node(val, i, skill_md, lineno)
-            i = _skip_flow_ws(val, i)
-            if i >= len(val) or val[i] != ":":
-                raise SystemExit(f"{skill_md}:{lineno}: expected ':' after key in YAML flow mapping")
-            if not key_was_json_like and i + 1 < len(val) and val[i + 1] not in (" ", "\t", ",", "}", "]"):
-                raise SystemExit(f"{skill_md}:{lineno}: expected space or delimiter after ':' in YAML flow mapping")
-            i = _skip_flow_ws(val, i + 1)
-            if i < len(val) and val[i] not in (",", "}"):
-                _, i = _parse_flow_node(val, i, skill_md, lineno)
-                i = _skip_flow_ws(val, i)
-            if i >= len(val):
-                raise SystemExit(f"{skill_md}:{lineno}: unterminated YAML flow mapping")
-            if val[i] == "}":
-                return {}, i + 1
-            if val[i] == ",":
-                i = _skip_flow_ws(val, i + 1)
-                if i < len(val) and val[i] == "}":
-                    return {}, i + 1
-                continue
-            raise SystemExit(f"{skill_md}:{lineno}: expected ',' or '}}' in YAML flow mapping")
-    if ch == '"':
-        return _parse_flow_quoted_double(val, i, skill_md, lineno)
-    if ch == "'":
-        return _parse_flow_quoted_single(val, i, skill_md, lineno)
-    if ch in YAML_PLAIN_FORBIDDEN_LEAD or ch in ("#", ","):
-        raise SystemExit(f"{skill_md}:{lineno}: unexpected '{ch}' in YAML flow collection")
-    if ch in ("-", "?", ":") and (i + 1 >= len(val) or val[i + 1] in (" ", "\t") or val[i + 1] in YAML_FLOW_DELIMS):
-        raise SystemExit(f"{skill_md}:{lineno}: invalid plain scalar start '{ch}' in YAML flow collection")
-    start = i
-    while i < len(val):
-        c = val[i]
-        if c in YAML_FLOW_DELIMS:
-            break
-        if c == ":" and (i + 1 >= len(val) or val[i + 1] in (" ", "\t") or val[i + 1] in YAML_FLOW_DELIMS):
-            break
-        if c == "#" and i > start and val[i - 1] in (" ", "\t"):
-            raise SystemExit(f"{skill_md}:{lineno}: unexpected comment inside single-line YAML flow collection")
-        i += 1
-    seg = val[start:i].strip()
-    if not seg:
-        raise SystemExit(f"{skill_md}:{lineno}: empty item in YAML flow collection")
-    return seg, i
-
-
-def validate_yaml_flow_collection(val: str, skill_md: Path, lineno: int) -> Any:
-    """Validate a single-line YAML flow sequence [...] or mapping {...}."""
-    result, end_i = _parse_flow_node(val, 0, skill_md, lineno)
-    check_quoted_trailing(val[end_i:], skill_md, lineno)
-    return result
-
-
-def parse_plain_scalar_segment(raw: str, skill_md: Path, lineno: int, is_start: bool) -> str:
-    val = raw.strip()
-    if not val or val.startswith("#"):
-        return ""
-    if is_start:
-        if val[0] in YAML_PLAIN_FORBIDDEN_LEAD:
-            raise SystemExit(
-                f"{skill_md}:{lineno}: invalid unquoted YAML indicator '{val[0]}' at start of plain scalar"
-            )
-        if val[0] in ("-", "?", ":") and (len(val) == 1 or val[1] in (" ", "\t")):
-            raise SystemExit(
-                f"{skill_md}:{lineno}: invalid unquoted YAML indicator '{val[0]}' at start of plain scalar"
-            )
-    unquoted = re.split(r"\s#", val, maxsplit=1)[0].rstrip()
-    if re.search(r":(?:\s|$)", unquoted):
-        raise SystemExit(
-            f"{skill_md}:{lineno}: unquoted ':' in plain YAML scalar; quote the value"
-        )
-    return unquoted
-
-
-def parse_yaml_scalar(raw: str, skill_md: Path, lineno: int) -> Any:
-    val = raw.strip()
-    if not val or val.startswith("#"):
-        return ""
-    if val[0] in ("[", "{"):
-        return validate_yaml_flow_collection(val, skill_md, lineno)
-    if val[0] == '"':
-        i = 1
-        chars: list[str] = []
-        closed = False
-        while i < len(val):
-            ch = val[i]
-            if ch == "\\":
-                if i + 1 >= len(val):
-                    raise SystemExit(f"{skill_md}:{lineno}: incomplete escape in double-quoted string")
-                esc = val[i + 1]
-                if esc in YAML_SIMPLE_ESCAPES:
-                    chars.append(YAML_SIMPLE_ESCAPES[esc])
-                    i += 2
-                    continue
-                if esc in YAML_HEX_ESCAPE_LEN:
-                    width = YAML_HEX_ESCAPE_LEN[esc]
-                    hex_digits = val[i + 2 : i + 2 + width]
-                    if len(hex_digits) != width or not re.fullmatch(r"[0-9a-fA-F]+", hex_digits):
-                        raise SystemExit(f"{skill_md}:{lineno}: invalid '\\{esc}' escape in double-quoted string")
-                    codepoint = int(hex_digits, 16)
-                    if codepoint > 0x10FFFF:
-                        raise SystemExit(f"{skill_md}:{lineno}: Unicode escape out of range in double-quoted string")
-                    chars.append(chr(codepoint))
-                    i += 2 + width
-                    continue
-                raise SystemExit(f"{skill_md}:{lineno}: invalid YAML escape '\\{esc}' in double-quoted string")
-            if ch == '"':
-                closed = True
-                i += 1
-                break
-            chars.append(ch)
-            i += 1
-        if not closed:
-            raise SystemExit(f"{skill_md}:{lineno}: unterminated double-quoted string in frontmatter")
-        check_quoted_trailing(val[i:], skill_md, lineno)
-        return "".join(chars)
-    if val[0] == "'":
-        i = 1
-        chars = []
-        closed = False
-        while i < len(val):
-            ch = val[i]
-            if ch == "'":
-                if i + 1 < len(val) and val[i + 1] == "'":
-                    chars.append("'")
-                    i += 2
-                    continue
-                closed = True
-                i += 1
-                break
-            chars.append(ch)
-            i += 1
-        if not closed:
-            raise SystemExit(f"{skill_md}:{lineno}: unterminated single-quoted string in frontmatter")
-        check_quoted_trailing(val[i:], skill_md, lineno)
-        return "".join(chars)
-    return parse_plain_scalar_segment(val, skill_md, lineno, is_start=True)
-
-
 def check_quoted_comment_spacing(fm_lines: list[str], skill_md: Path) -> None:
-    """Enforce YAML 1.2 whitespace before '#' after single-line quoted values (even with PyYAML 6)."""
+    """Enforce YAML 1.2 whitespace before '#' after single-line quoted values."""
     for offset, line in enumerate(fm_lines, start=2):
         if not line.strip() or line.startswith((" ", "\t", "#")):
             continue
-        m = re.match(r"^[a-zA-Z0-9_-]+:\s+(.*)$", line)
+        m = re.match(r"^(?:[a-zA-Z0-9_-]+|\"[^\"]*\"|'[^']*'):\s+(.*)$", line)
         if not m:
             continue
         val = m.group(1).strip()
@@ -1454,75 +1306,104 @@ def check_quoted_comment_spacing(fm_lines: list[str], skill_md: Path) -> None:
             i += 1
 
 
-def check_duplicate_top_level_keys(fm_lines: list[str], skill_md: Path) -> None:
-    seen: set[str] = set()
-    for offset, line in enumerate(fm_lines, start=2):
-        if not line.strip() or line.startswith((" ", "\t", "#")):
-            continue
-        m = re.match(r"^([a-zA-Z0-9_-]+):(?:\s|$)", line)
-        if m:
-            key = m.group(1)
-            if key in seen:
-                raise SystemExit(f"{skill_md}:{offset}: duplicate frontmatter key '{key}'")
-            seen.add(key)
+RUBY_YAML_VALIDATOR = r"""
+require "psych"
+require "json"
+require "date"
+require "time"
+
+text = STDIN.read
+loaded = Psych.safe_load(text, permitted_classes: [Date, Time], aliases: false)
+unless loaded.is_a?(Hash)
+  STDERR.puts "YAML frontmatter must be a mapping"
+  exit 1
+end
+
+doc = Psych.parse(text)
+cl = Psych::ClassLoader::Restricted.new(["Date", "Time"], [])
+visitor = Psych::Visitors::NoAliasRuby.new(Psych::ScalarScanner.new(cl), cl)
+def check_dups(node, visitor)
+  case node
+  when Psych::Nodes::Mapping
+    seen = {}
+    node.children.each_slice(2) do |k_node, v_node|
+      k = visitor.accept(k_node)
+      if seen.key?(k)
+        STDERR.puts "duplicate YAML key: #{k.inspect}"
+        exit 1
+      end
+      seen[k] = true
+      check_dups(v_node, visitor)
+    end
+  when Psych::Nodes::Sequence
+    node.children.each { |c| check_dups(c, visitor) }
+  end
+end
+check_dups(doc.root, visitor) if doc && doc.root
+
+puts JSON.generate({"name" => loaded["name"], "description" => loaded["description"]})
+"""
 
 
-def parse_frontmatter_strict(fm_lines: list[str], skill_md: Path) -> dict[str, Any]:
-    parsed_fields: dict[str, Any] = {}
-    current_mode: tuple[str, str] | None = None  # (key, "block_scalar" | "nested" | "plain")
-    block_lines: dict[str, list[str]] = {}
-    block_scalar_re = re.compile(r"^[|>][+-]?[1-9]?(\s+#.*)?$")
+def parse_yaml_frontmatter(fm_text: str, skill_md: Path) -> dict[str, Any]:
+    """Parse YAML frontmatter strictly using PyYAML or Ruby Psych (libyaml)."""
+    try:
+        import yaml  # type: ignore
+    except ImportError:
+        yaml = None
 
-    for offset, line in enumerate(fm_lines, start=2):
-        stripped = line.strip()
-        if not stripped or stripped.startswith("#"):
-            continue
-        if line.startswith("\t"):
-            raise SystemExit(f"{skill_md}:{offset}: tabs are not allowed for YAML indentation")
-        if line[0] == " ":
-            if current_mode is None:
-                raise SystemExit(f"{skill_md}:{offset}: unexpected indented line in frontmatter")
-            key, mode = current_mode
-            if mode == "plain":
-                cont = parse_plain_scalar_segment(stripped, skill_md, offset, is_start=False)
-                if cont:
-                    prev = parsed_fields.get(key, "")
-                    parsed_fields[key] = f"{prev} {cont}".strip() if isinstance(prev, str) else cont
-            elif mode == "block_scalar":
-                block_lines.setdefault(key, []).append(stripped)
-            else:
-                # Nested block sequence or mapping (non-string value)
-                if stripped.startswith("- ") or stripped == "-":
-                    parsed_fields[key] = []
-                else:
-                    parsed_fields[key] = {}
-            continue
-        m = re.match(r"^([a-zA-Z0-9_-]+):(?:\s+(.*)|\s*)$", line)
-        if not m:
-            raise SystemExit(f"{skill_md}:{offset}: invalid YAML frontmatter line: {line}")
-        key = m.group(1)
-        if key in parsed_fields:
-            raise SystemExit(f"{skill_md}:{offset}: duplicate frontmatter key '{key}'")
-        raw_val = (m.group(2) or "").strip()
-        if block_scalar_re.match(raw_val):
-            parsed_fields[key] = ""
-            current_mode = (key, "block_scalar")
-        elif not raw_val or raw_val.startswith("#"):
-            parsed_fields[key] = ""
-            current_mode = (key, "nested")
-        else:
-            parsed = parse_yaml_scalar(raw_val, skill_md, offset)
-            parsed_fields[key] = parsed
-            # Plain unquoted scalars may wrap onto indented continuation lines in YAML 1.2
-            if isinstance(parsed, str) and raw_val[0] not in ('"', "'"):
-                current_mode = (key, "plain")
-            else:
-                current_mode = None
+    if yaml is not None:
+        class UniqueKeySafeLoader(yaml.SafeLoader):
+            pass
 
-    for key, lines_list in block_lines.items():
-        if not parsed_fields.get(key):
-            parsed_fields[key] = "\n".join(lines_list)
-    return parsed_fields
+        def construct_unique_mapping(loader: Any, node: Any, deep: bool = False) -> dict[Any, Any]:
+            mapping: dict[Any, Any] = {}
+            for key_node, value_node in node.value:
+                key = loader.construct_object(key_node, deep=deep)
+                if key in mapping:
+                    raise yaml.constructor.ConstructorError(
+                        "while constructing a mapping",
+                        node.start_mark,
+                        f"found duplicate key {key!r}",
+                        key_node.start_mark,
+                    )
+                mapping[key] = loader.construct_object(value_node, deep=deep)
+            return mapping
+
+        UniqueKeySafeLoader.add_constructor(
+            yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, construct_unique_mapping
+        )
+        try:
+            loaded = yaml.load(fm_text, Loader=UniqueKeySafeLoader)
+        except Exception as exc:
+            raise SystemExit(f"{skill_md}: invalid YAML frontmatter: {exc}")
+        if not isinstance(loaded, dict):
+            raise SystemExit(f"{skill_md}: YAML frontmatter must be a mapping")
+        return {"name": loaded.get("name"), "description": loaded.get("description")}
+
+    ruby_bin = shutil.which("ruby")
+    if ruby_bin:
+        res = subprocess.run(
+            [ruby_bin, "-e", RUBY_YAML_VALIDATOR],
+            input=fm_text,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if res.returncode != 0:
+            err = (res.stderr or res.stdout).strip() or "invalid YAML frontmatter"
+            raise SystemExit(f"{skill_md}: invalid YAML frontmatter: {err}")
+        try:
+            parsed = json.loads(res.stdout)
+        except json.JSONDecodeError as exc:
+            raise SystemExit(f"{skill_md}: failed to decode YAML parser output: {exc}")
+        if not isinstance(parsed, dict):
+            raise SystemExit(f"{skill_md}: YAML frontmatter must be a mapping")
+        return parsed
+
+    raise SystemExit(
+        f"{skill_md}: cannot validate YAML frontmatter strictly (install PyYAML or ensure ruby is on PATH)"
+    )
 
 
 def cmd_validate_skill(args: argparse.Namespace) -> None:
@@ -1544,42 +1425,22 @@ def cmd_validate_skill(args: argparse.Namespace) -> None:
 
     fm_lines = lines[1:end_idx]
     fm_text = "\n".join(fm_lines)
-    check_duplicate_top_level_keys(fm_lines, skill_md)
     check_quoted_comment_spacing(fm_lines, skill_md)
+    parsed = parse_yaml_frontmatter(fm_text, skill_md)
 
-    try:
-        import yaml  # type: ignore
-    except ImportError:
-        yaml = None
-
-    if yaml is not None:
-        try:
-            loaded = yaml.safe_load(fm_text)
-        except Exception as exc:
-            raise SystemExit(f"{skill_md}: invalid YAML frontmatter: {exc}")
-        if not isinstance(loaded, dict):
-            raise SystemExit(f"{skill_md}: YAML frontmatter must be a mapping")
-        raw_name = loaded.get("name")
-        raw_desc = loaded.get("description")
-    else:
-        parsed_fields = parse_frontmatter_strict(fm_lines, skill_md)
-        raw_name = parsed_fields.get("name")
-        raw_desc = parsed_fields.get("description")
-
-    name = raw_name.strip() if isinstance(raw_name, str) else ""
-    desc = raw_desc.strip() if isinstance(raw_desc, str) else ""
-
-    if not name:
-        raise SystemExit(f"{skill_md}: missing 'name:' in frontmatter")
-    if not SKILL_NAME_RE.match(name):
-        raise SystemExit(f"{skill_md}: invalid skill name '{name}' (expected ^[a-z0-9][a-z0-9-]*$)")
+    raw_name = parsed.get("name")
+    raw_desc = parsed.get("description")
+    if not isinstance(raw_name, str) or not raw_name:
+        raise SystemExit(f"{skill_md}: missing string 'name:' in frontmatter")
+    if not SKILL_NAME_RE.match(raw_name):
+        raise SystemExit(f"{skill_md}: invalid skill name '{raw_name}' (expected ^[a-z0-9][a-z0-9-]*$)")
     expected = args.expect_name or target_dir.name
-    if name != expected:
-        raise SystemExit(f"{skill_md}: frontmatter name '{name}' does not match expected '{expected}'")
-    if not desc:
-        raise SystemExit(f"{skill_md}: missing non-empty 'description:' in frontmatter")
+    if raw_name != expected:
+        raise SystemExit(f"{skill_md}: frontmatter name '{raw_name}' does not match expected '{expected}'")
+    if not isinstance(raw_desc, str) or not raw_desc.strip():
+        raise SystemExit(f"{skill_md}: missing non-empty string 'description:' in frontmatter")
 
-    print(f"ok: {contract_tilde(target_dir)} (name={name})")
+    print(f"ok: {contract_tilde(target_dir)} (name={raw_name})")
 
 
 def build_parser() -> argparse.ArgumentParser:

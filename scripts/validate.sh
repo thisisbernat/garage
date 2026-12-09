@@ -171,7 +171,7 @@ EOF
     # Test validate-skill, sidecars, and skill-state
     "$py_bin" "$GARAGE_PY" validate-skill alpha >/dev/null
 
-    # Malformed frontmatter must fail validation even without PyYAML (explicit if so set -e fails!)
+    # Malformed frontmatter must fail validation even without PyYAML (explicit if + -I to ignore PYTHONPATH/site-packages)
     local bad_skill="$tmp_dir/bad-skill"
     mkdir -p "$bad_skill"
     expect_validate_fail() {
@@ -180,9 +180,8 @@ EOF
         echo "Expected validate-skill to fail ($case_label), but it succeeded" >&2
         exit 1
       fi
-      # Also verify the stdlib-only parser directly with -S (site-packages / PyYAML disabled)
-      if "$py_bin" -S "$GARAGE_PY" validate-skill "$bad_skill" >/dev/null 2>&1; then
-        echo "Expected validate-skill (-S) to fail ($case_label), but it succeeded" >&2
+      if "$py_bin" -I "$GARAGE_PY" validate-skill "$bad_skill" >/dev/null 2>&1; then
+        echo "Expected validate-skill (-I) to fail ($case_label), but it succeeded" >&2
         exit 1
       fi
     }
@@ -194,6 +193,12 @@ EOF
     expect_validate_fail "invalid top-level line"
     printf -- '---\nname: bad-skill\nname: bad-skill\ndescription: "ok"\n---\n' > "$bad_skill/SKILL.md"
     expect_validate_fail "duplicate key"
+    printf -- '---\nname: bad-skill\ndescription: First\n"description": Second\n---\n' > "$bad_skill/SKILL.md"
+    expect_validate_fail "duplicate decoded quoted key"
+    printf -- '---\nname: "bad-skill "\ndescription: valid\n---\n' > "$bad_skill/SKILL.md"
+    expect_validate_fail "trailing whitespace in skill name"
+    printf -- '---\nname: bad-skill\ndescription: false\n---\n' > "$bad_skill/SKILL.md"
+    expect_validate_fail "boolean description"
     printf -- '---\nname: bad-skill\ndescription: Use when: requested\n---\n' > "$bad_skill/SKILL.md"
     expect_validate_fail "unquoted colon in plain scalar"
     printf -- "---\nname: bad-skill\ndescription: '' # empty with comment\n---\n" > "$bad_skill/SKILL.md"
@@ -204,8 +209,8 @@ EOF
     expect_validate_fail "unclosed flow sequence"
     printf -- '---\nname: bad-skill\ndescription: valid\nmetadata: [one,,two]\n---\n' > "$bad_skill/SKILL.md"
     expect_validate_fail "empty item in flow sequence"
-    printf -- '---\nname: bad-skill\ndescription: valid\nmetadata: {missing_colon}\n---\n' > "$bad_skill/SKILL.md"
-    expect_validate_fail "missing colon in flow mapping"
+    printf -- '---\nname: bad-skill\ndescription: valid\nmetadata:\n  a: [unclosed\n---\n' > "$bad_skill/SKILL.md"
+    expect_validate_fail "malformed nested metadata"
     printf -- '---\nname: bad-skill\ndescription: valid\nmetadata: {a: 1: 2}\n---\n' > "$bad_skill/SKILL.md"
     expect_validate_fail "unquoted colon in flow mapping value"
     printf -- '---\nname: bad-skill\ndescription: [first, second]\n---\n' > "$bad_skill/SKILL.md"
@@ -219,10 +224,10 @@ EOF
     printf -- "---\nname: bad-skill\ndescription: 'text'#comment\n---\n" > "$bad_skill/SKILL.md"
     expect_validate_fail "single-quoted comment without space"
 
-    # Valid external YAML frontmatter constructs must pass (with and without -S)
+    # Valid external YAML frontmatter constructs must pass (with and without -I)
     expect_validate_pass() {
       "$py_bin" "$GARAGE_PY" validate-skill "$bad_skill" >/dev/null
-      "$py_bin" -S "$GARAGE_PY" validate-skill "$bad_skill" >/dev/null
+      "$py_bin" -I "$GARAGE_PY" validate-skill "$bad_skill" >/dev/null
     }
     printf -- '---\nname: bad-skill # trailing comment\ndescription: valid plain value # inline comment\n---\n' > "$bad_skill/SKILL.md"
     expect_validate_pass
@@ -231,6 +236,14 @@ EOF
     printf -- '---\nname: bad-skill\ndescription: "[first, second]"\nmetadata: {owner: example}\n---\n' > "$bad_skill/SKILL.md"
     expect_validate_pass
     printf -- '---\nname: bad-skill\ndescription: valid\nmetadata: {"owner":"example"}\n---\n' > "$bad_skill/SKILL.md"
+    expect_validate_pass
+    printf -- '---\nname: bad-skill\ndescription: valid\nmetadata: [owner: example]\n---\n' > "$bad_skill/SKILL.md"
+    expect_validate_pass
+    printf -- '---\n"name": bad-skill\ndescription:\n  text on next line\n---\n' > "$bad_skill/SKILL.md"
+    expect_validate_pass
+    printf -- '---\nname: bad-skill\ndescription: "line one\n  line two"\n---\n' > "$bad_skill/SKILL.md"
+    expect_validate_pass
+    printf -- '---\nname: bad-skill\ndescription: |\n  # Inputs\n---\n' > "$bad_skill/SKILL.md"
     expect_validate_pass
     printf -- '---\nname: bad-skill\ndescription: Use when inspecting\n  project logs\n---\n' > "$bad_skill/SKILL.md"
     expect_validate_pass
@@ -244,6 +257,10 @@ EOF
     # Deleting Codex symlinks on disk (without unwire) must stop blocking cleanup
     rm "$fake_home/.agents/skills/alpha" "$fake_project/.agents/skills/alpha"
     "$py_bin" "$GARAGE_PY" sidecars alpha --for claude | grep -q "agents/openai.yaml.*removable"
+    # A relative Codex symlink resolving to the parked skill must still keep Codex sidecars
+    ln -s "../../../garage/skills/alpha" "$fake_home/.agents/skills/alpha"
+    "$py_bin" "$GARAGE_PY" sidecars alpha --for claude | grep -q "agents/openai.yaml.*kept"
+    rm "$fake_home/.agents/skills/alpha"
     "$py_bin" "$GARAGE_PY" unwire alpha --all >/dev/null
     # Claude-only wire inside an ancestor path containing .agents/skills must NOT count as Codex
     local nested_proj="$tmp_dir/nested/.agents/skills/proj"
@@ -311,6 +328,11 @@ EOF
     [ "$("$py_bin" "$GARAGE_PY" skill-state alpha "$base_alpha")" = "tracked" ]
     rm "$fake_garage/skills/alpha/dir-link" "$fake_garage/skills/alpha/dangling-link" "$fake_garage/skills/alpha/zero-link"
     rm "$base_alpha/dir-link" "$base_alpha/dangling-link" "$base_alpha/zero-link"
+    # Extra empty directory in skill-state (both normal and --raw) must report forked
+    mkdir -p "$fake_garage/skills/alpha/empty-extra"
+    [ "$("$py_bin" "$GARAGE_PY" skill-state alpha "$base_alpha")" = "forked" ]
+    [ "$("$py_bin" "$GARAGE_PY" skill-state --raw "$fake_garage/skills/alpha" "$base_alpha")" = "forked" ]
+    rmdir "$fake_garage/skills/alpha/empty-extra"
     # Editing instructions flips state to forked
     echo "instruction edit" >> "$fake_garage/skills/alpha/SKILL.md"
     [ "$("$py_bin" "$GARAGE_PY" skill-state alpha "$base_alpha")" = "forked" ]

@@ -89,9 +89,9 @@ On yes:
   python3 "$GARAGE_PY" rewrite-mentions --new "<new-name>"
   ```
 - Update `state` to `"forked"` in `$GARAGE/provenance.json` for every parked skill bundle modified (and on the `sharedFiles` record if a shared file was modified).
-- Commit the mention rewrites separately:
+- Commit the mention rewrites separately, scoped to the rewritten paths and `provenance.json`:
   ```sh
-  python3 "$GARAGE_PY" commit "rebadge: rewrite mentions of <skill> -> <new-name>"
+  python3 "$GARAGE_PY" commit "rebadge: rewrite mentions of <skill> -> <new-name>" --paths "<rewritten-paths>,provenance.json"
   ```
 
 On no: leave the mentions untouched as stale names and list them in the report.

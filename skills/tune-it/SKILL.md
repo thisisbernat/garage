@@ -59,10 +59,10 @@ grep -rniE "subagent_type|readonly|isolation|run_in_background|generalPurpose|As
 
 Evaluate every finding against all six kinds in [references/harness-features.md](./references/harness-features.md) for the chosen `--for` target.
 
-Check for foreign sidecars (wiring-aware for parked skills):
+Check for foreign sidecars (wiring-aware for parked skills; for a local non-parked directory, pass an explicit path such as `./<dir>` so a bare name is not resolved as a parked skill):
 
 ```sh
-python3 "<this-skill-base-dir>/../../scripts/garage.py" sidecars "<dir>" --for "<target>"
+python3 "<this-skill-base-dir>/../../scripts/garage.py" sidecars "<skill-or-explicit-path>" --for "<target>"
 ```
 
 Treat only rows marked `removable` as removable foreign sidecars; report rows marked `kept` as in use by an active harness.
@@ -106,10 +106,10 @@ If prose immediately surrounding a substituted line defends or explains the old 
 
 ## 6. Validate frontmatter
 
-Verify the skill still loads cleanly after edits:
+Verify the skill still loads cleanly after edits (pass an explicit path such as `./<dir>` for a local non-parked directory):
 
 ```sh
-python3 "<this-skill-base-dir>/../../scripts/garage.py" validate-skill "<dir>"
+python3 "<this-skill-base-dir>/../../scripts/garage.py" validate-skill "<skill-or-explicit-path>"
 ```
 
 - In default adapt mode: if validation fails, return to step 4, fix the frontmatter issue, and re-run until it exits 0. For any misread frontmatter field marked in step 4, confirm the `# tune-it:` comment sits directly above it inside the frontmatter block.
