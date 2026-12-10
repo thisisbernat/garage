@@ -19,8 +19,8 @@ This skill stops at two gates: once over the evidence and destination before wri
 Locate the helper script from this skill's base directory:
 
 ```sh
-GARAGE_PY="<this-skill-base-dir>/../../scripts/garage.py"
-GARAGE="$(python3 "$GARAGE_PY" home)"
+GARAGE_CLI="<this-skill-base-dir>/../../scripts/garage"
+GARAGE="$("$GARAGE_CLI" home)"
 ```
 
 ## 1. Show the evidence and pick the destination
@@ -28,8 +28,8 @@ GARAGE="$(python3 "$GARAGE_PY" home)"
 Read `<skill>`'s entry in `$GARAGE/provenance.json`, verify `$GARAGE/skills/<skill>` exists, and inspect its wiring and git history:
 
 ```sh
-python3 "$GARAGE_PY" wires "<skill>"
-python3 "$GARAGE_PY" history "<skill>"
+"$GARAGE_CLI" wires "<skill>"
+"$GARAGE_CLI" history "<skill>"
 ```
 
 If it is not parked, say so and stop.
@@ -55,11 +55,11 @@ Check that `<destination-dir>/<final-name>` does not already exist as a real (no
 Run `tune-it` (`<this-skill-base-dir>/../tune-it/SKILL.md`) with `--detect` for the chosen target harness(es) against `$GARAGE/skills/<skill>`. Review:
 - Any foreign harness features to adapt in step 3.
 - Any foreign sidecars unused by the chosen target harness(es) to remove in step 3.
-- Any `shellPointers` recorded on the entry (or run `python3 "$GARAGE_PY" shell-pointers "<skill>"`) to fix in step 3 so commands resolve relative to the skill's own directory rather than the user's working directory.
+- Any `shellPointers` recorded on the entry (or run `"$GARAGE_CLI" shell-pointers "<skill>"`) to fix in step 3 so commands resolve relative to the skill's own directory rather than the user's working directory.
 
 ## 3. Write the driven-out copy
 
-If `<destination-dir>/<final-name>` is a garage symlink for `<skill>`, unwire that symlink first (`python3 "$GARAGE_PY" unwire "<skill>" --path "<destination-dir>/<final-name>"`).
+If `<destination-dir>/<final-name>` is a garage symlink for `<skill>`, unwire that symlink first (`"$GARAGE_CLI" unwire "<skill>" --path "<destination-dir>/<final-name>"`).
 
 1. Copy the bundle whole into `<destination-dir>/<final-name>`:
    ```sh
@@ -83,7 +83,7 @@ Validate that `<destination-dir>/<final-name>/SKILL.md` frontmatter parses clean
 Find any remaining parked skills or shared files in `$GARAGE` that still mention `<skill>`:
 
 ```sh
-python3 "$GARAGE_PY" find-mentions --old "<skill>"
+"$GARAGE_CLI" find-mentions --old "<skill>"
 ```
 
 Filter out hits inside `$GARAGE/skills/<skill>/` itself.
@@ -98,24 +98,24 @@ If the user cancels here, note that deleting `<destination-dir>/<final-name>` cl
 
 1. For each approved caller rewrite, pipe its hit lines to:
    ```sh
-   python3 "$GARAGE_PY" rewrite-mentions --new "<final-name>" --dir "<destination-dir>/<final-name>" [--prefix "<target-plugin>"]
+   "$GARAGE_CLI" rewrite-mentions --new "<final-name>" --dir "<destination-dir>/<final-name>" [--prefix "<target-plugin>"]
    ```
    Set `state` to `"forked"` on any parked caller (or `sharedFiles` record) whose files were rewritten.
 2. Unless the user chose to keep the parked copy for a remaining caller:
    - Unwire all remaining symlinks for `<skill>`:
      ```sh
-     python3 "$GARAGE_PY" unwire "<skill>" --all
+     "$GARAGE_CLI" unwire "<skill>" --all
      ```
    - Remove the garage copy and provenance entry:
      ```sh
      rm -rf "$GARAGE/skills/<skill>"
-     python3 "$GARAGE_PY" provenance-delete "<skill>"
+     "$GARAGE_CLI" provenance-delete "<skill>"
      ```
    - **Prune unused license**: If no remaining entry in `$GARAGE/provenance.json` references the same `licensePath`, delete `$GARAGE/licenses/<licensePath>` and any empty parent directories.
-   - **Prune unused shared directory**: If this was the last member of its `sharedFiles` group, delete `$GARAGE/<shared-dir>` and run `python3 "$GARAGE_PY" provenance-delete-shared "<url>"`.
+   - **Prune unused shared directory**: If this was the last member of its `sharedFiles` group, delete `$GARAGE/<shared-dir>` and run `"$GARAGE_CLI" provenance-delete-shared "<url>"`.
    - **Git checkpoint**: Commit the garage cleanup:
      ```sh
-     python3 "$GARAGE_PY" commit "drive-out: <skill> -> <final-name>"
+     "$GARAGE_CLI" commit "drive-out: <skill> -> <final-name>"
      ```
 
 ## 6. Report

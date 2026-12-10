@@ -5,21 +5,97 @@ import { fileURLToPath } from "node:url";
 const PLUGIN_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const SKILLS_DIR = path.join(PLUGIN_ROOT, "skills");
 
+const YAML_SIMPLE_ESCAPES = {
+  "0": "\0",
+  a: "\x07",
+  b: "\b",
+  t: "\t",
+  "\t": "\t",
+  n: "\n",
+  v: "\v",
+  f: "\f",
+  r: "\r",
+  e: "\x1b",
+  " ": " ",
+  '"': '"',
+  "/": "/",
+  "\\": "\\",
+  N: "\u0085",
+  _: "\u00a0",
+  L: "\u2028",
+  P: "\u2029",
+};
+const YAML_HEX_ESCAPES = { x: 2, u: 4, U: 8 };
+
+function parseYamlScalar(raw) {
+  const s = raw.trim();
+  if (!s || s.startsWith("#")) return "";
+  if (s[0] === "'") {
+    let out = "";
+    for (let i = 1; i < s.length; i++) {
+      if (s[i] === "'") {
+        if (i + 1 < s.length && s[i + 1] === "'") {
+          out += "'";
+          i++;
+          continue;
+        }
+        const rest = s.slice(i + 1);
+        if (rest && !/^[ \t]+(?:#.*)?$/.test(rest)) return "";
+        return out;
+      }
+      out += s[i];
+    }
+    return "";
+  }
+  if (s[0] === '"') {
+    let out = "";
+    for (let i = 1; i < s.length; i++) {
+      const ch = s[i];
+      if (ch === "\\") {
+        if (i + 1 >= s.length) return "";
+        const nxt = s[i + 1];
+        if (Object.prototype.hasOwnProperty.call(YAML_SIMPLE_ESCAPES, nxt)) {
+          out += YAML_SIMPLE_ESCAPES[nxt];
+          i++;
+          continue;
+        }
+        if (Object.prototype.hasOwnProperty.call(YAML_HEX_ESCAPES, nxt)) {
+          const width = YAML_HEX_ESCAPES[nxt];
+          const hex = s.slice(i + 2, i + 2 + width);
+          if (hex.length !== width || !/^[0-9a-fA-F]+$/.test(hex)) return "";
+          const cp = parseInt(hex, 16);
+          if (cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff)) return "";
+          out += String.fromCodePoint(cp);
+          i += 1 + width;
+          continue;
+        }
+        return "";
+      }
+      if (ch === '"') {
+        const rest = s.slice(i + 1);
+        if (rest && !/^[ \t]+(?:#.*)?$/.test(rest)) return "";
+        return out;
+      }
+      out += ch;
+    }
+    return "";
+  }
+  for (let i = 1; i < s.length; i++) {
+    if (s[i] === "#" && (s[i - 1] === " " || s[i - 1] === "\t")) {
+      return s.slice(0, i).replace(/[ \t]+$/, "");
+    }
+  }
+  return s;
+}
+
 function parseFrontmatter(content) {
-  const match = content.match(/^---\r?\n([\s\S]*?)\r?\n---/);
+  const match = content.match(/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/);
   if (!match) return {};
   const result = {};
   for (const line of match[1].split(/\r?\n/)) {
     const kv = line.match(/^([a-zA-Z0-9_-]+):\s*(.*)$/);
     if (!kv) continue;
-    let value = kv[2].trim();
-    if (
-      (value.startsWith('"') && value.endsWith('"')) ||
-      (value.startsWith("'") && value.endsWith("'"))
-    ) {
-      value = value.slice(1, -1);
-    }
-    result[kv[1]] = value;
+    result[kv[1]] = parseYamlScalar(kv[2]);
   }
   return result;
 }

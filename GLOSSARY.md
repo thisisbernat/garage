@@ -19,7 +19,7 @@ Where a wire exposes a parked skill: `user` scope makes it available in every pr
 _Avoid_: level, target dir, visibility
 
 **Wire**:
-A symlink from a harness's user-level or project-scoped skill directory to `$GARAGE/skills/<name>`, and the act of creating or updating one (`garage:wire-it`, `garage.py wire`). Nothing is copied into harness directories while a skill is parked.
+A symlink from a harness's user-level or project-scoped skill directory to `$GARAGE/skills/<name>`, and the act of creating or updating one (`garage:wire-it`, `scripts/garage wire`). Nothing is copied into harness directories while a skill is parked.
 _Avoid_: mount, install, link copy
 
 **Unwire**:
@@ -35,7 +35,7 @@ The portable, git-tracked record in `$GARAGE/provenance.json` storing each parke
 _Avoid_: manifest, lockfile, metadata file
 
 **Checkpoint**:
-A git commit in the garage repository that records a workflow action (`park:`, `service:`, `tune:`, `rebadge:`, `unpark:`, `drive-out:`) or snapshots uncommitted local tweaks (`edit:`) via `garage.py checkpoint` before `service-it` or `tune-it` mutates a skill. Keeping raw upstream snapshots and local adaptations in separate commits makes diffs and reverts clean.
+A git commit in the garage repository that records a workflow action (`park:`, `service:`, `tune:`, `rebadge:`, `unpark:`, `drive-out:`) or snapshots uncommitted local tweaks (`edit:`) via `scripts/garage checkpoint` before `service-it` or `tune-it` mutates a skill. Keeping raw upstream snapshots and local adaptations in separate commits makes diffs and reverts clean.
 _Avoid_: backup commit, autosave, snapshot
 
 ### Parked skills & provenance

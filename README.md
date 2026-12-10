@@ -83,12 +83,12 @@ See [GLOSSARY.md](GLOSSARY.md) for the domain vocabulary and [docs/garage.md](do
 
 ## Requirements
 
-- `python3` (Python 3.9+ standard library only; included with macOS Xcode Command Line Tools and standard Linux distros)
+- `uv` (recommended — works with any Python, no system `python3` needed; install with `curl -LsSf https://astral.sh/uv/install.sh | sh`) **or** `python3` (Python 3.9+ standard library only)
 - `git` and `curl` (for resolving pins, fetching upstream skills, and three-way merges)
 
 ## Developing and validating
 
-Run the validation script to compile-check `scripts/garage.py`, execute an isolated end-to-end smoke test, and validate manifests with whichever of `claude`, `codex`, `agy`, and `opencode` are installed locally:
+Running the validation script requires `python3` (3.9+) to check `scripts/garage` and `scripts/garage.py`, execute isolated end-to-end smoke tests (via `uv`, `python3` fallback, and direct Python), and validate manifests with whichever of `claude`, `codex`, `agy`, and `opencode` are installed locally:
 
 ```sh
 ./scripts/validate.sh

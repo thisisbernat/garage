@@ -11,13 +11,13 @@ Servicing a parked skill brings upstream's latest changes into the copy in `$GAR
 Locate the helper script from this skill's base directory:
 
 ```sh
-GARAGE_PY="<this-skill-base-dir>/../../scripts/garage.py"
-GARAGE="$(python3 "$GARAGE_PY" home)"
+GARAGE_CLI="<this-skill-base-dir>/../../scripts/garage"
+GARAGE="$("$GARAGE_CLI" home)"
 ```
 
 If the requested skill is not in `$GARAGE/provenance.json`, there is nothing to service. Offer to park it via `park-it` (`<this-skill-base-dir>/../park-it/SKILL.md`).
 
-If `--all` is passed (or the user asks to service everything), list all parked skills with `python3 "$GARAGE_PY" list`, group them by upstream `url` / sharing group, and run the steps below per group.
+If `--all` is passed (or the user asks to service everything), list all parked skills with `"$GARAGE_CLI" list`, group them by upstream `url` / sharing group, and run the steps below per group.
 
 ## 1. Read the record and sharing group
 
@@ -27,16 +27,16 @@ If the entry carries `origin` and no `sha`, it has no upstream pin. Report its `
 
 Check whether the skill belongs to a **sharing group**:
 - Inspect `sharedFiles` under the entry's `url`.
-- Run `python3 "$GARAGE_PY" shared-files "<member>"` for every entry sharing that `url` to find all skills whose bodies reach that shared directory.
+- Run `"$GARAGE_CLI" shared-files "<member>"` for every entry sharing that `url` to find all skills whose bodies reach that shared directory.
 - Every skill in that sharing group MUST service together along with the shared directory so their instructions and shared scripts never drift out of sync.
 - Tell the user which skills are in the group before fetching anything.
 
-If no `sharedFiles` record exists under that `url` yet, run `python3 "$GARAGE_PY" shared-files "<name>"` to confirm none is needed. If a shared directory exists on disk without a record and all group members share the same `sha` and `ref`, adopt that common commit as the shared directory's base; if they disagree, stop and report the mismatch.
+If no `sharedFiles` record exists under that `url` yet, run `"$GARAGE_CLI" shared-files "<name>"` to confirm none is needed. If a shared directory exists on disk without a record and all group members share the same `sha` and `ref`, adopt that common commit as the shared directory's base; if they disagree, stop and report the mismatch.
 
 Before fetching or merging, snapshot any uncommitted manual edits to each member skill so local experiments stay preserved as their own git commit:
 
 ```sh
-python3 "$GARAGE_PY" checkpoint "<member>"
+"$GARAGE_CLI" checkpoint "<member>"
 ```
 
 ## 2. Resolve what upstream has now
@@ -120,7 +120,7 @@ Skip this step for any skill that still has `<<<<<<<` conflict markers — repor
 
 For every member merged cleanly:
 1. Run `tune-it` (`<this-skill-base-dir>/../tune-it/SKILL.md`) with `--detect` for the skill's active harness(es).
-2. Run `python3 "$GARAGE_PY" find-mentions --in "$GARAGE/skills/<name>"` (and the shared directory if present) to catch any newly added references to rebadged siblings.
+2. Run `"$GARAGE_CLI" find-mentions --in "$GARAGE/skills/<name>"` (and the shared directory if present) to catch any newly added references to rebadged siblings.
 
 Put only the passes that found hits to the user in one concise prompt (report clean passes in step 8 without asking):
 - Adapt new foreign harness features with `tune-it`? (Marks the skill `forked`.)
@@ -131,13 +131,13 @@ Apply whichever options the user approves.
 
 ## 7. Update records and re-check invariants
 
-1. Update each group member in `$GARAGE/provenance.json` via `python3 "$GARAGE_PY" provenance-set "<name>"`:
+1. Update each group member in `$GARAGE/provenance.json` via `"$GARAGE_CLI" provenance-set "<name>"`:
    - `sha` and `ref` to the newly fetched commit/ref.
    - `takenAt` to today (`YYYY-MM-DD`).
    - `state` to step 4's result — or `"forked"` if step 6 adapted instructions or rewrote stale names inside that skill.
    - Symlink wiring lives in gitignored `wiring.json` and automatically reflects the updated files in `$GARAGE/skills/<name>`.
 2. Update the `sharedFiles` record under `<url>` (if any) with the new `sha`, `ref`, and derived `state`.
-3. Re-run `python3 "$GARAGE_PY" shared-files "<name>"` on cleanly merged bodies. If upstream introduced a new escaping pointer to a shared directory not yet tracked, report it clearly.
+3. Re-run `"$GARAGE_CLI" shared-files "<name>"` on cleanly merged bodies. If upstream introduced a new escaping pointer to a shared directory not yet tracked, report it clearly.
 4. Check upstream's license file at `<new-sha>`:
    - Refresh `$GARAGE/licenses/<licensePath>` if the license text or path changed, and call out any license change in the report.
    - If previously `unstated` and upstream now ships a license file, copy it in, set `license` and `licensePath`, and drop `licenseDeclared`/`licenseDeclaredIn`. Otherwise re-check declared licenses.
@@ -145,10 +145,10 @@ Apply whichever options the user approves.
 6. **Git checkpoint**:
    - If every file merged cleanly (no `<<<<<<<` conflict markers), commit the service update:
      ```sh
-     python3 "$GARAGE_PY" commit "service: <name> <base-short>..<new-short>"
+     "$GARAGE_CLI" commit "service: <name> <base-short>..<new-short>"
      ```
      (If step 6 also ran `tune-it` or stale-name rewrites, commit the upstream merge first and the adaptation second so the two diffs stay separate.)
-   - If any file carries `<<<<<<<` conflict markers, do **not** commit yet — tell the user to resolve the conflicts and run `python3 "$GARAGE_PY" commit "service: <name> <base-short>..<new-short>"`.
+   - If any file carries `<<<<<<<` conflict markers, do **not** commit yet — tell the user to resolve the conflicts and run `"$GARAGE_CLI" commit "service: <name> <base-short>..<new-short>"`.
 
 Clean up temporary `/tmp/service-*` files.
 

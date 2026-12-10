@@ -11,9 +11,9 @@ Parked skills always live inside `$GARAGE/skills/` (`~/.garage` or `$GARAGE_HOME
 Locate the helper script from this skill's base directory:
 
 ```sh
-GARAGE_PY="<this-skill-base-dir>/../../scripts/garage.py"
-GARAGE="$(python3 "$GARAGE_PY" home)"
-python3 "$GARAGE_PY" init
+GARAGE_CLI="<this-skill-base-dir>/../../scripts/garage"
+GARAGE="$("$GARAGE_CLI" home)"
+"$GARAGE_CLI" init
 ```
 
 ## 1. Inspect current wiring and harnesses
@@ -21,15 +21,15 @@ python3 "$GARAGE_PY" init
 If no skill name was provided, list parked skills and all recorded wiring first:
 
 ```sh
-python3 "$GARAGE_PY" list
-python3 "$GARAGE_PY" wires
+"$GARAGE_CLI" list
+"$GARAGE_CLI" wires
 ```
 
 If a skill name was provided, verify `$GARAGE/skills/<skill>` exists (if not, offer `garage:park-it` instead), then inspect its wiring and available harnesses:
 
 ```sh
-python3 "$GARAGE_PY" wires "<skill>"
-python3 "$GARAGE_PY" detect-harnesses
+"$GARAGE_CLI" wires "<skill>"
+"$GARAGE_CLI" detect-harnesses
 ```
 
 Each line reports a live filesystem status:
@@ -58,22 +58,22 @@ Otherwise, if the desired action, scope, or harnesses are not already specified,
 
 - **Add user-level link(s)**:
   ```sh
-  python3 "$GARAGE_PY" wire "<skill>" --scope user --harness "<harnesses>"
+  "$GARAGE_CLI" wire "<skill>" --scope user --harness "<harnesses>"
   ```
 - **Add project-scoped link(s)** (use `--exclude` when approved for a git repo):
   ```sh
-  python3 "$GARAGE_PY" wire "<skill>" --scope project --harness "<harnesses>" --project "<project-dir>" --exclude
+  "$GARAGE_CLI" wire "<skill>" --scope project --harness "<harnesses>" --project "<project-dir>" --exclude
   ```
 - **Remove specific link(s)**:
   ```sh
-  python3 "$GARAGE_PY" unwire "<skill>" --path "<symlink-path>"
+  "$GARAGE_CLI" unwire "<skill>" --path "<symlink-path>"
   ```
   (Or `--all` to unwire every symlink while keeping `<skill>` parked in `$GARAGE/skills/<skill>`.)
 - **Move between scopes**: run `wire` for the new destination first, then `unwire --path` for the old link(s).
 - **Repair / prune**:
   - To prune `missing` / `dangling` records:
     ```sh
-    python3 "$GARAGE_PY" unwire "<skill>" --prune
+    "$GARAGE_CLI" unwire "<skill>" --prune
     ```
   - To recreate a missing/wrong-target link: re-run `wire` with the target `--scope`, `--harness`, and `--project`. Never overwrite a `not-a-symlink` path automatically; report it so the user can move it aside.
 
@@ -82,7 +82,7 @@ Otherwise, if the desired action, scope, or harnesses are not already specified,
 Re-read the skill's wiring to confirm the final state:
 
 ```sh
-python3 "$GARAGE_PY" wires "<skill>"
+"$GARAGE_CLI" wires "<skill>"
 ```
 
 Report:

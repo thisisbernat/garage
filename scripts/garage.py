@@ -1,4 +1,8 @@
 #!/usr/bin/env python3
+# /// script
+# requires-python = ">=3.9"
+# dependencies = []
+# ///
 """garage helper CLI (Python 3.9+ stdlib only; macOS & Linux)."""
 from __future__ import annotations
 
@@ -323,7 +327,7 @@ def cmd_checkpoint(args: argparse.Namespace) -> None:
 def cmd_history(args: argparse.Namespace) -> None:
     home = garage_home()
     if not is_git_repo(home):
-        print(f"Garage at {home} is not a git repository (run 'garage.py init' to enable git tracking)")
+        print(f"Garage at {home} is not a git repository (run 'garage init' to enable git tracking)")
         return
     git_args = ["log", f"-n{args.limit}", "--oneline"]
     if args.stat:
@@ -371,13 +375,218 @@ def cmd_detect_harnesses(args: argparse.Namespace) -> None:
         )
 
 
+_UV_RUN_VALUE_OPTS = frozenset(
+    {
+        "-w",
+        "--with",
+        "--with-editable",
+        "--with-requirements",
+        "-p",
+        "--python",
+        "--group",
+        "--no-group",
+        "--only-group",
+        "--extra",
+        "--no-extra",
+        "--from",
+        "--package",
+        "--no-editable-package",
+        "--env-file",
+        "--directory",
+        "--project",
+        "--cache-dir",
+        "--config-file",
+        "--index",
+        "--default-index",
+        "-i",
+        "--index-url",
+        "--extra-index-url",
+        "-f",
+        "--find-links",
+        "--index-strategy",
+        "--keyring-provider",
+        "-P",
+        "--upgrade-package",
+        "--upgrade-group",
+        "--resolution",
+        "--prerelease",
+        "--prerelease-package",
+        "--fork-strategy",
+        "--exclude-newer",
+        "--exclude-newer-package",
+        "--no-sources-package",
+        "--reinstall-package",
+        "--link-mode",
+        "-C",
+        "--config-setting",
+        "--config-settings-package",
+        "--no-build-isolation-package",
+        "--no-build-package",
+        "--no-binary-package",
+        "--refresh-package",
+        "--python-platform",
+        "--python-preference",
+        "--python-fetch",
+        "--allow-insecure-host",
+        "--color",
+    }
+)
+_PLAIN_RUNNER_RE = re.compile(
+    r"""(?<![\w./-])(?:python3|python|node|bash|sh|ruby|perl)[ \t]+([^\s`'";|&()\[\]]*/[^\s`'";|&()\[\]]*)"""
+)
+_UV_RUN_RE = re.compile(r"""(?<![\w./-])uv[ \t]+run(?=[ \t])""")
+_UV_STOP_CHARS = frozenset("`';|&()[]\"")
+_UV_OPT_PREFIX_RE = re.compile(r"^--?[A-Za-z0-9-]+$")
+_UV_FLAG_RE = re.compile(r"^--?[A-Za-z0-9-]+(?:=.*)?$")
+_ANCHOR_RE = re.compile(r"^[\$\{<~/]")
+
+
+def _read_quoted_token(
+    line: str, pos: int, unclosed_at: dict[str, int]
+) -> tuple[str, int] | None:
+    quote = line[pos]
+    if pos >= unclosed_at[quote]:
+        return None
+    n = len(line)
+    i = pos + 1
+    if quote == "'":
+        end = line.find("'", i)
+        if end == -1:
+            unclosed_at[quote] = pos
+            return None
+        return line[i:end], end + 1
+    out: list[str] = []
+    while i < n:
+        ch = line[i]
+        if ch == "\\" and i + 1 < n and line[i + 1] in ('"', "\\"):
+            out.append(line[i + 1])
+            i += 2
+            continue
+        if ch == '"':
+            return "".join(out), i + 1
+        out.append(ch)
+        i += 1
+    unclosed_at[quote] = pos
+    return None
+
+
+def _next_uv_token(
+    line: str, pos: int, unclosed_at: dict[str, int]
+) -> tuple[str, int, int, bool] | None:
+    n = len(line)
+    while pos < n and line[pos] in (" ", "\t"):
+        pos += 1
+    if pos >= n:
+        return None
+    ch = line[pos]
+    if ch in ("'", '"'):
+        quoted = _read_quoted_token(line, pos, unclosed_at)
+        if quoted is None:
+            return None
+        text, end = quoted
+        return text, pos, end, True
+    if ch in _UV_STOP_CHARS:
+        return None
+    start = pos
+    while pos < n and line[pos] not in (" ", "\t") and line[pos] not in _UV_STOP_CHARS:
+        if (
+            line[pos] == "="
+            and pos + 1 < n
+            and line[pos + 1] in ("'", '"')
+            and _UV_OPT_PREFIX_RE.match(line[start:pos])
+        ):
+            quoted = _read_quoted_token(line, pos + 1, unclosed_at)
+            if quoted is None:
+                return None
+            q_text, q_end = quoted
+            return f"{line[start:pos + 1]}{q_text}", start, q_end, False
+        pos += 1
+    return line[start:pos], start, pos, False
+
+
+def _is_uv_script_path(path: str) -> bool:
+    if "/" in path:
+        return True
+    low = path.lower()
+    return (low.endswith(".py") and len(path) > 3) or (low.endswith(".pyw") and len(path) > 4)
+
+
+def _find_uv_run_pointers(line: str) -> tuple[list[tuple[int, str]], list[tuple[int, int]]]:
+    matches: list[tuple[int, str]] = []
+    consumed_spans: list[tuple[int, int]] = []
+    unclosed_at = {"'": len(line), '"': len(line)}
+    scan_pos = 0
+    while True:
+        m = _UV_RUN_RE.search(line, scan_pos)
+        if m is None:
+            break
+        cur = m.end()
+        opt_end = m.end()
+        is_module = False
+        explicit_script = False
+        uv_dir: str | None = None
+        cmd_tok: tuple[str, int, int, bool] | None = None
+        while True:
+            tok_info = _next_uv_token(line, cur, unclosed_at)
+            if tok_info is None:
+                break
+            tok, _, tok_end, _ = tok_info
+            if tok == "--":
+                opt_end = tok_end
+                cur = tok_end
+                cmd_tok = _next_uv_token(line, cur, unclosed_at)
+                break
+            if tok in _UV_RUN_VALUE_OPTS:
+                opt_end = tok_end
+                cur = tok_end
+                val_info = _next_uv_token(line, cur, unclosed_at)
+                if val_info is None:
+                    break
+                if tok == "--directory":
+                    uv_dir = val_info[0]
+                opt_end = val_info[2]
+                cur = val_info[2]
+                continue
+            if len(tok) > 2 and tok[:2] in _UV_RUN_VALUE_OPTS:
+                opt_end = tok_end
+                cur = tok_end
+                continue
+            if _UV_FLAG_RE.match(tok):
+                if tok in ("-m", "--module"):
+                    is_module = True
+                elif tok in ("-s", "--script", "--gui-script"):
+                    explicit_script = True
+                elif tok.startswith("--directory="):
+                    uv_dir = tok.split("=", 1)[1]
+                opt_end = tok_end
+                cur = tok_end
+                continue
+            cmd_tok = tok_info
+            break
+
+        span_end = opt_end
+        next_scan = max(m.end(), opt_end)
+        if cmd_tok is not None:
+            path, _, cmd_end, is_quoted = cmd_tok
+            is_remote = path.lower().startswith(("http://", "https://"))
+            if not is_module and not is_remote and (
+                _is_uv_script_path(path) or (explicit_script and path and path != "-")
+            ):
+                if not (uv_dir and _ANCHOR_RE.match(uv_dir)):
+                    matches.append((m.start(), path))
+                span_end = cmd_end
+                next_scan = cmd_end
+            elif is_quoted:
+                next_scan = cmd_end
+        if span_end > m.end():
+            consumed_spans.append((m.start(), span_end))
+        scan_pos = next_scan
+    return matches, consumed_spans
+
+
 def cmd_shell_pointers(args: argparse.Namespace) -> None:
     home = garage_home()
-    runner_re = re.compile(
-        r"""(?<![\w./-])(?:python3|python|node|bash|sh|ruby|perl)[ \t]+([^\s`'";|&()\[\]]*/[^\s`'";|&()\[\]]*)"""
-    )
     dotslash_re = re.compile(r"""(?<![\w./-])(\./[^\s`'";|&()\[\]]*/[^\s`'";|&()\[\]]*)""")
-    anchor_re = re.compile(r"^[\$\{<~/]")
     dotslash_anchor_re = re.compile(r"^\./[\$\{<~/]")
     cmd_start_re = re.compile(r"^[\s>]*(?:[-*+]|\d+\.)?[ \t]*`?$")
     cmd_op_re = re.compile(r"(?:\||;|&&|\$\()[ \t]*`?$")
@@ -390,9 +599,18 @@ def cmd_shell_pointers(args: argparse.Namespace) -> None:
             except OSError:
                 continue
             for lineno, line in enumerate(lines, start=1):
-                for m in runner_re.finditer(line):
-                    path = m.group(1)
-                    if not anchor_re.match(path):
+                uv_matches, consumed_spans = _find_uv_run_pointers(line)
+                runner_matches = list(uv_matches)
+                span_idx = 0
+                for m in _PLAIN_RUNNER_RE.finditer(line):
+                    while span_idx < len(consumed_spans) and consumed_spans[span_idx][1] <= m.start():
+                        span_idx += 1
+                    if span_idx < len(consumed_spans) and consumed_spans[span_idx][0] <= m.start():
+                        continue
+                    runner_matches.append((m.start(), m.group(1)))
+                runner_matches.sort(key=lambda item: item[0])
+                for _, path in runner_matches:
+                    if not _ANCHOR_RE.match(path):
                         print(f"{rel}:{lineno}  {path}")
                 for m in dotslash_re.finditer(line):
                     path = m.group(1)
@@ -939,8 +1157,139 @@ def cmd_provenance_delete_shared(args: argparse.Namespace) -> None:
         write_provenance(prov)
 
 
+_YAML_SIMPLE_ESCAPES = {
+    "0": "\x00",
+    "a": "\x07",
+    "b": "\x08",
+    "t": "\t",
+    "\t": "\t",
+    "n": "\n",
+    "v": "\x0b",
+    "f": "\x0c",
+    "r": "\r",
+    "e": "\x1b",
+    " ": " ",
+    '"': '"',
+    "/": "/",
+    "\\": "\\",
+    "N": "\u0085",
+    "_": "\u00a0",
+    "L": "\u2028",
+    "P": "\u2029",
+}
+_YAML_HEX_ESCAPES = {"x": 2, "u": 4, "U": 8}
+
+
+def _parse_yaml_scalar(raw: str) -> str:
+    s = raw.strip()
+    if not s or s.startswith("#"):
+        return ""
+    if s[0] == "'":
+        out: list[str] = []
+        i = 1
+        n = len(s)
+        while i < n:
+            if s[i] == "'":
+                if i + 1 < n and s[i + 1] == "'":
+                    out.append("'")
+                    i += 2
+                    continue
+                rest = s[i + 1 :]
+                if rest and not (
+                    rest[0] in (" ", "\t")
+                    and (not rest.lstrip(" \t") or rest.lstrip(" \t").startswith("#"))
+                ):
+                    return ""
+                return "".join(out)
+            out.append(s[i])
+            i += 1
+        return ""
+    if s[0] == '"':
+        out = []
+        i = 1
+        n = len(s)
+        while i < n:
+            ch = s[i]
+            if ch == "\\":
+                if i + 1 >= n:
+                    return ""
+                nxt = s[i + 1]
+                if nxt in _YAML_SIMPLE_ESCAPES:
+                    out.append(_YAML_SIMPLE_ESCAPES[nxt])
+                    i += 2
+                    continue
+                if nxt in _YAML_HEX_ESCAPES:
+                    width = _YAML_HEX_ESCAPES[nxt]
+                    hex_str = s[i + 2 : i + 2 + width]
+                    if len(hex_str) != width or any(
+                        c not in "0123456789abcdefABCDEF" for c in hex_str
+                    ):
+                        return ""
+                    cp = int(hex_str, 16)
+                    if cp > 0x10FFFF or 0xD800 <= cp <= 0xDFFF:
+                        return ""
+                    out.append(chr(cp))
+                    i += 2 + width
+                    continue
+                return ""
+            if ch == '"':
+                rest = s[i + 1 :]
+                if rest and not (
+                    rest[0] in (" ", "\t")
+                    and (not rest.lstrip(" \t") or rest.lstrip(" \t").startswith("#"))
+                ):
+                    return ""
+                return "".join(out)
+            out.append(ch)
+            i += 1
+        return ""
+    for idx, ch in enumerate(s):
+        if ch == "#" and idx > 0 and s[idx - 1] in (" ", "\t"):
+            return s[:idx].rstrip(" \t")
+    return s
+
+
+def cmd_check_frontmatter(args: argparse.Namespace) -> None:
+    target = Path(os.path.expanduser(args.path))
+    skill_md = target / "SKILL.md" if target.is_dir() else target
+    if not skill_md.is_file():
+        raise SystemExit(f"Not found: {skill_md}")
+    lines = skill_md.read_text(encoding="utf-8").splitlines()
+    if not lines or lines[0] != "---":
+        raise SystemExit(f"{skill_md}: missing opening '---' YAML frontmatter delimiter")
+    end_idx = None
+    for idx in range(1, len(lines)):
+        if lines[idx] == "---":
+            end_idx = idx
+            break
+    if end_idx is None:
+        raise SystemExit(f"{skill_md}: missing closing '---' YAML frontmatter delimiter")
+    fm_name = None
+    for idx in range(1, end_idx):
+        line = lines[idx]
+        if line.startswith("name:"):
+            if fm_name is not None:
+                raise SystemExit(f"{skill_md}: duplicate 'name:' field in frontmatter")
+            for next_idx in range(idx + 1, end_idx):
+                nxt = lines[next_idx]
+                if not nxt.strip() or nxt.lstrip(" \t").startswith("#"):
+                    continue
+                if nxt[0] in (" ", "\t"):
+                    raise SystemExit(
+                        f"{skill_md}: multiline 'name:' value in frontmatter is not supported"
+                    )
+                break
+            fm_name = _parse_yaml_scalar(line.split(":", 1)[1])
+    if not fm_name:
+        raise SystemExit(f"{skill_md}: missing 'name:' field in frontmatter")
+    dir_name = Path(os.path.abspath(skill_md)).parent.name
+    if fm_name != dir_name:
+        raise SystemExit(f"{skill_md}: frontmatter name '{fm_name}' != directory name '{dir_name}'")
+    print(f"ok: {skill_md} (name: {fm_name})")
+
+
 def build_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(prog="garage.py", description="garage helper CLI")
+    p = argparse.ArgumentParser(prog="garage", description="garage helper CLI")
     sub = p.add_subparsers(dest="command", required=True)
 
     sub.add_parser("home", help="Print the garage home directory").set_defaults(func=cmd_home)
@@ -1032,6 +1381,10 @@ def build_parser() -> argparse.ArgumentParser:
     pds = sub.add_parser("provenance-delete-shared", help="Remove a sharedFiles entry")
     pds.add_argument("url")
     pds.set_defaults(func=cmd_provenance_delete_shared)
+
+    cf = sub.add_parser("check-frontmatter", help="Verify SKILL.md frontmatter delimiters and name alignment")
+    cf.add_argument("path", help="Path to a skill directory or SKILL.md file")
+    cf.set_defaults(func=cmd_check_frontmatter)
 
     return p
 
