@@ -1,7 +1,7 @@
 ---
 name: tune-it
 argument-hint: "[skill-or-dir] [--for claude|codex|antigravity|opencode|portable] [--detect | --remove]"
-description: "Tune a skill written for one agent harness so it runs cleanly in Claude Code, Codex, Antigravity, OpenCode, or portably across all four: detect and substitute foreign agent parameters, model identifiers, tool names, MCP access conventions, misread frontmatter fields, and state paths, or remove unused foreign sidecars. Use when a skill fails or misfires in your current harness, when inspecting a parked skill for harness assumptions, or when asked to adapt, port, claudify, or tune a skill."
+description: "Tunes a skill for Claude Code, Codex, Antigravity, OpenCode, or portable use, or removes unused foreign sidecars. Use when a skill misfires in a harness, or asked to adapt, port, claudify, or tune a skill."
 ---
 
 # Tune it for your harness
@@ -20,14 +20,14 @@ A skill written for one harness often carries that harness's tooling inside its 
   - `--detect`: report every finding and foreign sidecar without modifying any file.
   - `--remove`: delete only foreign sidecar files that are unused by the target harness(es) and by any active wiring of the skill. Leaves foreign features untouched and leaves a parked skill `tracked`.
 
-`tune-it` never asks for confirmation on its own: when called by `park-it` or `service-it`, the caller holds the gate; when invoked directly by the user, the invocation is the gate.
+`tune-it` never asks for confirmation on its own: when called mid-flow by another garage skill (`park-it`, `service-it`, or `drive-it-out`), the caller owns the gate, git checkpoints, and provenance updates; when invoked directly by the user, the invocation itself is the gate.
 
 ## What counts as a foreign feature
 
 Read [references/harness-features.md](./references/harness-features.md) for the full catalogue across six kinds:
 
 1. **Agent-invocation parameters** (e.g., `subagent_type`, `readonly`, `run_in_background`, `isolation`, `effort`)
-2. **Model identifiers** (e.g., `claude-fable-...`, `grok-...`, `gpt-...`, `gemini-...`, `sonnet`/`opus`/`haiku`)
+2. **Model identifiers** (e.g., `grok-...`, `gpt-...`, `o3`, `gemini-...`, `claude-...`, `sonnet`/`opus`/`haiku`)
 3. **Tool names** (e.g., `Task` tool, `Agent` tool, `AskUserQuestion`, `ask_question`, `Skill` tool, harness-specific file/shell tools)
 4. **MCP server discovery patterns** (e.g., Cursor's `mcps/` directory vs `mcp__<server>__<tool>` vs `call_mcp_tool` / `list_resources`)
 5. **Frontmatter fields** that the target harness acts on with a different meaning than the source harness
@@ -40,36 +40,32 @@ Three things are **never** foreign features:
 - **An MCP server that merely isn't configured on this machine** (leave it; the skill itself handles missing servers).
 - **An inert frontmatter field** that the target harness ignores without side effects (report it as inert and leave it alone so upstream metadata survives).
 
-## What counts as a foreign sidecar (harness-aware!)
+## What counts as a foreign sidecar
 
-A **foreign sidecar** is a whole file inside the skill directory that only another harness reads — for example `agents/openai.yaml` (used by Codex's skill picker).
+A **foreign sidecar** is a whole file inside the skill directory that only another harness reads — for example `agents/openai.yaml` (used by Codex).
 
 Because `garage` supports Claude Code, Codex, Antigravity, and OpenCode together:
-- A sidecar is **foreign ONLY if neither `--for` nor any active wiring of the skill uses the harness that reads it**.
-- Never flag `agents/openai.yaml` as removable when `--for codex`, `--for portable`, or when the skill is wired into Codex (`~/.agents/skills/` or `<project>/.agents/skills/`).
-- Only paths listed under `## Foreign sidecars` in [references/harness-features.md](./references/harness-features.md) may be removed by `--remove`.
+- A sidecar is foreign only when neither `--for` nor any active wiring of the skill uses the harness that reads it.
+- Keep `agents/openai.yaml` whenever `--for codex`, `--for portable`, or the skill is wired into Codex (`~/.agents/skills/` or `<project>/.agents/skills/`).
+- Only paths returned as `removable` by `scripts/garage.py sidecars` (aligned with `## Foreign sidecars` in [references/harness-features.md](./references/harness-features.md)) may be removed by `--remove`.
 
 ## 1. Inspect the skill
 
-Read `<dir>/SKILL.md` whole. Then sweep the rest of `<dir>` for common harness markers so supporting reference files are inspected proportionally:
+Read `<dir>/SKILL.md` whole. Then run a triage sweep across supporting reference files in `<dir>` for common harness markers (this grep is a triage pass for sibling files, not an exhaustive detector — read any file whole once a hit lands in it):
 
 ```sh
-grep -rniE "subagent_type|readonly|generalPurpose|AskUserQuestion|ask_question|invoke_subagent|call_mcp_tool|grok-|gpt-|claude-[a-z0-9-]+|gemini-[a-z0-9-]+|model:|Task (tool|subagent)|Skill tool|mcps/|~/.cursor|~/.claude|~/.codex|~/.gemini|~/.config/opencode" "<dir>"
+grep -rniE "subagent_type|readonly|isolation|run_in_background|generalPurpose|AskUserQuestion|ask_question|invoke_subagent|call_mcp_tool|grok-|gpt-|\bo3\b|claude-[a-z0-9-]+|gemini-[a-z0-9-]+|\b(sonnet|opus|haiku)\b|model:|Task (tool|subagent)|Skill tool|mcps/|~/.cursor|~/.claude|~/.codex|~/.gemini|~/.config/opencode" "<dir>"
 ```
 
-Read around every hit, and read any reference file whole once a hit lands in it. Evaluate every finding against all six kinds for the chosen `--for` target.
+Evaluate every finding against all six kinds in [references/harness-features.md](./references/harness-features.md) for the chosen `--for` target.
 
-Check for sidecars listed in [references/harness-features.md](./references/harness-features.md):
+Check for foreign sidecars (wiring-aware for parked skills; for a local non-parked directory, pass an explicit path such as `./<dir>` so a bare name is not resolved as a parked skill):
 
 ```sh
-SIDECARS_FILE="<this-skill-base-dir>/references/harness-features.md"
-sed -n '/^## Foreign sidecars/,/^## /s/^| `\([^`]*\)` | \([^|]*\) |.*/\1\t\2/p' "$SIDECARS_FILE" |
-  while IFS=$(printf '\t') read -r p owner; do
-    if [ -e "<dir>/$p" ]; then printf '%s\t%s\n' "$p" "$owner"; fi
-  done
+python3 "<this-skill-base-dir>/../../scripts/garage.py" sidecars "<skill-or-explicit-path>" --for "<target>"
 ```
 
-Filter out any sidecar whose owner harness is active in `--for` or in the skill's wiring.
+Treat only rows marked `removable` as removable foreign sidecars; report rows marked `kept` as in use by an active harness.
 
 ## 2. Tier each finding
 
@@ -93,7 +89,7 @@ Then list foreign sidecars in a separate section: path, owner harness, and why i
 
 ## 4. Substitute the lines
 
-If invoked directly on a parked skill inside `$GARAGE` (not called mid-flow by `park-it` or `service-it`), run `python3 "<this-skill-base-dir>/../../scripts/garage.py" checkpoint "<name>"` before editing so any prior manual tweaks are preserved as their own git commit.
+If invoked directly on a parked skill inside `$GARAGE` (not called mid-flow by another garage skill), run `python3 "<this-skill-base-dir>/../../scripts/garage.py" checkpoint "<name>"` before editing so any prior manual tweaks are preserved as their own git commit.
 
 - Rewrite every `exact` and `approximate` feature for the target harness (or neutral cross-harness phrasing when `--for portable`).
 - Leave `none` features untouched in prose/commands.
@@ -110,24 +106,20 @@ If prose immediately surrounding a substituted line defends or explains the old 
 
 ## 6. Validate frontmatter
 
-Verify the skill still loads cleanly after edits:
+Verify the skill still loads cleanly after edits (pass an explicit path such as `./<dir>` for a local non-parked directory):
 
 ```sh
-python3 -c '
-import sys
-lines = open(sys.argv[1], encoding="utf-8").read().splitlines()
-assert lines and lines[0].strip() == "---" and "---" in lines[1:], "Missing YAML frontmatter delimiters"
-' "<dir>/SKILL.md"
-grep -n "^name:" "<dir>/SKILL.md"
+python3 "<this-skill-base-dir>/../../scripts/garage.py" validate-skill "<skill-or-explicit-path>"
 ```
 
-If `ruby` with `yaml` or `python3` with `yaml` is available, parse the YAML frontmatter strictly to confirm valid YAML syntax. Confirm `name:` still equals the skill directory name. For any misread frontmatter field marked in step 4, confirm the `# tune-it:` comment sits directly above it inside the frontmatter block.
+- In default adapt mode: if validation fails, return to step 4, fix the frontmatter issue, and re-run until it exits 0. For any misread frontmatter field marked in step 4, confirm the `# tune-it:` comment sits directly above it inside the frontmatter block.
+- In `--remove` mode: if validation fails on pre-existing frontmatter, do **not** edit `SKILL.md` (so `--remove` leaves instructions untouched and the skill `tracked`) — report the validation error to the user and continue to step 7.
 
 ## 7. Report
 
-Summarize:
+Report:
 - Target harness (`claude`, `codex`, `antigravity`, `opencode`, or `portable`) and mode (`adapt`, `--detect`, or `--remove`).
 - Changes made per file, shortfalls of any `approximate` substitutions, any prose dropped as dead, and any `none` features (including still-live misread frontmatter fields).
 - Sidecars removed (on `--remove`) or left intact because an active harness uses them.
-- If invoked directly on a parked skill in `$GARAGE` (not mid-flow inside `park-it` or `service-it`): update `"state"` to `"forked"` in `provenance.json` when instructions changed (leave `"tracked"` on `--remove`), and create a checkpoint commit (`python3 "<this-skill-base-dir>/../../scripts/garage.py" commit "tune: <name> for <target>"`, or `"tune: remove unused sidecars from <name>"` on `--remove`).
+- If invoked directly on a parked skill in `$GARAGE` (not called mid-flow by another garage skill): update `"state"` to `"forked"` in `provenance.json` when instructions changed (leave `"tracked"` on `--remove`), and create a checkpoint commit (`python3 "<this-skill-base-dir>/../../scripts/garage.py" commit "tune: <name> for <target>"`, or `"tune: remove unused sidecars from <name>"` on `--remove`).
 - Remind the user that passing static adaptation does not prove the skill works end-to-end — test it against real work.

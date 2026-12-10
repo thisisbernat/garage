@@ -1,35 +1,30 @@
 # AGENTS.md
 
-`garage` is a cross-harness plugin (`garage:*`) for **Claude Code**, **Codex**, **Antigravity**, and **OpenCode**. See `README.md` for user-facing usage, `GLOSSARY.md` for domain vocabulary, and `docs/garage.md` for store layout, provenance schema, and workflow design.
+`garage` is a cross-harness plugin (`garage:*`) for **Claude Code**, **Codex**, **Antigravity**, and **OpenCode**.
 
-## Repository layout
-
-- `GLOSSARY.md` — canonical domain vocabulary and `_Avoid_` synonym lists for all garage concepts.
-- `skills/<name>/SKILL.md` — the seven `garage:*` workflow skills (plus `skills/tune-it/references/harness-features.md`).
-- `scripts/garage.py` — helper CLI invoked by the skills.
-- `opencode/index.mjs` — OpenCode ESM plugin entrypoint that discovers `skills/*/SKILL.md` and registers `garage:*` skills and slash commands.
-- `scripts/validate.sh` — syntax checks, manifest checks, isolated smoke tests, and live harness validation.
-- Plugin & marketplace manifests:
-  - `package.json` (OpenCode / npm)
-  - `plugin.json` (Antigravity)
-  - `.claude-plugin/plugin.json` & `.claude-plugin/marketplace.json` (Claude Code)
-  - `.codex-plugin/plugin.json` & `.agents/plugins/marketplace.json` (Codex)
+- Before writing or editing docs, skills, or CLI help text, read `GLOSSARY.md` for canonical domain vocabulary and `_Avoid_` synonym lists.
+- Before changing provenance fields, license handling, shared-file rules, or skill workflows, read `docs/garage.md`.
 
 ## Invariants
 
-- **Keep all 6 manifests in sync:** version, description, plugin name (`garage`), and marketplace name (`garage-marketplace`) must stay aligned across the manifests above. Update `package.json`'s `"files"` allowlist if adding new runtime directories or files needed by OpenCode.
-- **Python 3.9+ stdlib only in `scripts/garage.py`:** must run with zero external dependencies on both `python3` and macOS system `/usr/bin/python3` (3.9). Avoid Python 3.10+ runtime features (e.g., `match`/`case`, runtime `X | Y` outside postponed annotations).
+- **Keep all 6 manifests in sync:** `version`, `description`, plugin name (`garage`), and marketplace name (`garage-marketplace`) must stay aligned across these files (`scripts/validate.sh` checks JSON validity, not cross-manifest alignment):
+  - `package.json` (OpenCode / npm — also update `"files"` when adding runtime files or directories)
+  - `plugin.json` (Antigravity)
+  - `.claude-plugin/plugin.json` & `.claude-plugin/marketplace.json` (Claude Code)
+  - `.codex-plugin/plugin.json` & `.agents/plugins/marketplace.json` (Codex)
+- **Python 3.9+ stdlib only in `scripts/garage.py`:** must run with zero external dependencies on both `python3` and macOS system `/usr/bin/python3` (3.9). Use `from __future__ import annotations` and stay off Python 3.10+ runtime features (`match`/`case`, runtime `X | Y` unions).
+- **Keep foreign sidecars in one canonical list:** keep `KNOWN_SIDECARS` in `scripts/garage.py` aligned with `## Foreign sidecars` in `skills/tune-it/references/harness-features.md`.
 - **Skill frontmatter & portability:**
   - `skills/<name>/SKILL.md` must set `name: <name>` matching its directory name.
   - Keep frontmatter fields single-line `key: value` (no multiline YAML scalars) because `opencode/index.mjs` uses a minimal line-based frontmatter parser.
-  - Keep skill instructions harness-agnostic: reference the helper via `<this-skill-base-dir>/../../scripts/garage.py` and avoid hardcoding paths or variables specific to a single harness.
-  - If adding, removing, or renaming a skill, also update the expected `garage:*` sets in `scripts/validate.sh`, `README.md`, and `docs/garage.md`.
+  - Keep skill instructions harness-agnostic: reference the helper via `<this-skill-base-dir>/../../scripts/garage.py` rather than single-harness variables (such as `$CLAUDE_SKILL_DIR`), because each harness supplies its own base-directory resolution.
+  - If adding, removing, or renaming a skill, update the expected `garage:*` sets in `scripts/validate.sh`, `README.md`, and `docs/garage.md`.
 - **Store & terminology boundaries:**
-  - Portable skill metadata belongs in git-tracked `provenance.json`; machine-local symlinks belong in gitignored `wiring.json`.
-  - Follow the vocabulary in `GLOSSARY.md` (and avoid its `_Avoid_` synonyms in prose, e.g., use `wire`/`unwire`/`wiring.json` not `mount`, and `drive out` not `graduate` outside `Use when` trigger clauses).
+  - Store portable skill metadata in git-tracked `provenance.json`; store machine-local symlinks in gitignored `wiring.json`.
+  - Use the vocabulary in `GLOSSARY.md` throughout prose; its `_Avoid_` synonyms (such as `graduate`, `claudify`, `port`, `uninstall`) belong only inside `Use when` trigger clauses of skill descriptions.
   - Never record credentials or access tokens in `provenance.json`.
 
 ## Testing & verification
 
 - **Never touch the real `~/.garage` or user harness directories** during manual or automated tests. Always isolate with temporary `HOME` and `GARAGE_HOME` environment variables.
-- Run `./scripts/validate.sh` after any change to `scripts/garage.py`, `skills/`, `opencode/index.mjs`, or manifests.
+- Run `./scripts/validate.sh` after any change to `scripts/garage.py`, `skills/`, `opencode/index.mjs`, or manifests; fix any failure it reports and re-run until it exits 0.

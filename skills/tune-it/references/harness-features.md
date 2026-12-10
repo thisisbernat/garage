@@ -4,7 +4,7 @@ Reference mappings used by `tune-it` when adapting a skill for **Claude Code** (
 
 Tiers:
 - `exact` — substituted cleanly with no behavioral loss.
-- `approximate` — substituted, and the shortfall MUST be reported to the user.
+- `approximate` — substituted, and report the shortfall to the user.
 - `none` — left as written and reported (and marked with `# tune-it:` above the line if it is a misread frontmatter field).
 
 ## Agent-invocation parameters
@@ -29,7 +29,6 @@ Notes on approximate boundaries:
 | `claude-*-sonnet*` / `sonnet` | Any | `sonnet` | omit / default model | `inherit` (or `flash` for fast tasks) | `provider/model` or omit (configured default) | omit hardcoded model pin | exact (Claude) / approximate (other) |
 | `claude-*-opus*` / `opus` | Any | `opus` | omit / high-reasoning model | `pro` | `provider/model` or omit | omit hardcoded model pin | exact (Claude) / approximate (other) |
 | `claude-*-haiku*` / `haiku` | Any | `haiku` | omit / fast model | `flash` or `flash_lite` | `small_model` or omit | omit hardcoded model pin | exact (Claude) / approximate (other) |
-| `claude-fable-*` | Cursor | `fable` | omit / default model | `pro` | omit / configured default | omit hardcoded model pin | exact (Claude) / approximate (other) |
 | `grok-*` / `o3` / `gpt-*` / `gemini-*` | Other provider | `sonnet` or `opus` (by tier) | native OpenAI model or omit | `inherit` / `pro` / `flash` (by tier) | `provider/model` or omit | omit hardcoded model pin | approximate |
 
 Cross-provider model substitutions are always `approximate` because cost, latency, and capability tiers do not map 1:1.
@@ -61,20 +60,12 @@ Core Agent Skills fields shared identically across Claude Code, Codex, Antigravi
 
 Harness-specific frontmatter behavior:
 
-- **Claude Code**:
-  - **Acted on**: `name`, `description`, `when_to_use`, `argument-hint`, `arguments`, `disable-model-invocation`, `user-invocable`, `allowed-tools`, `disallowed-tools`, `model`, `effort`, `context`, `agent`, `background`, `hooks`, `paths`, `shell`.
-  - **Accepted and ignored**: `metadata`, `license`, `compatibility`.
-- **Codex**:
-  - **Acted on**: `name`, `description` (and optional `agents/openai.yaml` sidecar for UI metadata).
-  - **Ignored / inert**: Claude-only execution fields like `context`, `agent`, `hooks`, `paths`, `disable-model-invocation`. Note as `approximate`/`none` if the skill relies on `disable-model-invocation: true` or `context: fork` for safety.
-- **Antigravity**:
-  - **Acted on**: `name`, `description`.
-  - **Ignored / inert**: Claude-only execution fields like `context`, `agent`, `hooks`, `paths`, `disable-model-invocation`. Note as `approximate`/`none` if the skill relies on `disable-model-invocation: true` or `context: fork` for safety.
-- **OpenCode**:
-  - **Acted on**: `name`, `description`.
-  - **Ignored / inert**: Claude-only execution fields like `context`, `agent`, `hooks`, `paths`, `disable-model-invocation`. Note as `approximate`/`none` if the skill relies on `disable-model-invocation: true` or `context: fork` for safety.
+- **Claude Code**: acts on `name`, `description`, `when_to_use`, `argument-hint`, `arguments`, `disable-model-invocation`, `user-invocable`, `allowed-tools`, `disallowed-tools`, `model`, `effort`, `context`, `agent`, `background`, `hooks`, `paths`, `shell`.
+- **OpenCode**: acts on `name`, `description`, and `disable-model-invocation`; ignores Claude-only execution fields (`context`, `agent`, `hooks`, `paths`, `allowed-tools`, etc.).
+- **Codex**: acts on `name` and `description` (plus `agents/openai.yaml`, where `policy.allow_implicit_invocation: false` is an `approximate` substitute for `disable-model-invocation: true`); ignores Claude-only execution fields (`context`, `agent`, `hooks`, `paths`, `disable-model-invocation`).
+- **Antigravity**: acts on `name` and `description`; has no implicit-invocation switch and ignores Claude-only execution fields (`context`, `agent`, `hooks`, `paths`, `disable-model-invocation`).
 
-When adapting a skill whose frontmatter relies on a Claude-only safety field (such as `disable-model-invocation: true`) for Codex, Antigravity, OpenCode, or `portable`, warn clearly that those harnesses ignore that field unless reinforced in the `description` and body instructions.
+When a skill relies on a Claude-only safety or isolation field (such as `context: fork` outside Claude Code, or `disable-model-invocation: true` on Antigravity or `portable`), tier it as `approximate` (where a substitute such as Codex's `agents/openai.yaml` exists) or `none`, and warn clearly unless reinforced in the description and body instructions.
 
 ## Hook, slash-command, and state-path conventions
 
@@ -86,7 +77,7 @@ When adapting a skill whose frontmatter relies on a Claude-only safety field (su
 
 ## Foreign sidecars
 
-Whole files inside a skill directory that only one harness reads. `tune-it --remove` deletes only rows from this table whose owner harness is NOT targeted by `--for` and NOT wired in `wiring.json`. `service-it` reads this same table to keep removed sidecars from flipping a skill to `forked`.
+Whole files inside a skill directory that only one harness reads. `scripts/garage.py sidecars` and `scripts/garage.py skill-state` enforce this same list (`KNOWN_SIDECARS`): `tune-it --remove` deletes only rows whose owner harness is not targeted by `--for` and not wired in `wiring.json`, and `service-it` keeps removed sidecars from flipping a skill to `forked`.
 
 | Path | Source |
 | --- | --- |

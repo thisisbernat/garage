@@ -7,8 +7,10 @@ import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -34,6 +36,13 @@ GARAGE_GITIGNORE_ENTRIES = [
     ".DS_Store",
     "*.tmp.*",
 ]
+
+# Keep aligned with ## Foreign sidecars in skills/tune-it/references/harness-features.md.
+KNOWN_SIDECARS: list[tuple[str, str]] = [
+    ("agents/openai.yaml", "codex"),
+]
+
+SKILL_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
 
 
 def garage_home() -> Path:
@@ -184,16 +193,22 @@ def is_git_repo(directory: Path) -> bool:
     return (directory / ".git").exists()
 
 
-def git_run(directory: Path, args: list[str], check: bool = False) -> subprocess.CompletedProcess[str]:
+def git_run(
+    directory: Path,
+    args: list[str],
+    check: bool = False,
+    env: dict[str, str] | None = None,
+) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         ["git", "-C", str(directory), *args],
         capture_output=True,
         text=True,
         check=check,
+        env=env,
     )
 
 
-def git_commit_with_fallback(directory: Path, message: str) -> subprocess.CompletedProcess[str]:
+def _git_identity_args(directory: Path) -> list[str]:
     name_res = git_run(directory, ["config", "--get", "user.name"])
     email_res = git_run(directory, ["config", "--get", "user.email"])
     extra: list[str] = []
@@ -201,7 +216,87 @@ def git_commit_with_fallback(directory: Path, message: str) -> subprocess.Comple
         extra.extend(["-c", "user.name=garage"])
     if email_res.returncode != 0 or not email_res.stdout.strip():
         extra.extend(["-c", "user.email=garage@local"])
-    return git_run(directory, [*extra, "commit", "-m", message])
+    return extra
+
+
+def git_commit_with_fallback(
+    directory: Path, message: str, paths: list[str] | None = None
+) -> subprocess.CompletedProcess[str]:
+    extra = _git_identity_args(directory)
+    cmd = [*extra, "commit", "-m", message]
+    if paths:
+        cmd.extend(["--only", "--", *paths])
+    return git_run(directory, cmd)
+
+
+def git_commit_scoped_paths(directory: Path, message: str, paths: list[str]) -> str | None:
+    """Atomically stage and commit only `paths` using an isolated temporary index.
+
+    Commits the exact snapshot verified by `diff --cached`, leaving any unrelated
+    staged entries in the repository's real index untouched. Returns the short
+    commit SHA, or None if `paths` have no changes relative to HEAD.
+    """
+    head_res = git_run(directory, ["rev-parse", "--verify", "HEAD"])
+    if head_res.returncode != 0:
+        add_res = git_run(directory, ["add", "-A", "--", *paths])
+        if add_res.returncode != 0:
+            raise SystemExit(f"git add failed: {add_res.stderr.strip()}")
+        diff_res = git_run(directory, ["diff", "--cached", "--quiet", "--", *paths])
+        if diff_res.returncode == 0:
+            return None
+        res = git_commit_with_fallback(directory, message, paths=paths)
+        if res.returncode != 0:
+            raise SystemExit(f"git commit failed: {res.stderr.strip()}")
+        return git_run(directory, ["rev-parse", "--short", "HEAD"]).stdout.strip()
+
+    head_sha = head_res.stdout.strip()
+    git_dir_res = git_run(directory, ["rev-parse", "--git-dir"])
+    if git_dir_res.returncode != 0 or not git_dir_res.stdout.strip():
+        raise SystemExit(f"git rev-parse --git-dir failed: {git_dir_res.stderr.strip()}")
+    git_dir = Path(git_dir_res.stdout.strip())
+    if not git_dir.is_absolute():
+        git_dir = (directory / git_dir).resolve()
+    fd, tmp_index_path = tempfile.mkstemp(prefix="garage-index-", dir=str(git_dir))
+    os.close(fd)
+    os.unlink(tmp_index_path)
+    scoped_env = os.environ.copy()
+    scoped_env["GIT_INDEX_FILE"] = tmp_index_path
+    try:
+        rt = git_run(directory, ["read-tree", head_sha], env=scoped_env)
+        if rt.returncode != 0:
+            raise SystemExit(f"git read-tree failed: {rt.stderr.strip()}")
+        add_res = git_run(directory, ["add", "-A", "--", *paths], env=scoped_env)
+        if add_res.returncode != 0:
+            raise SystemExit(f"git add failed: {add_res.stderr.strip()}")
+        diff_res = git_run(directory, ["diff", "--cached", "--quiet", head_sha], env=scoped_env)
+        if diff_res.returncode == 0:
+            return None
+        wt = git_run(directory, ["write-tree"], env=scoped_env)
+        if wt.returncode != 0:
+            raise SystemExit(f"git write-tree failed: {wt.stderr.strip()}")
+        tree_sha = wt.stdout.strip()
+        extra = _git_identity_args(directory)
+        gpg_res = git_run(directory, ["config", "--bool", "--get", "commit.gpgSign"])
+        sign_args = ["-S"] if gpg_res.returncode == 0 and gpg_res.stdout.strip() == "true" else []
+        ct = git_run(
+            directory,
+            [*extra, "commit-tree", *sign_args, tree_sha, "-p", head_sha, "-m", message],
+            env=scoped_env,
+        )
+        if ct.returncode != 0:
+            raise SystemExit(f"git commit-tree failed: {ct.stderr.strip()}")
+        new_sha = ct.stdout.strip()
+        ur = git_run(directory, ["update-ref", "-m", f"commit: {message}", "HEAD", new_sha, head_sha])
+        if ur.returncode != 0:
+            raise SystemExit(f"git update-ref failed: {ur.stderr.strip()}")
+        # Refresh only the committed paths in the real index without disturbing other staged files
+        rst = git_run(directory, ["reset", "-q", "HEAD", "--", *paths])
+        if rst.returncode != 0:
+            raise SystemExit(f"git reset failed after commit {new_sha[:7]}: {rst.stderr.strip()}")
+        return git_run(directory, ["rev-parse", "--short", "HEAD"]).stdout.strip()
+    finally:
+        if os.path.exists(tmp_index_path):
+            os.unlink(tmp_index_path)
 
 
 def ensure_garage_gitignore(home: Path) -> None:
@@ -280,9 +375,15 @@ def cmd_commit(args: argparse.Namespace) -> None:
     ensure_garage_gitignore(home)
     if args.paths:
         paths = [p.strip() for raw in args.paths for p in raw.split(",") if p.strip()]
-        add_res = git_run(home, ["add", "-A", "--", *paths])
-    else:
-        add_res = git_run(home, ["add", "-A"])
+        if paths:
+            sha = git_commit_scoped_paths(home, args.message, paths)
+            if sha is None:
+                print("Nothing to commit in garage")
+                return
+            print(f"committed       {sha}  {args.message}")
+            return
+
+    add_res = git_run(home, ["add", "-A"])
     if add_res.returncode != 0:
         raise SystemExit(f"git add failed: {add_res.stderr.strip()}")
 
@@ -309,14 +410,9 @@ def cmd_checkpoint(args: argparse.Namespace) -> None:
         return
 
     msg = args.message or f"edit: local changes to {args.skill}"
-    git_run(home, ["add", "-A", "--", target], check=True)
-    diff_res = git_run(home, ["diff", "--cached", "--quiet"])
-    if diff_res.returncode == 0:
+    sha = git_commit_scoped_paths(home, msg, [target])
+    if sha is None:
         return
-    res = git_commit_with_fallback(home, msg)
-    if res.returncode != 0:
-        raise SystemExit(f"git checkpoint commit failed: {res.stderr.strip()}")
-    sha = git_run(home, ["rev-parse", "--short", "HEAD"]).stdout.strip()
     print(f"checkpoint      {sha}  {msg}")
 
 
@@ -757,14 +853,17 @@ def cmd_wire(args: argparse.Namespace) -> None:
             if add_git_exclude(project_dir, rel):
                 print(f"excluded        {rel} (in .git/info/exclude)")
 
+        record_path = contract_tilde(dest) if args.scope == "user" else str(dest)
         if str(dest) not in existing:
-            wires.append(
-                {
-                    "scope": args.scope,
-                    "path": contract_tilde(dest) if args.scope == "user" else str(dest),
-                }
-            )
+            wires.append({"scope": args.scope, "path": record_path})
             existing.add(str(dest))
+        else:
+            # Update existing record's scope when a shared location (e.g. $HOME project) changes scope
+            for w in wires:
+                if str(expand_tilde(w["path"])) == str(dest):
+                    w["scope"] = args.scope
+                    w["path"] = record_path
+                    break
 
     write_wiring(all_wiring)
 
@@ -939,6 +1038,444 @@ def cmd_provenance_delete_shared(args: argparse.Namespace) -> None:
         write_provenance(prov)
 
 
+def is_explicit_path(target: str) -> bool:
+    return (
+        target in (".", "..")
+        or target.startswith(("~", "/", "./", "../"))
+        or "/" in target
+        or (os.sep != "/" and os.sep in target)
+    )
+
+
+def resolve_skill_dir(target: str) -> tuple[Path, str | None]:
+    home_skills = (garage_home() / "skills").resolve()
+    if is_explicit_path(target):
+        as_path = expand_tilde(target)
+        if not as_path.is_dir():
+            raise SystemExit(f"Skill directory not found: {target}")
+        resolved = as_path.resolve()
+        parked_name: str | None = resolved.name if resolved.parent == home_skills else None
+        return resolved, parked_name
+    parked = home_skills / target
+    if parked.is_dir():
+        return parked.resolve(), target
+    raise SystemExit(
+        f"Parked skill not found: {target} (pass an explicit path like ./{target} for a local directory)"
+    )
+
+
+def wired_harnesses_for(skill: str) -> set[str]:
+    harnesses: set[str] = set()
+    expected = (garage_home() / "skills" / skill).resolve()
+    for w in read_wiring().get(skill, []):
+        abs_w = expand_tilde(w["path"])
+        if not abs_w.is_symlink() or not abs_w.exists():
+            continue
+        try:
+            if abs_w.resolve() != expected:
+                continue
+        except OSError:
+            continue
+        parent = str(abs_w.parent).replace("\\", "/").rstrip("/")
+        scope = w.get("scope", "user")
+        if parent.endswith("/.claude/skills"):
+            harnesses.add("claude")
+        elif parent.endswith("/.agents/skills"):
+            harnesses.add("codex")
+            if scope == "project":
+                harnesses.add("antigravity")
+        elif parent.endswith("/.gemini/config/skills"):
+            harnesses.add("antigravity")
+        elif parent.endswith("/.config/opencode/skills") or parent.endswith("/.opencode/skills"):
+            harnesses.add("opencode")
+    return harnesses
+
+
+def cmd_sidecars(args: argparse.Namespace) -> None:
+    target_dir, parked_name = resolve_skill_dir(args.target)
+    if args.for_target == "portable":
+        for_harnesses = {"claude", "codex", "antigravity", "opencode"}
+    elif args.for_target:
+        for_harnesses = {args.for_target}
+    else:
+        for_harnesses = set()
+    wired = wired_harnesses_for(parked_name) if parked_name else set()
+
+    results: list[dict[str, Any]] = []
+    for rel_path, owner in KNOWN_SIDECARS:
+        if not (target_dir / rel_path).exists():
+            continue
+        used_by: list[str] = []
+        if owner in for_harnesses:
+            used_by.append(f"--for {args.for_target}")
+        if owner in wired:
+            used_by.append("active wiring")
+        removable = not used_by
+        if args.removable_only and not removable:
+            continue
+        results.append(
+            {
+                "path": rel_path,
+                "owner": owner,
+                "removable": removable,
+                "usedBy": used_by,
+            }
+        )
+
+    if args.json:
+        print(json.dumps(results, indent=2))
+        return
+    for item in results:
+        status = "removable" if item["removable"] else f"kept ({', '.join(item['usedBy'])})"
+        print(f"{item['path']}\t{item['owner']}\t{status}")
+
+
+STREAM_CHUNK_SIZE = 65536
+MAX_FRONTMATTER_BYTES = 262144
+
+
+def read_normalized_frontmatter(fh: Any) -> bytes | None:
+    """Read opening YAML frontmatter (omitting name:) from a binary file handle.
+
+    Leaves the file handle positioned at the start of the body. Returns None and
+    rewinds to 0 if the file has no valid opening/closing '---' frontmatter within
+    MAX_FRONTMATTER_BYTES.
+    """
+    first = fh.readline(STREAM_CHUNK_SIZE)
+    if not re.match(rb"^---[ \t]*\r?\n?$", first):
+        fh.seek(0)
+        return None
+    total = len(first)
+    out = [first]
+    while total < MAX_FRONTMATTER_BYTES:
+        line = fh.readline(STREAM_CHUNK_SIZE)
+        if not line or (len(line) == STREAM_CHUNK_SIZE and not line.endswith(b"\n")):
+            fh.seek(0)
+            return None
+        total += len(line)
+        if re.match(rb"^---[ \t]*\r?\n?$", line):
+            out.append(line)
+            return b"".join(out)
+        if not re.match(rb"^name:(?:[ \t]|$|\r|\n)", line):
+            out.append(line)
+    fh.seek(0)
+    return None
+
+
+def streams_equal(fh1: Any, fh2: Any) -> bool:
+    while True:
+        c1 = fh1.read(STREAM_CHUNK_SIZE)
+        c2 = fh2.read(STREAM_CHUNK_SIZE)
+        if c1 != c2:
+            return False
+        if not c1:
+            return True
+
+
+def entries_equal(local_path: Path, base_path: Path, ignore_frontmatter_name: bool) -> bool:
+    ls = os.lstat(local_path)
+    bs = os.lstat(base_path)
+    l_is_link = stat.S_ISLNK(ls.st_mode)
+    b_is_link = stat.S_ISLNK(bs.st_mode)
+    if l_is_link or b_is_link:
+        return l_is_link and b_is_link and os.readlink(local_path) == os.readlink(base_path)
+
+    if not stat.S_ISREG(ls.st_mode) or not stat.S_ISREG(bs.st_mode):
+        return stat.S_IFMT(ls.st_mode) == stat.S_IFMT(bs.st_mode) and ls.st_rdev == bs.st_rdev
+
+    if not ignore_frontmatter_name and ls.st_size != bs.st_size:
+        return False
+
+    with open(local_path, "rb") as f1, open(base_path, "rb") as f2:
+        if ignore_frontmatter_name:
+            fm1 = read_normalized_frontmatter(f1)
+            fm2 = read_normalized_frontmatter(f2)
+            if fm1 != fm2:
+                return False
+        return streams_equal(f1, f2)
+
+
+def tree_entries(root: Path) -> tuple[dict[str, Path], set[str]]:
+    files: dict[str, Path] = {}
+    dirs: set[str] = set()
+
+    def on_walk_error(exc: OSError) -> None:
+        raise SystemExit(f"Cannot scan directory {exc.filename or root}: {exc.strerror or exc}")
+
+    for dirpath, dirnames, filenames in os.walk(root, followlinks=False, onerror=on_walk_error):
+        kept_dirs: list[str] = []
+        for d in sorted(dirnames):
+            if d == ".git":
+                continue
+            dpath = Path(dirpath) / d
+            rel = dpath.relative_to(root).as_posix()
+            if dpath.is_symlink():
+                files[rel] = dpath
+            else:
+                dirs.add(rel)
+                kept_dirs.append(d)
+        dirnames[:] = kept_dirs
+        for fname in sorted(filenames):
+            fpath = Path(dirpath) / fname
+            rel = fpath.relative_to(root).as_posix()
+            files[rel] = fpath
+    return files, dirs
+
+
+def sidecar_parent_dirs() -> set[str]:
+    parents: set[str] = set()
+    for rel_path, _ in KNOWN_SIDECARS:
+        p = Path(rel_path).parent
+        while str(p) not in ("", "."):
+            parents.add(p.as_posix())
+            p = p.parent
+    return parents
+
+
+def cmd_skill_state(args: argparse.Namespace) -> None:
+    if args.raw:
+        local_dir = expand_tilde(args.target).resolve()
+        if not local_dir.is_dir():
+            raise SystemExit(f"Directory not found: {local_dir}")
+    else:
+        local_dir, _ = resolve_skill_dir(args.target)
+
+    base_dir = expand_tilde(args.base_dir).resolve()
+    if not base_dir.is_dir():
+        raise SystemExit(f"Base directory not found: {base_dir}")
+
+    local_files, local_dirs = tree_entries(local_dir)
+    base_files, base_dirs = tree_entries(base_dir)
+    sidecar_paths = {p for p, _ in KNOWN_SIDECARS}
+    sidecar_parents = sidecar_parent_dirs()
+
+    diffs: list[str] = []
+    for rel in sorted(set(local_files) | set(base_files)):
+        in_local = rel in local_files
+        in_base = rel in base_files
+        if in_base and not in_local:
+            if not args.raw and rel in sidecar_paths:
+                continue
+            diffs.append(f"deleted: {rel}")
+        elif in_local and not in_base:
+            diffs.append(f"added: {rel}")
+        else:
+            ignore_name = not args.raw and rel == "SKILL.md"
+            if not entries_equal(local_files[rel], base_files[rel], ignore_name):
+                diffs.append(f"modified: {rel}")
+
+    for rel_dir in sorted(local_dirs | base_dirs):
+        if rel_dir in base_dirs and rel_dir not in local_dirs:
+            if not args.raw and rel_dir in sidecar_parents:
+                # Ignore empty parent dir pruned alongside a removed known sidecar
+                prefix = rel_dir + "/"
+                if any(sp.startswith(prefix) and sp in base_files and sp not in local_files for sp in sidecar_paths):
+                    continue
+            diffs.append(f"deleted dir: {rel_dir}")
+        elif rel_dir in local_dirs and rel_dir not in base_dirs:
+            diffs.append(f"added dir: {rel_dir}")
+
+    print("forked" if diffs else "tracked")
+    if args.verbose and diffs:
+        for d in diffs:
+            print(f"  {d}", file=sys.stderr)
+
+
+def check_quoted_trailing(rest: str, skill_md: Path, lineno: int) -> None:
+    if not rest:
+        return
+    if rest[0] not in (" ", "\t"):
+        raise SystemExit(
+            f"{skill_md}:{lineno}: unexpected trailing content after quoted string (comments require leading whitespace)"
+        )
+    stripped = rest.strip()
+    if stripped and not stripped.startswith("#"):
+        raise SystemExit(f"{skill_md}:{lineno}: unexpected trailing content after quoted string")
+
+
+def check_quoted_comment_spacing(fm_lines: list[str], skill_md: Path) -> None:
+    """Enforce YAML 1.2 whitespace before '#' after single-line quoted values."""
+    for offset, line in enumerate(fm_lines, start=2):
+        if not line.strip() or line.startswith((" ", "\t", "#")):
+            continue
+        m = re.match(r"^(?:[a-zA-Z0-9_-]+|\"[^\"]*\"|'[^']*'):\s+(.*)$", line)
+        if not m:
+            continue
+        val = m.group(1).strip()
+        if not val or val[0] not in ('"', "'"):
+            continue
+        quote = val[0]
+        i = 1
+        while i < len(val):
+            ch = val[i]
+            if quote == '"' and ch == "\\":
+                i += 2
+                continue
+            if ch == quote:
+                if quote == "'" and i + 1 < len(val) and val[i + 1] == "'":
+                    i += 2
+                    continue
+                check_quoted_trailing(val[i + 1 :], skill_md, offset)
+                break
+            i += 1
+
+
+RUBY_YAML_VALIDATOR = r"""
+require "psych"
+require "json"
+require "date"
+require "time"
+
+text = STDIN.read
+loaded = Psych.safe_load(text, permitted_classes: [Date, Time], aliases: false)
+unless loaded.is_a?(Hash)
+  STDERR.puts "YAML frontmatter must be a mapping"
+  exit 1
+end
+
+doc = Psych.parse(text)
+cl = Psych::ClassLoader::Restricted.new(["Date", "Time"], [])
+visitor = Psych::Visitors::NoAliasRuby.new(Psych::ScalarScanner.new(cl), cl)
+def check_dups(node, visitor)
+  case node
+  when Psych::Nodes::Mapping
+    seen = {}
+    node.children.each_slice(2) do |k_node, v_node|
+      k = visitor.accept(k_node)
+      if seen.key?(k)
+        STDERR.puts "duplicate YAML key: #{k.inspect}"
+        exit 1
+      end
+      seen[k] = true
+      check_dups(v_node, visitor)
+    end
+  when Psych::Nodes::Sequence
+    node.children.each { |c| check_dups(c, visitor) }
+  end
+end
+check_dups(doc.root, visitor) if doc && doc.root
+
+puts JSON.generate({"name" => loaded["name"], "description" => loaded["description"]})
+"""
+
+
+def parse_yaml_frontmatter(fm_text: str, skill_md: Path) -> dict[str, Any]:
+    """Parse YAML frontmatter strictly using PyYAML or Ruby Psych (libyaml)."""
+    try:
+        import yaml  # type: ignore
+    except ImportError:
+        yaml = None
+
+    if yaml is not None:
+        class UniqueKeySafeLoader(yaml.SafeLoader):
+            pass
+
+        def construct_unique_mapping(loader: Any, node: Any, deep: bool = False) -> dict[Any, Any]:
+            mapping: dict[Any, Any] = {}
+            for key_node, value_node in node.value:
+                key = loader.construct_object(key_node, deep=deep)
+                if key in mapping:
+                    raise yaml.constructor.ConstructorError(
+                        "while constructing a mapping",
+                        node.start_mark,
+                        f"found duplicate key {key!r}",
+                        key_node.start_mark,
+                    )
+                mapping[key] = loader.construct_object(value_node, deep=deep)
+            return mapping
+
+        UniqueKeySafeLoader.add_constructor(
+            yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, construct_unique_mapping
+        )
+        try:
+            loaded = yaml.load(fm_text, Loader=UniqueKeySafeLoader)
+        except Exception as exc:
+            raise SystemExit(f"{skill_md}: invalid YAML frontmatter: {exc}")
+        if not isinstance(loaded, dict):
+            raise SystemExit(f"{skill_md}: YAML frontmatter must be a mapping")
+        return {"name": loaded.get("name"), "description": loaded.get("description")}
+
+    ruby_bin = shutil.which("ruby")
+    if ruby_bin:
+        res = subprocess.run(
+            [ruby_bin, "-e", RUBY_YAML_VALIDATOR],
+            input=fm_text,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if res.returncode != 0:
+            err = (res.stderr or res.stdout).strip() or "invalid YAML frontmatter"
+            raise SystemExit(f"{skill_md}: invalid YAML frontmatter: {err}")
+        try:
+            parsed = json.loads(res.stdout)
+        except json.JSONDecodeError as exc:
+            raise SystemExit(f"{skill_md}: failed to decode YAML parser output: {exc}")
+        if not isinstance(parsed, dict):
+            raise SystemExit(f"{skill_md}: YAML frontmatter must be a mapping")
+        return parsed
+
+    # Minimal stdlib fallback when neither PyYAML nor Ruby is installed
+    print(
+        f"Warning: neither PyYAML nor ruby is available; performing basic frontmatter checks on {skill_md}",
+        file=sys.stderr,
+    )
+    fallback: dict[str, Any] = {}
+    for line in fm_text.splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        m = re.match(r"^(name|description):\s*(.*)$", line)
+        if not m:
+            continue
+        val = m.group(2).strip()
+        if val.startswith("#"):
+            val = ""
+        elif (len(val) >= 2 and val[0] == '"' and val[-1] == '"') or (
+            len(val) >= 2 and val[0] == "'" and val[-1] == "'"
+        ):
+            val = val[1:-1]
+        fallback[m.group(1)] = val
+    return fallback
+
+
+def cmd_validate_skill(args: argparse.Namespace) -> None:
+    target_dir, _ = resolve_skill_dir(args.target)
+    skill_md = target_dir / "SKILL.md"
+    if not skill_md.is_file():
+        raise SystemExit(f"Missing SKILL.md in {target_dir}")
+
+    lines = skill_md.read_text(encoding="utf-8").splitlines()
+    if not lines or not re.match(r"^---[ \t]*$", lines[0]):
+        raise SystemExit(f"{skill_md}: missing opening '---' YAML frontmatter delimiter")
+    end_idx: int | None = None
+    for idx, line in enumerate(lines[1:], start=1):
+        if re.match(r"^---[ \t]*$", line):
+            end_idx = idx
+            break
+    if end_idx is None:
+        raise SystemExit(f"{skill_md}: missing closing '---' YAML frontmatter delimiter")
+
+    fm_lines = lines[1:end_idx]
+    fm_text = "\n".join(fm_lines)
+    check_quoted_comment_spacing(fm_lines, skill_md)
+    parsed = parse_yaml_frontmatter(fm_text, skill_md)
+
+    raw_name = parsed.get("name")
+    raw_desc = parsed.get("description")
+    if not isinstance(raw_name, str) or not raw_name:
+        raise SystemExit(f"{skill_md}: missing string 'name:' in frontmatter")
+    if not SKILL_NAME_RE.match(raw_name):
+        raise SystemExit(f"{skill_md}: invalid skill name '{raw_name}' (expected ^[a-z0-9][a-z0-9-]*$)")
+    expected = args.expect_name or target_dir.name
+    if raw_name != expected:
+        raise SystemExit(f"{skill_md}: frontmatter name '{raw_name}' does not match expected '{expected}'")
+    if not isinstance(raw_desc, str) or not raw_desc.strip():
+        raise SystemExit(f"{skill_md}: missing non-empty string 'description:' in frontmatter")
+
+    print(f"ok: {contract_tilde(target_dir)} (name={raw_name})")
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="garage.py", description="garage helper CLI")
     sub = p.add_subparsers(dest="command", required=True)
@@ -1032,6 +1569,25 @@ def build_parser() -> argparse.ArgumentParser:
     pds = sub.add_parser("provenance-delete-shared", help="Remove a sharedFiles entry")
     pds.add_argument("url")
     pds.set_defaults(func=cmd_provenance_delete_shared)
+
+    sc = sub.add_parser("sidecars", help="List known foreign sidecars and whether they are removable")
+    sc.add_argument("target", help="Parked skill name or directory path")
+    sc.add_argument("--for", dest="for_target", choices=["claude", "codex", "antigravity", "opencode", "portable"])
+    sc.add_argument("--removable-only", action="store_true")
+    sc.add_argument("--json", action="store_true")
+    sc.set_defaults(func=cmd_sidecars)
+
+    ss = sub.add_parser("skill-state", help="Compare a skill (or --raw directory) against a base tree: tracked or forked")
+    ss.add_argument("target", help="Parked skill name or directory path")
+    ss.add_argument("base_dir", help="Upstream base directory to compare against")
+    ss.add_argument("--raw", action="store_true", help="Compare verbatim without ignoring frontmatter name: or removed sidecars")
+    ss.add_argument("--verbose", action="store_true", help="Print differing paths to stderr")
+    ss.set_defaults(func=cmd_skill_state)
+
+    vs = sub.add_parser("validate-skill", help="Verify SKILL.md frontmatter delimiters, YAML syntax, name, and description")
+    vs.add_argument("target", help="Parked skill name or directory path")
+    vs.add_argument("--expect-name", help="Expected name: value (defaults to directory basename)")
+    vs.set_defaults(func=cmd_validate_skill)
 
     return p
 

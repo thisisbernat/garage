@@ -129,9 +129,18 @@ EOF
 
     # Test commit + checkpoint + history + wiring.json gitignore isolation
     "$py_bin" "$GARAGE_PY" commit "park: alpha and beta" >/dev/null
+    # Pre-staged unrelated file must NOT be swept into checkpoint or commit --paths
+    echo "staged shared edit" >> "$fake_garage/scripts/helper.sh"
+    git -C "$fake_garage" add scripts/helper.sh
     echo "local tweak" >> "$fake_garage/skills/alpha/SKILL.md"
     "$py_bin" "$GARAGE_PY" checkpoint alpha >/dev/null
     "$py_bin" "$GARAGE_PY" history alpha | grep -q "edit: local changes to alpha"
+    if git -C "$fake_garage" show --name-only --pretty="" HEAD | grep -q "^scripts/helper.sh$"; then
+      echo "Expected checkpoint to exclude pre-staged unrelated scripts/helper.sh" >&2
+      exit 1
+    fi
+    "$py_bin" "$GARAGE_PY" commit "edit: local changes to scripts" --paths "scripts" >/dev/null
+    git -C "$fake_garage" show --name-only --pretty="" HEAD | grep -q "^scripts/helper.sh$"
 
     # Test user + project wiring with --exclude (and confirm git status stays clean!)
     "$py_bin" "$GARAGE_PY" wire alpha --scope user --harness all >/dev/null
@@ -153,8 +162,184 @@ EOF
     rm "$fake_project/.opencode/skills/alpha"
     "$py_bin" "$GARAGE_PY" wires alpha | grep -q "missing"
     "$py_bin" "$GARAGE_PY" unwire alpha --prune >/dev/null
-    ! "$py_bin" "$GARAGE_PY" wires alpha | grep -q "\.opencode/skills/alpha"
+    if "$py_bin" "$GARAGE_PY" wires alpha | grep -q "\.opencode/skills/alpha"; then
+      echo "Expected pruned opencode wire to be absent" >&2
+      exit 1
+    fi
     "$py_bin" "$GARAGE_PY" wire alpha --scope project --harness opencode --project "$fake_project" --exclude >/dev/null
+
+    # Test validate-skill, sidecars, and skill-state
+    "$py_bin" "$GARAGE_PY" validate-skill alpha >/dev/null
+
+    # Malformed frontmatter must fail validation even without PyYAML (explicit if + -I to ignore PYTHONPATH/site-packages)
+    local bad_skill="$tmp_dir/bad-skill"
+    mkdir -p "$bad_skill"
+    expect_validate_fail() {
+      local case_label="$1"
+      if "$py_bin" "$GARAGE_PY" validate-skill "$bad_skill" >/dev/null 2>&1; then
+        echo "Expected validate-skill to fail ($case_label), but it succeeded" >&2
+        exit 1
+      fi
+      if "$py_bin" -I "$GARAGE_PY" validate-skill "$bad_skill" >/dev/null 2>&1; then
+        echo "Expected validate-skill (-I) to fail ($case_label), but it succeeded" >&2
+        exit 1
+      fi
+    }
+    printf -- '---\nname: bad-skill\ndescription: "unterminated\n---\n' > "$bad_skill/SKILL.md"
+    expect_validate_fail "unterminated double quote"
+    printf -- "---\nname: bad-skill\ndescription: 'unterminated\n---\n" > "$bad_skill/SKILL.md"
+    expect_validate_fail "unterminated single quote"
+    printf -- '---\nname: bad-skill\ndescription: "ok"\nnot valid yaml line\n---\n' > "$bad_skill/SKILL.md"
+    expect_validate_fail "invalid top-level line"
+    printf -- '---\nname: bad-skill\nname: bad-skill\ndescription: "ok"\n---\n' > "$bad_skill/SKILL.md"
+    expect_validate_fail "duplicate key"
+    printf -- '---\nname: bad-skill\ndescription: First\n"description": Second\n---\n' > "$bad_skill/SKILL.md"
+    expect_validate_fail "duplicate decoded quoted key"
+    printf -- '---\nname: "bad-skill "\ndescription: valid\n---\n' > "$bad_skill/SKILL.md"
+    expect_validate_fail "trailing whitespace in skill name"
+    printf -- '---\nname: bad-skill\ndescription: false\n---\n' > "$bad_skill/SKILL.md"
+    expect_validate_fail "boolean description"
+    printf -- '---\nname: bad-skill\ndescription: Use when: requested\n---\n' > "$bad_skill/SKILL.md"
+    expect_validate_fail "unquoted colon in plain scalar"
+    printf -- "---\nname: bad-skill\ndescription: '' # empty with comment\n---\n" > "$bad_skill/SKILL.md"
+    expect_validate_fail "empty quoted description with comment"
+    printf -- '---\nname: bad-skill\ndescription: # placeholder\n---\n' > "$bad_skill/SKILL.md"
+    expect_validate_fail "comment-only description"
+    printf -- '---\nname: bad-skill\ndescription: [unclosed\n---\n' > "$bad_skill/SKILL.md"
+    expect_validate_fail "unclosed flow sequence"
+    printf -- '---\nname: bad-skill\ndescription: valid\nmetadata: [one,,two]\n---\n' > "$bad_skill/SKILL.md"
+    expect_validate_fail "empty item in flow sequence"
+    printf -- '---\nname: bad-skill\ndescription: valid\nmetadata:\n  a: [unclosed\n---\n' > "$bad_skill/SKILL.md"
+    expect_validate_fail "malformed nested metadata"
+    printf -- '---\nname: bad-skill\ndescription: valid\nmetadata: {a: 1: 2}\n---\n' > "$bad_skill/SKILL.md"
+    expect_validate_fail "unquoted colon in flow mapping value"
+    printf -- '---\nname: bad-skill\ndescription: [first, second]\n---\n' > "$bad_skill/SKILL.md"
+    expect_validate_fail "non-string flow sequence description"
+    printf -- '---\nname: bad-skill\ndescription:\n  - first\n  - second\n---\n' > "$bad_skill/SKILL.md"
+    expect_validate_fail "non-string block sequence description"
+    printf -- '---\nname: bad-skill\ndescription: "text\\q"\n---\n' > "$bad_skill/SKILL.md"
+    expect_validate_fail "invalid backslash escape"
+    printf -- '---\nname: bad-skill\ndescription: "text"#comment\n---\n' > "$bad_skill/SKILL.md"
+    expect_validate_fail "double-quoted comment without space"
+    printf -- "---\nname: bad-skill\ndescription: 'text'#comment\n---\n" > "$bad_skill/SKILL.md"
+    expect_validate_fail "single-quoted comment without space"
+
+    # Valid external YAML frontmatter constructs must pass (with and without -I)
+    expect_validate_pass() {
+      "$py_bin" "$GARAGE_PY" validate-skill "$bad_skill" >/dev/null
+      "$py_bin" -I "$GARAGE_PY" validate-skill "$bad_skill" >/dev/null
+    }
+    printf -- '---\nname: bad-skill # trailing comment\ndescription: valid plain value # inline comment\n---\n' > "$bad_skill/SKILL.md"
+    expect_validate_pass
+    printf -- '---\nname: bad-skill\ndescription: "ok \\"quoted\\" \\u0041" # spaced comment\n---\n' > "$bad_skill/SKILL.md"
+    expect_validate_pass
+    printf -- '---\nname: bad-skill\ndescription: "[first, second]"\nmetadata: {owner: example}\n---\n' > "$bad_skill/SKILL.md"
+    expect_validate_pass
+    printf -- '---\nname: bad-skill\ndescription: valid\nmetadata: {"owner":"example"}\n---\n' > "$bad_skill/SKILL.md"
+    expect_validate_pass
+    printf -- '---\nname: bad-skill\ndescription: valid\nmetadata: [owner: example]\n---\n' > "$bad_skill/SKILL.md"
+    expect_validate_pass
+    printf -- '---\n"name": bad-skill\ndescription:\n  text on next line\n---\n' > "$bad_skill/SKILL.md"
+    expect_validate_pass
+    printf -- '---\nname: bad-skill\ndescription: "line one\n  line two"\n---\n' > "$bad_skill/SKILL.md"
+    expect_validate_pass
+    printf -- '---\nname: bad-skill\ndescription: |\n  # Inputs\n---\n' > "$bad_skill/SKILL.md"
+    expect_validate_pass
+    printf -- '---\nname: bad-skill\ndescription: Use when inspecting\n  project logs\n---\n' > "$bad_skill/SKILL.md"
+    expect_validate_pass
+    printf -- '---\ndescription: |\n  line one\n  ---\n  line two\nname: bad-skill\n---\n' > "$bad_skill/SKILL.md"
+    expect_validate_pass
+
+    mkdir -p "$fake_garage/skills/alpha/agents"
+    echo "interface: {}" > "$fake_garage/skills/alpha/agents/openai.yaml"
+    "$py_bin" "$GARAGE_PY" sidecars alpha --for claude | grep -q "agents/openai.yaml.*kept"
+    "$py_bin" "$GARAGE_PY" sidecars alpha --for codex | grep -q "agents/openai.yaml.*kept"
+    # Deleting Codex symlinks on disk (without unwire) must stop blocking cleanup
+    rm "$fake_home/.agents/skills/alpha" "$fake_project/.agents/skills/alpha"
+    "$py_bin" "$GARAGE_PY" sidecars alpha --for claude | grep -q "agents/openai.yaml.*removable"
+    # A relative Codex symlink resolving to the parked skill must still keep Codex sidecars
+    ln -s "../../../garage/skills/alpha" "$fake_home/.agents/skills/alpha"
+    "$py_bin" "$GARAGE_PY" sidecars alpha --for claude | grep -q "agents/openai.yaml.*kept"
+    rm "$fake_home/.agents/skills/alpha"
+    "$py_bin" "$GARAGE_PY" unwire alpha --all >/dev/null
+    # Claude-only wire inside an ancestor path containing .agents/skills must NOT count as Codex
+    local nested_proj="$tmp_dir/nested/.agents/skills/proj"
+    mkdir -p "$nested_proj"
+    "$py_bin" "$GARAGE_PY" wire alpha --scope project --harness claude --project "$nested_proj" >/dev/null
+    "$py_bin" "$GARAGE_PY" sidecars alpha --for claude | grep -q "agents/openai.yaml.*removable"
+    "$py_bin" "$GARAGE_PY" unwire alpha --all >/dev/null
+    "$py_bin" "$GARAGE_PY" sidecars alpha --for claude | grep -q "agents/openai.yaml.*removable"
+    "$py_bin" "$GARAGE_PY" sidecars alpha --for portable | grep -q "agents/openai.yaml.*kept"
+
+    local base_alpha="$tmp_dir/base-alpha"
+    cp -R "$fake_garage/skills/alpha" "$base_alpha"
+    # Removing a known sidecar and renaming frontmatter name: keep state tracked
+    rm -rf "$fake_garage/skills/alpha/agents"
+    sed 's/^name: alpha$/name: alpha-renamed/' "$fake_garage/skills/alpha/SKILL.md" > "$tmp_dir/renamed.md"
+    mv "$tmp_dir/renamed.md" "$fake_garage/skills/alpha/SKILL.md"
+    # Bare parked name must not be shadowed by a matching folder in cwd
+    mkdir -p "$fake_project/alpha"
+    echo "unrelated project file" > "$fake_project/alpha/README.md"
+    [ "$(cd "$fake_project" && "$py_bin" "$GARAGE_PY" skill-state alpha "$base_alpha")" = "tracked" ]
+    rm -rf "$fake_project/alpha"
+    # Key starting with name: (e.g. name:variant) must NOT be ignored by skill-state
+    printf -- '---\nname: alpha\nname:variant: old\ndescription: "a"\n---\n' > "$base_alpha/SKILL.md"
+    printf -- '---\nname: alpha-renamed\nname:variant: new\ndescription: "a"\n---\n' > "$fake_garage/skills/alpha/SKILL.md"
+    [ "$("$py_bin" "$GARAGE_PY" skill-state alpha "$base_alpha")" = "forked" ]
+    # Indented --- inside a block scalar must NOT end frontmatter before name:
+    printf -- '---\ndescription: |\n  keep\n  ---\nname: alpha\n---\n' > "$base_alpha/SKILL.md"
+    printf -- '---\ndescription: |\n  keep\n  ---\nname: alpha-renamed\n---\n' > "$fake_garage/skills/alpha/SKILL.md"
+    [ "$("$py_bin" "$GARAGE_PY" skill-state alpha "$base_alpha")" = "tracked" ]
+    # Unreadable directory inside skill tree must fail skill-state rather than silently report tracked
+    mkdir -p "$fake_garage/skills/alpha/locked"
+    echo "secret" > "$fake_garage/skills/alpha/locked/file.md"
+    chmod 000 "$fake_garage/skills/alpha/locked"
+    if ! ls "$fake_garage/skills/alpha/locked" >/dev/null 2>&1; then
+      if "$py_bin" "$GARAGE_PY" skill-state alpha "$base_alpha" >/dev/null 2>&1; then
+        chmod 755 "$fake_garage/skills/alpha/locked"
+        echo "Expected skill-state to fail on unreadable directory" >&2
+        exit 1
+      fi
+    fi
+    chmod 755 "$fake_garage/skills/alpha/locked"
+    rm -rf "$fake_garage/skills/alpha/locked"
+    # Restore standard alpha SKILL.md for remaining checks
+    cat > "$base_alpha/SKILL.md" <<'EOF'
+---
+name: alpha
+description: "Alpha test skill."
+---
+
+Run `python3 scripts/audit.py` or `{baseDir}/../../scripts/helper.sh`.
+Also call `/beta` when needed.
+local tweak
+EOF
+    cp "$base_alpha/SKILL.md" "$fake_garage/skills/alpha/SKILL.md"
+    # Directory symlinks, dangling symlinks, and /dev/zero symlinks are compared by target without following
+    ln -s "$tmp_dir" "$fake_garage/skills/alpha/dir-link"
+    [ "$("$py_bin" "$GARAGE_PY" skill-state alpha "$base_alpha")" = "forked" ]
+    ln -s "$fake_project" "$base_alpha/dir-link"
+    [ "$("$py_bin" "$GARAGE_PY" skill-state alpha "$base_alpha")" = "forked" ]
+    ln -sfn "$tmp_dir" "$base_alpha/dir-link"
+    ln -s "/nonexistent/dangling" "$fake_garage/skills/alpha/dangling-link"
+    ln -s "/nonexistent/dangling" "$base_alpha/dangling-link"
+    ln -s "/dev/zero" "$fake_garage/skills/alpha/zero-link"
+    ln -s "/dev/zero" "$base_alpha/zero-link"
+    [ "$("$py_bin" "$GARAGE_PY" skill-state alpha "$base_alpha")" = "tracked" ]
+    rm "$fake_garage/skills/alpha/dir-link" "$fake_garage/skills/alpha/dangling-link" "$fake_garage/skills/alpha/zero-link"
+    rm "$base_alpha/dir-link" "$base_alpha/dangling-link" "$base_alpha/zero-link"
+    # Extra empty directory in skill-state (both normal and --raw) must report forked
+    mkdir -p "$fake_garage/skills/alpha/empty-extra"
+    [ "$("$py_bin" "$GARAGE_PY" skill-state alpha "$base_alpha")" = "forked" ]
+    [ "$("$py_bin" "$GARAGE_PY" skill-state --raw "$fake_garage/skills/alpha" "$base_alpha")" = "forked" ]
+    rmdir "$fake_garage/skills/alpha/empty-extra"
+    # Editing instructions flips state to forked
+    echo "instruction edit" >> "$fake_garage/skills/alpha/SKILL.md"
+    [ "$("$py_bin" "$GARAGE_PY" skill-state alpha "$base_alpha")" = "forked" ]
+    # Restore alpha SKILL.md name for rebadge test and re-wire
+    cp "$base_alpha/SKILL.md" "$fake_garage/skills/alpha/SKILL.md"
+    "$py_bin" "$GARAGE_PY" wire alpha --scope user --harness all >/dev/null
+    "$py_bin" "$GARAGE_PY" wire alpha --scope project --harness all --project "$fake_project" --exclude >/dev/null
 
     # Test rebadge-wires
     mv "$fake_garage/skills/alpha" "$fake_garage/skills/alpha-two"
@@ -173,7 +358,10 @@ EOF
     [ ! -L "$fake_home/.config/opencode/skills/alpha-two" ]
     [ ! -L "$fake_project/.agents/skills/alpha-two" ]
     [ ! -L "$fake_project/.opencode/skills/alpha-two" ]
-    ! grep -q "alpha-two" "$fake_project/.git/info/exclude"
+    if grep -q "alpha-two" "$fake_project/.git/info/exclude"; then
+      echo "Expected alpha-two to be removed from .git/info/exclude" >&2
+      exit 1
+    fi
     "$py_bin" "$GARAGE_PY" provenance-delete alpha-two
   )
   rm -rf "$tmp_dir"
@@ -248,6 +436,7 @@ fi
 if command -v opencode >/dev/null 2>&1; then
   echo "==> Validating OpenCode plugin loading (isolated server)"
   OC_TMP="$(mktemp -d)"
+  mkdir -p "$OC_TMP/home" "$OC_TMP/config" "$OC_TMP/data" "$OC_TMP/cache" "$OC_TMP/state"
   OC_PORT="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')"
   cat > "$OC_TMP/opencode.json" <<EOF
 {
@@ -255,7 +444,9 @@ if command -v opencode >/dev/null 2>&1; then
   "plugins": ["$ROOT"]
 }
 EOF
-  OPENCODE_SERVER_PASSWORD=validate-test OPENCODE_CONFIG="$OC_TMP/opencode.json" \
+  HOME="$OC_TMP/home" XDG_CONFIG_HOME="$OC_TMP/config" XDG_DATA_HOME="$OC_TMP/data" \
+    XDG_CACHE_HOME="$OC_TMP/cache" XDG_STATE_HOME="$OC_TMP/state" \
+    OPENCODE_SERVER_PASSWORD=validate-test OPENCODE_CONFIG="$OC_TMP/opencode.json" \
     opencode serve --port "$OC_PORT" >"$OC_TMP/server.log" 2>&1 &
   OC_PID=$!
   cleanup_oc() {
