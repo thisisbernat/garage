@@ -154,7 +154,45 @@ EOF
     "$py_bin" "$GARAGE_PY" wires alpha | grep -q "missing"
     "$py_bin" "$GARAGE_PY" unwire alpha --prune >/dev/null
     ! "$py_bin" "$GARAGE_PY" wires alpha | grep -q "\.opencode/skills/alpha"
+    grep -q "project/\.opencode/skills/alpha" "$fake_garage/pruned.json"
+    [ -z "$(git -C "$fake_garage" status --porcelain)" ]
     "$py_bin" "$GARAGE_PY" wire alpha --scope project --harness opencode --project "$fake_project" --exclude >/dev/null
+    if grep -q "alpha" "$fake_garage/pruned.json"; then exit 1; fi
+
+    # Test that unwiring a missing link explicitly doesn't count as pruning it
+    rm "$fake_project/.opencode/skills/alpha"
+    "$py_bin" "$GARAGE_PY" unwire alpha --path "$(cd "$fake_project" && pwd -P)/.opencode/skills/alpha" >/dev/null
+    if grep -q "alpha" "$fake_garage/pruned.json"; then exit 1; fi
+    "$py_bin" "$GARAGE_PY" wire alpha --scope project --harness opencode --project "$fake_project" --exclude >/dev/null
+
+    # Test multi-target wire collision and partial failure consistency, plus explicit unwire clearing pruned.json
+    rm "$fake_home/.claude/skills/alpha" "$fake_home/.agents/skills/alpha"
+    "$py_bin" "$GARAGE_PY" unwire alpha --prune >/dev/null
+    grep -q "\.claude/skills/alpha" "$fake_garage/pruned.json"
+    grep -q "\.agents/skills/alpha" "$fake_garage/pruned.json"
+
+    # Preflight collision rejects before mutating earlier targets
+    touch "$fake_home/.agents/skills/alpha"
+    if "$py_bin" "$GARAGE_PY" wire alpha --scope user --harness claude,codex >/dev/null 2>&1; then exit 1; fi
+    [ -f "$fake_home/.agents/skills/alpha" ] && [ ! -L "$fake_home/.agents/skills/alpha" ]
+    [ ! -e "$fake_home/.claude/skills/alpha" ] && [ ! -L "$fake_home/.claude/skills/alpha" ]
+    grep -q "\.claude/skills/alpha" "$fake_garage/pruned.json"
+
+    # Mid-loop failure persists targets already restored before failing
+    rm "$fake_home/.agents/skills/alpha"
+    rmdir "$fake_home/.agents/skills"
+    touch "$fake_home/.agents/skills"
+    if "$py_bin" "$GARAGE_PY" wire alpha --scope user --harness claude,codex >/dev/null 2>&1; then exit 1; fi
+    [ -L "$fake_home/.claude/skills/alpha" ]
+    "$py_bin" "$GARAGE_PY" wires alpha | grep -q "\.claude/skills/alpha"
+    if grep -q "\.claude/skills/alpha" "$fake_garage/pruned.json"; then exit 1; fi
+    grep -q "\.agents/skills/alpha" "$fake_garage/pruned.json"
+    rm "$fake_home/.agents/skills"
+
+    # Explicit unwire --path clears a prune record even after it left wiring.json
+    "$py_bin" "$GARAGE_PY" unwire alpha --path "$fake_home/.agents/skills/alpha" >/dev/null
+    if grep -q "alpha" "$fake_garage/pruned.json"; then exit 1; fi
+    "$py_bin" "$GARAGE_PY" wire alpha --scope user --harness codex >/dev/null
 
     # Test rebadge-wires
     mv "$fake_garage/skills/alpha" "$fake_garage/skills/alpha-two"
@@ -167,8 +205,12 @@ EOF
     grep -q "^\.agents/skills/alpha-two$" "$fake_project/.git/info/exclude"
     grep -q "^\.opencode/skills/alpha-two$" "$fake_project/.git/info/exclude"
 
-    # Test unwire + provenance-delete
+    # Test unwire --all (including clearing pruned records) + provenance-delete
+    rm "$fake_home/.claude/skills/alpha-two"
+    "$py_bin" "$GARAGE_PY" unwire alpha-two --prune >/dev/null
+    grep -q "\.claude/skills/alpha-two" "$fake_garage/pruned.json"
     "$py_bin" "$GARAGE_PY" unwire alpha-two --all >/dev/null
+    if grep -q "alpha-two" "$fake_garage/pruned.json"; then exit 1; fi
     [ ! -L "$fake_home/.claude/skills/alpha-two" ]
     [ ! -L "$fake_home/.config/opencode/skills/alpha-two" ]
     [ ! -L "$fake_project/.agents/skills/alpha-two" ]

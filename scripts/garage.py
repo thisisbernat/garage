@@ -31,6 +31,7 @@ FIELD_ORDER = {
 
 GARAGE_GITIGNORE_ENTRIES = [
     "wiring.json",
+    "pruned.json",
     ".DS_Store",
     "*.tmp.*",
 ]
@@ -178,6 +179,30 @@ def read_wiring() -> dict[str, list[dict[str, Any]]]:
 def write_wiring(wiring: dict[str, list[dict[str, Any]]]) -> None:
     cleaned = {k: v for k, v in wiring.items() if v}
     atomic_write_json(wiring_path(), cleaned, shared_last=False)
+
+
+def pruned_path() -> Path:
+    return garage_home() / "pruned.json"
+
+
+def read_pruned() -> dict[str, list[str]]:
+    data = read_json_object(pruned_path(), "pruned.json")
+    return {k: [p for p in v if isinstance(p, str)] for k, v in data.items() if isinstance(v, list)}
+
+
+def update_pruned(skill: str, add: set[str], drop: set[str]) -> None:
+    """Record the links a prune dropped, and forget the ones wired or unwired since.
+
+    Call it before write_wiring, so that whoever sees a link gone from
+    wiring.json can already tell from here whether it was only pruned.
+    """
+    pruned = read_pruned()
+    old = {str(expand_tilde(p)) for p in pruned.get(skill, [])}
+    new = (old - drop) | add
+    if new == old:
+        return
+    pruned[skill] = sorted(contract_tilde(p) for p in new)
+    atomic_write_json(pruned_path(), {k: v for k, v in pruned.items() if v})
 
 
 def is_git_repo(directory: Path) -> bool:
@@ -732,41 +757,50 @@ def cmd_wire(args: argparse.Namespace) -> None:
     project_dir = Path(args.project).resolve()
     targets = wire_targets_for(args.skill, args.scope, harnesses, project_dir)
 
+    for dest in targets:
+        if not dest.is_symlink() and dest.exists():
+            raise SystemExit(f"Path already exists and is not a symlink: {dest}")
+
     all_wiring = read_wiring()
     wires = all_wiring.setdefault(args.skill, [])
     existing = {str(expand_tilde(w["path"])) for w in wires}
+    wired: set[str] = set()
 
-    for dest in targets:
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        if dest.is_symlink():
-            cur = os.readlink(dest)
-            if cur == str(src):
-                print(f"already wired   {contract_tilde(dest)} -> {contract_tilde(src)}")
+    try:
+        for dest in targets:
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            if dest.is_symlink():
+                cur = os.readlink(dest)
+                if cur == str(src):
+                    print(f"already wired   {contract_tilde(dest)} -> {contract_tilde(src)}")
+                else:
+                    dest.unlink()
+                    dest.symlink_to(src)
+                    print(f"rewired         {contract_tilde(dest)} -> {contract_tilde(src)}")
+            elif dest.exists():
+                raise SystemExit(f"Path already exists and is not a symlink: {dest}")
             else:
-                dest.unlink()
                 dest.symlink_to(src)
-                print(f"rewired         {contract_tilde(dest)} -> {contract_tilde(src)}")
-        elif dest.exists():
-            raise SystemExit(f"Path already exists and is not a symlink: {dest}")
-        else:
-            dest.symlink_to(src)
-            print(f"wired           {contract_tilde(dest)} -> {contract_tilde(src)}")
+                print(f"wired           {contract_tilde(dest)} -> {contract_tilde(src)}")
 
-        if args.scope == "project" and args.exclude:
-            rel = dest.relative_to(project_dir).as_posix()
-            if add_git_exclude(project_dir, rel):
-                print(f"excluded        {rel} (in .git/info/exclude)")
+            if str(dest) not in existing:
+                wires.append(
+                    {
+                        "scope": args.scope,
+                        "path": contract_tilde(dest) if args.scope == "user" else str(dest),
+                    }
+                )
+                existing.add(str(dest))
+            wired.add(str(dest))
 
-        if str(dest) not in existing:
-            wires.append(
-                {
-                    "scope": args.scope,
-                    "path": contract_tilde(dest) if args.scope == "user" else str(dest),
-                }
-            )
-            existing.add(str(dest))
-
-    write_wiring(all_wiring)
+            if args.scope == "project" and args.exclude:
+                rel = dest.relative_to(project_dir).as_posix()
+                if add_git_exclude(project_dir, rel):
+                    print(f"excluded        {rel} (in .git/info/exclude)")
+    finally:
+        if wired:
+            update_pruned(args.skill, add=set(), drop=wired)
+            write_wiring(all_wiring)
 
 
 def cmd_unwire(args: argparse.Namespace) -> None:
@@ -778,6 +812,8 @@ def cmd_unwire(args: argparse.Namespace) -> None:
 
     target_abs = str(expand_tilde(args.path)) if args.path else None
     remaining = []
+    pruned: set[str] = set()
+    unwired: set[str] = set()
     proj_pat = re.compile(rf"^(.+?)/(\.(?:claude|agents|opencode)/skills/{re.escape(args.skill)})$")
 
     for w in wires:
@@ -787,6 +823,7 @@ def cmd_unwire(args: argparse.Namespace) -> None:
             if status in ("missing", "dangling"):
                 if abs_w.is_symlink():
                     abs_w.unlink()
+                pruned.add(str(abs_w))
                 print(f"pruned          {contract_tilde(abs_w)} ({status})")
                 continue
             remaining.append(w)
@@ -796,6 +833,7 @@ def cmd_unwire(args: argparse.Namespace) -> None:
         if not want:
             remaining.append(w)
             continue
+        unwired.add(str(abs_w))
         if abs_w.is_symlink():
             cur = os.readlink(abs_w)
             if cur == str(src) or Path(cur).name == args.skill:
@@ -813,10 +851,17 @@ def cmd_unwire(args: argparse.Namespace) -> None:
             if pm and remove_git_exclude(Path(pm.group(1)), pm.group(2)):
                 print(f"unexcluded      {pm.group(2)} (from .git/info/exclude)")
 
+    if not args.prune:
+        if all_flag:
+            unwired.update(str(expand_tilde(p)) for p in read_pruned().get(args.skill, []))
+        elif target_abs is not None:
+            unwired.add(target_abs)
+
     if remaining:
         all_wiring[args.skill] = remaining
     else:
         all_wiring.pop(args.skill, None)
+    update_pruned(args.skill, add=pruned, drop=unwired)
     write_wiring(all_wiring)
 
 
