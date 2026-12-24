@@ -1,6 +1,6 @@
 # How garage works
 
-`garage` is a cross-harness plugin for **Claude Code**, **Codex**, **Antigravity**, and **OpenCode** that lets you try out third-party agent skills safely from one local garage. See [GLOSSARY.md](../GLOSSARY.md) for the canonical definitions of the terms used below.
+`garage` is a cross-harness plugin for **Claude Code**, **Codex**, **Antigravity**, and **OpenCode** that lets you park, wire, maintain, and drive out both third-party and locally authored agent skills from one local garage. See [GLOSSARY.md](../GLOSSARY.md) for the canonical definitions of the terms used below.
 
 ## One canonical store, wired by symlink
 
@@ -31,20 +31,29 @@ Nothing is copied into harness directories while you are trying it out. Instead,
 
 Because Codex and Antigravity share `<project>/.agents/skills/<name>` at project scope, a single symlink serves both (and OpenCode also scans `~/.agents/skills/`, `~/.claude/skills/`, `.agents/skills/`, and `.claude/skills/`). When wiring into a git repository, `park-it` and `wire-it` can also add the symlink's relative path to `<project>/.git/info/exclude` so trial skills never dirty `git status` or risk committing a home-directory symlink.
 
-## Tracked and forked
+## Tracked, forked, and authored
 
-Every parked skill is in one of two states in `provenance.json`:
+Every parked skill is in one of three states in `provenance.json`:
 
-- **`tracked`**: carries no local edits to its instructions.
-- **`forked`**: carries local edits to its instructions.
+- **`tracked`**: third-party skill carrying no local edits to its instructions.
+- **`forked`**: third-party skill carrying local edits to its instructions.
+- **`authored`**: skill owned by you — either packaged from a conversation draft or adopted from a local directory — with no upstream pin and no forced upstream license. Authored skills can live permanently in `~/.garage` (synced via git) or be driven out later into a project or plugin repo.
 
-Three garage-owned differences do **not** fork a skill:
+Three garage-owned differences do **not** fork a third-party skill:
 
 1. **Where it sits**: flattened to `~/.garage/skills/<name>/`.
 2. **What it is called**: renamed at park time or later via `rebadge-it` (updating the directory and `name:` frontmatter together).
 3. **Removed foreign sidecars**: deleting a harness-specific sidecar file (such as `agents/openai.yaml` when Codex is not wired) is not an edit to the instructions.
 
-Adapting instructions with `tune-it` or rewriting mentions of a rebadged sibling edits the instructions, so either marks the skill `forked`. `service-it` always merges three ways (`git merge-file`) against the recorded base `sha` so local edits survive upstream updates, and recomputes `state` before each merge.
+Adapting instructions with `tune-it` or rewriting mentions of a rebadged sibling marks third-party skills `forked` while keeping `authored` skills `authored`. `service-it` skips `authored` skills quietly on `--all`, and always merges third-party skills three ways (`git merge-file`) against the recorded base `sha` so local edits survive upstream updates.
+
+### Adopting local skills safely
+
+When `park-it` adopts an existing local skill (by filesystem path or by bare skill name searched across user and current-project harness directories), `scripts/garage.py inspect-local` inspects the candidate before anything is touched:
+
+- **Authored vs. third-party**: skills inside harness directories or repos without a remote default to `authored`; plugin caches or checkouts with a third-party remote ask whether to adopt as `authored` or pin as third-party.
+- **Pre-delete guardrails**: never follows or deletes a symlink's target silently; warns if the original is git-tracked (since deleting dirties that repo and `.git/info/exclude` cannot hide tracked deletions); and commits the copy into `~/.garage` before removing any approved original.
+- **Sibling harness duplicates**: scans other harness skill directories for same-name copies or symlinks, offering to replace byte-identical copies and symlinks-to-original with garage symlinks while warning and leaving differing copies untouched.
 
 ## Git tracking and portable provenance
 
@@ -76,7 +85,8 @@ Each entry in `~/.garage/provenance.json` records:
 ```
 
 - `sha` is always a commit SHA (for annotated tags, the peeled `refs/tags/<tag>^{}` commit) and serves as the three-way merge base for `service-it`.
-- Skills copied from unfetchable sources (gists, snippets, local directories) store `origin` in prose instead of `url`/`path`/`ref`/`sha`.
+- Authored skills omit `url`/`path`/`ref`/`sha` and `license` (unless explicitly present), record `"state": "authored"` and `takenAt`, and optionally carry an `origin` note (such as where a local skill was adopted from).
+- Third-party skills copied from unfetchable sources (gists, snippets, local directories) store `origin` in prose instead of `url`/`path`/`ref`/`sha`.
 - Credentials or access tokens in marketplace URLs are never written into `provenance.json`.
 - `companionsMissing` records sibling skills named in the body that are not parked in the garage. An empty array means checked and clean; an absent field means unchecked.
 - `shellPointers` records relative script paths passed to a shell (`python3 scripts/foo.py`, `./run.sh`) that resolve against the user's current working directory instead of the skill directory. The garage reports them rather than silently rewriting upstream bugs.

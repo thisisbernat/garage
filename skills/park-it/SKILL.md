@@ -1,12 +1,12 @@
 ---
 name: park-it
-argument-hint: "[url-or-path] [--scope user|project] [--as <name>]"
-description: "Park a third-party skill in the local garage (~/.garage): fetch it whole at a pinned upstream commit, keep its license beside it, check for shared files, foreign harness features, stale names, missing companions and broken shell pointers, and symlink it into Claude Code, Codex, Antigravity, or OpenCode at user or project scope. Use when a user wants to try out a skill from a URL, repository, or local path, or when asked to park a skill in the garage."
+argument-hint: "[url | path | skill-name] [--scope user|project] [--as <name>]"
+description: "Park a third-party or locally authored skill in ~/.garage: fetch an upstream skill at a pinned commit with its license, adopt a local skill from a path or harness directory with pre-delete guardrails and sibling duplicate checks, or package a skill drafted in the current conversation; check for shared files, foreign harness features, stale names, missing companions, and broken shell pointers, then symlink into Claude Code, Codex, Antigravity, or OpenCode. Use when trying a skill from a URL or repo, adopting a local skill, or parking a skill drafted in chat."
 ---
 
 # Park it in the garage
 
-The garage holds third-party skills in one local git-tracked workshop (`~/.garage`, or `$GARAGE_HOME` when set), pinned to the upstream commit they came from and wired into your agent harnesses via symlinks recorded in gitignored `wiring.json`. Parked skills are always stored in the garage and exposed to Claude Code, Codex, Antigravity, or OpenCode by symlinking into user-level or project-scoped skill directories.
+The garage holds both third-party skills (pinned to upstream as `tracked`/`forked`) and your own `authored` skills in one local git-tracked directory (`~/.garage`, or `$GARAGE_HOME` when set), exposed to Claude Code, Codex, Antigravity, and OpenCode via symlinks recorded in gitignored `wiring.json`.
 
 Locate the helper script once from this skill's base directory:
 
@@ -16,32 +16,59 @@ GARAGE="$(python3 "$GARAGE_PY" home)"
 python3 "$GARAGE_PY" init
 ```
 
-Nothing in a parked skill is rewritten to satisfy local style rules. Only two changes are ever offered, and neither is taken without asking: adapting lines written for another harness (`tune-it`) and rewriting stale names that point at a skill already rebadged in the garage. Removing a foreign sidecar file is offered separately and leaves the skill `tracked`.
+For third-party skills, nothing is rewritten to satisfy local style rules: only adapting foreign harness features (`tune-it`) and rewriting stale names are ever offered (plus sidecar removal, which leaves the skill `tracked`). For `authored` skills, `park-it` also offers to fix broken `shellPointers` and missing/mismatched frontmatter `name:` at the gate.
 
-If the same `url` and `path` are already recorded in `$GARAGE/provenance.json`, do not park a second copy. Offer to update it with `garage:service-it` (`<this-skill-base-dir>/../service-it/SKILL.md`) or add/change its symlinks with `garage:wire-it` (`<this-skill-base-dir>/../wire-it/SKILL.md`).
+If the same `url` and `path` are already recorded in `$GARAGE/provenance.json`, do not park a second copy. Offer `garage:service-it` (`<this-skill-base-dir>/../service-it/SKILL.md`) or `garage:wire-it` (`<this-skill-base-dir>/../wire-it/SKILL.md`).
 
-## 1. Resolve the pin
+## 1. Identify the source mode
 
-A pin is four fields: `url`, `path`, `ref`, and `sha` — enough to fetch the exact same directory again later. Three ways a source arrives:
+Determine which of three branches applies:
 
-- **A repository URL** (GitHub, GitLab, Codeberg, or any git remote). Parse the repo URL, the ref (branch, tag, or commit), and `path` (the directory holding `SKILL.md`, never `SKILL.md` itself).
-  - If the URL names a branch or omits a ref, resolve it to a commit SHA first:
-    ```sh
-    git ls-remote <url> <branch-or-HEAD>
-    ```
-  - If the URL names a tag, resolve the underlying commit rather than the tag object:
-    ```sh
-    git ls-remote --tags <url>
-    ```
-    Take `refs/tags/<tag>^{}` when present (annotated tag); otherwise take `refs/tags/<tag>` (lightweight tag). `sha` always stores a commit SHA.
-- **A skill inside an installed plugin or local repo.** Check whether a git remote and commit SHA are available. Never copy a marketplace URL that embeds credentials or access tokens into `provenance.json`; rebuild a clean repository URL instead.
-- **Nowhere fetchable** (a gist, snippet, local folder without a remote, or pasted markdown). Skip the remote fetch, copy the files into a staging directory, and record an `origin` string in prose instead of `url`/`path`/`ref`/`sha`.
+### Branch A — Upstream third-party skill (URL, installed plugin, or third-party local repo)
 
-## 2. Fetch it whole
+Resolve a four-field pin (`url`, `path`, `ref`, `sha`) when fetchable:
+- **Repository URL** (GitHub, GitLab, Codeberg, or any git remote): parse repo URL, ref (branch, tag, or commit), and `path` (the directory holding `SKILL.md`, never `SKILL.md` itself).
+  - Branch or omitted ref -> resolve commit SHA with `git ls-remote <url> <branch-or-HEAD>`.
+  - Tag -> run `git ls-remote --tags <url>` and take `refs/tags/<tag>^{}` when present (annotated tag), else `refs/tags/<tag>` (lightweight tag). `sha` always stores a commit SHA.
+- **Installed plugin or third-party local repo**: check for a git remote and commit SHA; strip credentials or access tokens before writing `provenance.json`.
+- **Unfetchable third-party source** (gist, snippet, pasted markdown): stage the files and record a prose `origin` string instead of `url`/`path`/`ref`/`sha`.
 
-Fetch the entire skill directory — never `SKILL.md` alone — so sibling references, scripts, assets, and sidecars stay intact.
+Proceed to step 2.
 
-For GitHub repositories, use a direct tarball fetch:
+### Branch B — Adopt an existing local skill (local path or bare skill name)
+
+When given a filesystem path or a bare skill name (not a URL), inspect it with:
+
+```sh
+python3 "$GARAGE_PY" inspect-local "<target>" --project "<cwd>" --json
+```
+
+Act on the JSON result before copying anything:
+- **Not found (`found == 0`)**: stop and report that no matching local skill was found at that path or in user/project harness skill directories.
+- **Already parked (`inGarage == true`)**: stop and offer `garage:wire-it` instead of parking a second copy.
+- **Multiple bare-name matches (`lookupMode == "name"` and `found > 1`)**: list each match's path, scope/harness, and whether copies differ, and ask the user which one to adopt.
+- **Authored vs. third-party disambiguation**: skills inside harness directories (`inHarnessDir == true`) or local folders without a remote default to `authored`. If `suggestedKind == "ambiguous"` (outside harness dirs with a git remote) or the path sits inside an installed plugin cache (e.g. `plugins/cache`, `config/plugins`), ask whether to park it as `authored` or pin it as third-party (switching to Branch A on third-party).
+- **Pre-delete & sibling facts to carry into step 5's gate**:
+  - `isSymlink == true`: record `symlinkTarget`. Never follow or delete the symlink's target; only offer to remove/replace the symlink itself (or leave it untouched).
+  - `git.tracked == true`: warn at the gate that deleting it dirties that git repo and wiring a symlink back in place will not hide a tracked deletion via `.git/info/exclude`.
+  - `siblings`: group non-garage siblings into actionable (`identical-copy` or `symlink-to-original` with `gitTracked == false`) and warning-only (`differing-copy`, `symlink-elsewhere`, or any `gitTracked == true` sibling, which must be reported and left untouched).
+
+Skip step 2 and proceed to step 3 (copying the resolved bundle content into `$GARAGE/skills/<name>/`).
+
+### Branch C — Package a skill drafted in the current conversation (no URL, path, or local name)
+
+`park-it` packages and validates drafted files rather than authoring prose itself:
+- Check whether `SKILL.md` (and any supporting scripts/references) is already drafted in the conversation.
+- If no `SKILL.md` draft exists yet, stop immediately and tell the user no `SKILL.md` draft is ready, offering to draft it in chat first before running `park-it` again.
+- Validate that the drafted `SKILL.md` has `---` YAML frontmatter delimiters, a single-line `name:` matching `^[a-z0-9][a-z0-9-]*$` (or use `--as <name>`), and a non-empty `description:`.
+
+Skip step 2 and write the drafted files into `$GARAGE/skills/<name>/` in step 3.
+
+## 2. Fetch third-party bundle and license (Branch A only)
+
+Fetch the entire skill directory — never `SKILL.md` alone — so references, scripts, assets, and sidecars stay intact.
+
+For GitHub repositories:
 
 ```sh
 TMP="/tmp/park-<sha>"
@@ -50,7 +77,7 @@ curl -fsSL "https://codeload.github.com/<owner>/<repo>/tar.gz/<sha>" -o "$TMP.ta
 tar -xzf "$TMP.tar.gz" -C "$TMP" --strip-components=1 "<repo>-<sha>/<path>"
 ```
 
-For non-GitHub git hosts (GitLab, Bitbucket, Codeberg, SSH URLs), use a shallow blobless sparse checkout:
+For non-GitHub git hosts (GitLab, Bitbucket, Codeberg, SSH URLs):
 
 ```sh
 TMP="/tmp/park-<sha>"
@@ -61,128 +88,134 @@ git -C "$TMP" sparse-checkout set "<path>"
 git -C "$TMP" checkout "<sha>"
 ```
 
-Fetch the license from the same commit by walking upward from `<path>` to the repository root and taking the first `LICENSE` (or `LICENSE.md` / `LICENSE.txt` / `COPYING`) file found:
+Walk upward from `<path>` to the repository root at `<sha>` and take the first `LICENSE` (`LICENSE.md`, `LICENSE.txt`, `COPYING`) file found:
+- GitHub tarball: check `<repo>-<sha>/${d:+$d/}LICENSE` (and variants) upward to `""`.
+- Git checkout: check `git -C "$TMP" show "<sha>:${d:+$d/}LICENSE"` upward to `""`.
 
-- From a GitHub tarball: try `<repo>-<sha>/${d:+$d/}LICENSE` (and `.md`/`.txt` variants) while walking `d` upward to `""`.
-- From a git checkout: check `git -C "$TMP" show "<sha>:${d:+$d/}LICENSE"` while walking `d` upward to `""`.
-
-Note the exact repo-relative path where the license was found for step 4. If none exists anywhere in the walk, check `README.md`, `package.json`, and `SKILL.md` frontmatter for a declared license name.
+Record the repo-relative license path for step 4. If no license file exists, check `README.md`, `package.json`, and `SKILL.md` frontmatter for a declared license name.
 
 ## 3. Place it flat and check shared files
 
-Copy the fetched bundle into `$GARAGE/skills/<name>/`, where `<name>` is the last segment of `<path>` (or the `--as` name if supplied). Drop any upstream taxonomy buckets (for example, `skills/engineering/domain-modeling` becomes `$GARAGE/skills/domain-modeling/`).
+Place the bundle into `$GARAGE/skills/<name>/`, where `<name>` is `--as` if supplied, else the skill directory's leaf name (or the frontmatter `name:` for Branch C). Drop any upstream taxonomy buckets (for example, `skills/engineering/domain-modeling` becomes `$GARAGE/skills/domain-modeling/`). For Branch B, copy with `cp -RL` (or copy from `resolvedPath`) so the garage always stores real files rather than a symlink back to the original.
 
-If `$GARAGE/skills/<name>` already exists for a different skill, stop and ask the user for a new name (lowercase letters, digits, and hyphens). When parking under a different name than upstream's directory, update `name:` in `SKILL.md` frontmatter to match `<name>`. Renaming at park time leaves the skill `tracked`.
+If `$GARAGE/skills/<name>` already exists for a different skill, stop and ask for a new name (`^[a-z0-9][a-z0-9-]*$`). When parking under a different name than upstream's directory, update `name:` in `SKILL.md` frontmatter to match `<name>` (leaves third-party skills `tracked`).
 
-Next, check whether the parked bundle reaches shared files outside its own directory:
+Check for escaping `../` pointers to shared directories:
 
 ```sh
 python3 "$GARAGE_PY" shared-files "<name>"
 ```
 
-If it prints nothing, there are no shared files — move to step 4. If it prints escaping pointers, check four rules before placing anything:
+If it prints escaping pointers, check four rules before placing anything:
+1. **Inside the garage**: any pointer landing at `the garage root` or `above the garage root` is a defect — report it and do not fetch shared files.
+2. **Flattening did not shift the target**: compare resolution from upstream `<path>` vs. `skills/<name>`; if dropping a bucket shifted the target, stop and ask.
+3. **No collision with another upstream**: check `sharedFiles` in `$GARAGE/provenance.json`; refuse placement if another `url` owns `$GARAGE/<shared-dir>`.
+4. **Group already present**: if `sharedFiles` already has a record under this skill's `url`, keep the existing shared directory untouched and park at that shared entry's `sha` (or ask the user to run `service-it` first).
 
-1. **Inside the garage**: Any pointer landing at `the garage root` or `above the garage root` is a defect in the skill. Report it and do not fetch shared files.
-2. **Flattening did not shift the target**: Compare what the pointer resolves to from upstream `<path>` versus from `skills/<name>`. If dropping an upstream bucket changed the resolved directory, stop and ask the user before proceeding.
-3. **No collision with another upstream**: Check `sharedFiles` in `$GARAGE/provenance.json`. If a different `url` already owns `$GARAGE/<shared-dir>`, refuse the shared-file placement and name the owning upstream rather than interleaving two projects' files.
-4. **Group already present**: If `sharedFiles` already has a record under this skill's `url`, keep the existing shared directory untouched and park this skill at the `sha` recorded on that shared entry (or stop and tell the user to run `service-it` first if they asked for a newer commit).
+For Branch A, fetch `<shared-path>` whole from `<sha>` into `$GARAGE/<shared-dir>/` and note that harnesses which do not canonicalize symlinked skill directories may not resolve `../..` back to `$GARAGE/<shared-dir>`. For Branch B/C, report any escaping `../` pointers so the user can move those files inside the skill directory.
 
-Otherwise, fetch the entire `<shared-path>` directory from the same commit into `$GARAGE/<shared-dir>/`. Note in your report that harnesses which do not canonicalize symlinked skill directories may not resolve `../..` back to `$GARAGE/<shared-dir>`.
+## 4. Keep the license with the copy (Branch A only)
 
-## 4. Keep the license with the copy
+Skip this step for `authored` skills — if an authored skill already carries a `LICENSE` file inside its own directory, leave it in `$GARAGE/skills/<name>/` and omit `license`/`licensePath` from `provenance.json`.
 
-If step 2 found a license file, copy it to `$GARAGE/licenses/<owner>-<repo>/<relative-license-path>` (for example, `mattpocock-skills/LICENSE` or `cursor-plugins/pstack/LICENSE`). Record `license` (SPDX or notice name) and `licensePath` (relative to `$GARAGE/licenses/`).
-
-If no license file exists upstream:
-- Set `"license": "unstated"` and omit `licensePath`.
-- If `README.md`, `package.json`, or `SKILL.md` frontmatter declares a license without shipping a license file, also record `licenseDeclared` and `licenseDeclaredIn` (upstream repo-relative file paths). If two files contradict each other, ask the user before recording.
+For third-party skills:
+- If step 2 found a license file, copy it to `$GARAGE/licenses/<owner>-<repo>/<relative-license-path>` and record `license` (SPDX or notice name) and `licensePath` (relative to `$GARAGE/licenses/`).
+- If no license file exists upstream, set `"license": "unstated"` and omit `licensePath`; record `licenseDeclared` and `licenseDeclaredIn` if declared in `README.md`, `package.json`, or `SKILL.md` frontmatter (ask first if two files contradict).
 
 ## 5. Run detection passes and ask once
 
-Before wiring, check what arrived:
-
-1. **Harness compatibility & sidecars**: Follow `tune-it` (`<this-skill-base-dir>/../tune-it/SKILL.md`) in `--detect` mode against `$GARAGE/skills/<name>` for the target harness(es). Nothing on disk changes yet.
-2. **Stale names**: Check whether the newly parked skill (and any newly placed shared directory) references a sibling that has been rebadged in the garage:
+Run all checks before modifying or wiring anything:
+1. **Harness compatibility & sidecars**: run `tune-it` (`<this-skill-base-dir>/../tune-it/SKILL.md`) in `--detect` mode against `$GARAGE/skills/<name>` for the target harness(es).
+2. **Stale names**:
    ```sh
    python3 "$GARAGE_PY" find-mentions --in "$GARAGE/skills/<name>"
    ```
-   (Include the shared directory with a second `--in` if step 3 placed one.)
-3. **Detect available harnesses on this machine**:
+   (Add a second `--in` for any newly placed shared directory.)
+3. **Broken shell pointers**:
+   ```sh
+   python3 "$GARAGE_PY" shell-pointers "<name>"
+   ```
+   Dismiss hits that clearly run a command in the user's own project (e.g. `node scripts/build.js`) rather than inside the skill bundle.
+4. **Available harnesses**:
    ```sh
    python3 "$GARAGE_PY" detect-harnesses
    ```
 
-Ask the user in a single concise prompt (using your question tool if available, or directly in chat):
+Ask the user in a single concise gate (only include items that apply — skip clean passes):
+- **Adopted original cleanup (Branch B only)**:
+  - Delete the original at `<displayPath>` after committing to `$GARAGE`, or keep it? Surface any symlink warning (only the symlink would be unlinked, never its target) and any `git.tracked` warning explicitly before asking.
+  - If actionable siblings (`identical-copy` or `symlink-to-original`, not `gitTracked`) exist, offer to replace them with garage symlinks too. Always list any `differing-copy` or `gitTracked` siblings as warnings that will be left untouched.
+- **Where to wire** (unless already specified via `--scope`):
+  - **User-level** (specify harnesses: `claude`, `codex`, `antigravity`, `opencode`, or all detected), **project-scoped** (with optional `.git/info/exclude`), **both**, or **garage only**.
+  - For Branch B: if deleting the original from a harness dir, default to re-wiring that harness/scope (plus any others requested); if keeping the original, note that its path cannot be wired with the same name unless parked with `--as <new-name>`.
+- **Passes with hits only**:
+  - Adapt foreign harness features with `tune-it`? (Marks third-party skills `forked`; keeps `authored` skills `authored`.)
+  - Remove unused foreign sidecars? (Leaves third-party skills `tracked`; never remove `agents/openai.yaml` if Codex is wired or targeted.)
+  - Rewrite stale names found by `find-mentions`? (Marks edited third-party skills or `sharedFiles` `forked`; keeps `authored` skills `authored`.)
+  - **Authored skills only**: fix remaining broken `shellPointers` and any missing/mismatched frontmatter `name:`? (For third-party skills, record `shellPointers` without offering to rewrite upstream.)
 
-- **Where to wire the skill** (unless already specified via `--scope`):
-  - **User-level** (available in every project) — specify which detected harnesses (`claude`, `codex`, `antigravity`, `opencode`, or all detected).
-  - **Project-scoped** (symlinked into the current project's `.claude/skills/<name>`, `.agents/skills/<name>`, and/or `.opencode/skills/<name>`, with an option to add the symlink path to `.git/info/exclude` so git ignores it locally).
-  - **Both**, or **garage only** (park without symlinking yet).
-- **Only for passes that actually found something** (skip any pass that came back clean — never ask a question whose only answer is no):
-  - Adapt foreign harness features with `tune-it`? (Explain that adapting instructions marks the skill `forked`.)
-  - Remove foreign sidecar files that are unused by the wired harness(es)? (Leaves the skill `tracked`; never offer to remove `agents/openai.yaml` if Codex is wired or targeted.)
-  - Rewrite stale names found by `find-mentions`? (Marks any edited skill `forked`, or marks the `sharedFiles` record `forked` if in a shared file.)
+## 6. Record provenance, commit checkpoints, clean up originals, and wire
 
-Apply only what the user approved:
-- Adaptation yes -> run `tune-it` on `$GARAGE/skills/<name>`.
-- Sidecar removal yes -> run `tune-it --remove` on `$GARAGE/skills/<name>`.
-- Stale-name rewrite yes -> pipe the reviewed lines to `python3 "$GARAGE_PY" rewrite-mentions`.
+Inspect `$GARAGE/skills/<name>/SKILL.md` for missing companions (other skills named in the body that are not in `$GARAGE/skills/` and were not matched as rebadged stale names).
 
-## 6. Record provenance, commit checkpoints, and create symlinks
+Write the entry via `python3 "$GARAGE_PY" provenance-set "<name>"`:
 
-Inspect `$GARAGE/skills/<name>/SKILL.md` for missing companions (other skills named in the body that are not in `$GARAGE/skills/` and were not already matched as rebadged stale names) and run the shell-pointer check:
-
-```sh
-python3 "$GARAGE_PY" shell-pointers "<name>"
-```
-
-Dismiss any shell-pointer hit that clearly runs a command in the user's own project (e.g., `node scripts/build.js`) rather than inside the skill bundle. Keep the remaining relative paths for `shellPointers` — do not fix them automatically, as repairing an upstream bug is the user's call and forks the copy.
-
-Write the skill's portable entry to `$GARAGE/provenance.json` using `python3 "$GARAGE_PY" provenance-set "<name>"` (piping the JSON object on stdin — symlink wiring is stored separately in `wiring.json` so `provenance.json` stays clean in git):
-
-```json
-{
-  "url": "https://github.com/owner/repo",
-  "path": "skills/example",
-  "ref": "main",
-  "sha": "0123456789abcdef0123456789abcdef01234567",
-  "license": "MIT",
-  "licensePath": "owner-repo/LICENSE",
-  "state": "tracked",
-  "takenAt": "YYYY-MM-DD",
-  "companionsMissing": [],
-  "shellPointers": []
-}
-```
+- **Third-party entry**:
+  ```json
+  {
+    "url": "https://github.com/owner/repo",
+    "path": "skills/example",
+    "ref": "main",
+    "sha": "0123456789abcdef0123456789abcdef01234567",
+    "license": "MIT",
+    "licensePath": "owner-repo/LICENSE",
+    "state": "tracked",
+    "takenAt": "YYYY-MM-DD",
+    "companionsMissing": [],
+    "shellPointers": []
+  }
+  ```
+- **Authored entry** (omit pin fields and `license`; include `"origin"` only when adopted from a local path, e.g. `"adopted from ~/.claude/skills/example"`):
+  ```json
+  {
+    "state": "authored",
+    "takenAt": "YYYY-MM-DD",
+    "companionsMissing": [],
+    "shellPointers": []
+  }
+  ```
 
 If step 3 placed a new shared directory, record it with `python3 "$GARAGE_PY" provenance-set-shared "<url>"`.
 
-**Git checkpointing**:
-- If step 5 made no edits to the skill instructions (or only removed sidecars), commit once:
-  ```sh
-  python3 "$GARAGE_PY" commit "park: <name> @ <short-sha>"
-  ```
-  (Use `park: <name> (unpinned)` when there is no `sha`.)
-- If step 5 is going to run `tune-it` or stale-name rewrites, commit the unedited upstream snapshot **before** applying those edits (`park: <name> @ <short-sha>`), then apply the approved adaptations, set `"state": "forked"` in `provenance.json`, and commit the adaptation separately (`tune: <name> for <target>` or `park: rewrite stale names in <name>`). That keeps the exact diff between raw upstream and your adaptation in git history.
+**Apply approved edits and commit checkpoints**:
+- If no edits to instructions were approved (or only sidecar removal):
+  - Apply `--remove` if approved, then commit once:
+    - Third-party: `python3 "$GARAGE_PY" commit "park: <name> @ <short-sha>"` (or `park: <name> (unpinned)`).
+    - Authored: `python3 "$GARAGE_PY" commit "park: <name> (authored)"`.
+- If instruction edits (`tune-it`, stale-name rewrites, or authored `shellPointers` fixes) were approved:
+  - Commit the initial parked snapshot **first**, then apply the approved edits, update `provenance.json` (`state` -> `"forked"` for third-party, keep `"authored"` for authored; refresh `shellPointers` if fixed), and commit the adaptation separately (`tune: <name> for <target>` or `park: adapt <name>`).
 
-Create the requested symlink(s) with `garage.py wire` (recorded in gitignored `$GARAGE/wiring.json`):
+**Clean up approved local originals (Branch B only — only after the garage commit succeeds so the parked copy is safely recorded first)**:
+- If the user approved deleting the original:
+  - If `isSymlink == true`, unlink only the symlink (`rm "<path>"`) — never delete `symlinkTarget`.
+  - Otherwise remove the original directory (`rm -rf "<path>"`).
+- For each approved non-git-tracked `identical-copy` or `symlink-to-original` sibling, remove it (`rm` for symlink, `rm -rf` for identical copy) so `wire` can link it cleanly. Never remove a `differing-copy` or unapproved `gitTracked` path.
+
+**Wire symlinks** (recorded in gitignored `$GARAGE/wiring.json`):
 
 ```sh
-# User-level example:
 python3 "$GARAGE_PY" wire "<name>" --scope user --harness claude,codex,antigravity,opencode
-
-# Project-scoped example (with local git exclude):
 python3 "$GARAGE_PY" wire "<name>" --scope project --harness claude,codex,antigravity,opencode --project "<project-dir>" --exclude
 ```
 
-Clean up temporary `/tmp/park-<sha>*` files.
+Clean up any temporary `/tmp/park-<sha>*` files.
 
 ## 7. Report
 
 Summarize clearly:
-- What was parked (`$GARAGE/skills/<name>`), its pinned source (`url`, `ref`, `sha`, or `origin`), its license, its state (`tracked` or `forked`), and the git checkpoint commit(s) created in `$GARAGE`.
-- Every symlink created (and any `.git/info/exclude` entries added), plus when it becomes active (next session or skill reload) and that `garage:wire-it` can add, remove, or move symlinks anytime later.
-- Which step 5 passes ran, which came back clean (named in one line so the user knows they were checked), and what changed.
-- Any shared files placed and where they landed.
-- Any `companionsMissing` and `shellPointers` found (or explicitly state that both checks were clean).
-- How to invoke the skill (by its trigger description, or `/<name>` / `$<name>` depending on the harness).
+- What was parked (`$GARAGE/skills/<name>`), its state (`tracked`, `forked`, or `authored`), source (`url`/`ref`/`sha`, `origin`, or conversation draft), license (for third-party), and git checkpoint commit(s) created in `$GARAGE`.
+- For Branch B: whether the original was deleted or kept, any sibling duplicates replaced with symlinks, and any `differing-copy` or `gitTracked` paths left untouched.
+- Every symlink created (and `.git/info/exclude` entries added), when harnesses pick it up (next session/reload), and that `garage:wire-it` can adjust symlinks later.
+- Passes run (naming clean ones in one line) and what changed.
+- Any shared files placed, `companionsMissing`, and remaining `shellPointers`.
+- How to invoke the skill (`/<name>`, `$<name>`, or by trigger description).

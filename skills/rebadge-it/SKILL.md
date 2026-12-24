@@ -8,7 +8,7 @@ description: "Rebadge a parked skill in ~/.garage: rename its directory and fron
 
 Rebadging gives a parked skill a new name inside `$GARAGE`, updates its `name:` frontmatter, repoints all its symlinks across harnesses and projects, and offers to update mentions of the old name in other parked files. One skill per run.
 
-Renaming leaves the skill `tracked` because where it sits and what it is called belong to the garage, not upstream. Rewriting mentions of the old name inside skill instructions is different — that edits instructions, so step 5 asks first and marks any rewritten skill `forked`.
+Renaming leaves third-party skills `tracked` (and `authored` skills `authored`) because where a skill sits and what it is called belong to the garage, not upstream. Rewriting mentions of the old name inside skill instructions is different — that edits instructions, so step 5 asks first and marks any rewritten third-party skill `forked` (while keeping `authored` skills `authored`).
 
 Locate the helper script from this skill's base directory:
 
@@ -21,7 +21,7 @@ GARAGE="$(python3 "$GARAGE_PY" home)"
 
 Check that `<skill>` exists in `$GARAGE/provenance.json` and `$GARAGE/skills/<skill>/SKILL.md`. If it is not parked, say so and stop.
 
-If the entry carries `origin` with no upstream `path`, note that once renamed, future stale-name checks will no longer know its original upstream name — so step 4 is the one pass that finds its old mentions.
+If the entry has `"state": "authored"` or carries `origin` with no upstream `path`, note that once renamed, future stale-name checks will no longer know its original name — so step 4 is the one pass that finds its old mentions.
 
 ## 2. Validate the new name
 
@@ -70,7 +70,7 @@ Sort candidate rewrites into:
 If step 4 found no mentions that should move, skip straight to step 6.
 
 Otherwise, present the affected files and hit counts to the user in one concise question, stating the cost clearly:
-- Rewriting mentions inside a parked skill turns that skill `forked`.
+- Rewriting mentions inside a third-party parked skill turns that skill `forked` (`authored` skills stay `authored`).
 - Rewriting mentions inside a shared file turns its `sharedFiles` record `forked` (leaving individual skills' states untouched).
 
 On yes:
@@ -78,7 +78,7 @@ On yes:
   ```sh
   python3 "$GARAGE_PY" rewrite-mentions --new "<new-name>"
   ```
-- Update `state` to `"forked"` in `$GARAGE/provenance.json` for every parked skill bundle modified (and on the `sharedFiles` record if a shared file was modified).
+- Update `state` to `"forked"` in `$GARAGE/provenance.json` for every third-party parked skill bundle modified (keeping `"authored"` entries as `"authored"`, and marking the `sharedFiles` record `"forked"` if a shared file was modified).
 
 On no: leave the mentions untouched as stale names and list them in the report.
 

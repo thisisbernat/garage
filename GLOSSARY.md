@@ -1,6 +1,6 @@
 # Garage
 
-A cross-harness plugin (`garage:*`) for **Claude Code**, **Codex**, **Antigravity**, and **OpenCode** that holds skills written elsewhere in one local, git-tracked garage (`~/.garage`) and exposes them to your harnesses via symlinks so they can be tried, updated, adapted, or driven out.
+A cross-harness plugin (`garage:*`) for **Claude Code**, **Codex**, **Antigravity**, and **OpenCode** that holds third-party and locally authored skills in one local, git-tracked garage (`~/.garage`) and exposes them to your harnesses via symlinks so they can be tried, maintained, updated, adapted, or driven out.
 
 ## Language
 
@@ -41,8 +41,12 @@ _Avoid_: backup commit, autosave, snapshot
 ### Parked skills & provenance
 
 **Parked skill**:
-A skill written elsewhere and copied into `$GARAGE/skills/<name>/` to be tried, kept, or changed. It sits outside local authoring conventions, carries its upstream license beside it in `$GARAGE/licenses/`, is `tracked` or `forked`, and reaches harnesses only through **Wiring**. See [docs/garage.md](docs/garage.md).
+A skill stored in `$GARAGE/skills/<name>/` and reaching harnesses only through **Wiring**. A third-party parked skill carries its upstream license in `$GARAGE/licenses/` and is **Tracked** or **Forked**; a user-owned parked skill is **Authored** and may live in the **Garage** permanently or be driven out later. See [docs/garage.md](docs/garage.md).
 _Avoid_: vendored skill, borrowed skill, garage skill
+
+**Authored**:
+The state of a **Parked skill** owned by the user — packaged from a conversation draft or adopted from a local directory — with no upstream **Pin** and no forced upstream license. **Tune** and **Rebadge** preserve `authored`, **Service** skips it, and **Drive out** moves it into a permanent home when it belongs in a project or plugin.
+_Avoid_: own skill, personal skill, custom skill, local-only
 
 **Tracked**:
 The state of a parked skill carrying no local edits to its instructions. Where it sits, what it is called, and which unused foreign sidecars it drops belong to the garage rather than upstream — so flattening it out of an upstream bucket, rebadging it, and removing a foreign sidecar all leave it `tracked`. `Tracked` therefore does not mean byte-identical to upstream, and `service-it` recomputes the state on every run against the recorded base `sha`.
@@ -91,15 +95,15 @@ A whole file inside a skill's directory that only another harness reads, so noth
 _Avoid_: companion, foreign file, provider file, harness file
 
 **Rebadge**:
-Rename a parked skill inside the garage (`garage:rebadge-it`): move `$GARAGE/skills/<skill>` to `$GARAGE/skills/<new-name>`, update `name:` in `SKILL.md` frontmatter, move its key in `provenance.json`, and repoint all recorded symlinks (and project `.git/info/exclude` entries) in `wiring.json`. Rebadging leaves the skill `tracked`; rewriting mentions of the old name in other parked skills or shared files is offered separately and marks any edited entry `forked`.
+Rename a parked skill inside the garage (`garage:rebadge-it`): move `$GARAGE/skills/<skill>` to `$GARAGE/skills/<new-name>`, update `name:` in `SKILL.md` frontmatter, move its key in `provenance.json`, and repoint all recorded symlinks (and project `.git/info/exclude` entries) in `wiring.json`. Rebadging leaves third-party skills `tracked` (and `authored` skills `authored`); rewriting mentions of the old name in other parked skills or shared files is offered separately and marks edited third-party entries `forked` while keeping `authored` entries `authored`.
 _Avoid_: move skill, alias skill
 
 **Service**:
-Catch up a parked skill (and its **Sharing group**, if any) with upstream's latest commit (`garage:service-it`): checkpoint pending local edits, recompute `tracked`/`forked` state against the base `sha`, three-way merge (`git merge-file`) so local edits survive, check new arrivals for foreign features, stale names, missing companions, and shell pointers, refresh licenses, and commit the update.
+Catch up a third-party parked skill (and its **Sharing group**, if any) with upstream's latest commit (`garage:service-it`): checkpoint pending local edits, recompute `tracked`/`forked` state against the base `sha`, three-way merge (`git merge-file`) so local edits survive, check new arrivals for foreign features, stale names, missing companions, and shell pointers, refresh licenses, and commit the update. **Authored** skills have no upstream and are skipped cleanly.
 _Avoid_: upgrade, pull, sync overwrite
 
 **Tune**:
-Adapt a skill for a specific harness — `claude`, `codex`, `antigravity`, `opencode`, or `portable` (`garage:tune-it`) — by substituting `exact` and `approximate` **Foreign features**, updating surrounding prose that defended the old setting, and marking unsubstitutable misread frontmatter fields; or remove unused **Foreign sidecars** with `--remove`. Adapting instructions marks a parked skill `forked`; `--remove` leaves it `tracked`.
+Adapt a skill for a specific harness — `claude`, `codex`, `antigravity`, `opencode`, or `portable` (`garage:tune-it`) — by substituting `exact` and `approximate` **Foreign features**, updating surrounding prose that defended the old setting, and marking unsubstitutable misread frontmatter fields; or remove unused **Foreign sidecars** with `--remove`. Adapting instructions marks a third-party parked skill `forked` while keeping an **Authored** skill `authored`; `--remove` leaves `state` unchanged.
 _Avoid_: claudify, port, reformat
 
 **Unpark**:

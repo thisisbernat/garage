@@ -175,6 +175,81 @@ EOF
     [ ! -L "$fake_project/.opencode/skills/alpha-two" ]
     ! grep -q "alpha-two" "$fake_project/.git/info/exclude"
     "$py_bin" "$GARAGE_PY" provenance-delete alpha-two
+
+    # Test authored state in list and inspect-local (bare name, git-tracked, symlink, identical/differing siblings)
+    mkdir -p "$fake_garage/skills/my-skill"
+    cat > "$fake_garage/skills/my-skill/SKILL.md" <<'EOF'
+---
+name: my-skill
+description: "Authored test skill."
+---
+
+Body.
+EOF
+    cat <<'EOF' | "$py_bin" "$GARAGE_PY" provenance-set my-skill
+{
+  "state": "authored",
+  "takenAt": "2026-12-24",
+  "companionsMissing": [],
+  "shellPointers": []
+}
+EOF
+    list_out="$("$py_bin" "$GARAGE_PY" list)"
+    echo "$list_out" | grep -q "my-skill.*authored.*-.*local"
+    ! echo "$list_out" | grep -q "my-skill.*unstated"
+    ! echo "$list_out" | grep -q "my-skill.*unpinned"
+
+    # Set up local skill in user claude dir, identical copy in user opencode dir,
+    # symlink-to-original in user codex dir, and differing git-tracked copy in project claude dir
+    mkdir -p "$fake_home/.claude/skills/local-one" "$fake_home/.config/opencode/skills/local-one" "$fake_home/.agents/skills" "$fake_project/.claude/skills/local-one"
+    cat > "$fake_home/.claude/skills/local-one/SKILL.md" <<'EOF'
+---
+name: local-one
+description: "Local skill."
+---
+
+Original body.
+EOF
+    cp "$fake_home/.claude/skills/local-one/SKILL.md" "$fake_home/.config/opencode/skills/local-one/SKILL.md"
+    ln -s "$fake_home/.claude/skills/local-one" "$fake_home/.agents/skills/local-one"
+    cat > "$fake_project/.claude/skills/local-one/SKILL.md" <<'EOF'
+---
+name: local-one
+description: "Local skill."
+---
+
+Modified project body.
+EOF
+    git -C "$fake_project" -c user.name=test -c user.email=test@local add .claude/skills/local-one/SKILL.md
+    git -C "$fake_project" -c user.name=test -c user.email=test@local commit -q -m "add local-one"
+
+    insp_path="$("$py_bin" "$GARAGE_PY" inspect-local "$fake_home/.claude/skills/local-one" --project "$fake_project" --json)"
+    "$py_bin" -c '
+import json, sys
+d = json.loads(sys.argv[1])
+assert d["lookupMode"] == "path" and d["found"] == 1
+c = d["candidates"][0]
+assert c["suggestedKind"] == "authored" and c["inHarnessDir"] and not c["isSymlink"]
+rels = {s["harness"] + ":" + s["scope"]: (s["relation"], s["gitTracked"]) for s in c["siblings"]}
+assert rels["opencode:user"] == ("identical-copy", False), rels
+assert rels["codex:user"] == ("symlink-to-original", False), rels
+assert rels["claude:project"] == ("differing-copy", True), rels
+' "$insp_path"
+
+    insp_name="$("$py_bin" "$GARAGE_PY" inspect-local local-one --project "$fake_project" --json)"
+    "$py_bin" -c '
+import json, sys
+d = json.loads(sys.argv[1])
+assert d["lookupMode"] == "name" and d["found"] == 4
+' "$insp_name"
+
+    insp_sym="$("$py_bin" "$GARAGE_PY" inspect-local "$fake_home/.agents/skills/local-one" --project "$fake_project" --json)"
+    "$py_bin" -c '
+import json, sys
+d = json.loads(sys.argv[1])
+c = d["candidates"][0]
+assert c["isSymlink"] and c["symlinkTarget"]
+' "$insp_sym"
   )
   rm -rf "$tmp_dir"
   echo "  ok: smoke tests passed ($label)"
@@ -248,6 +323,7 @@ fi
 if command -v opencode >/dev/null 2>&1; then
   echo "==> Validating OpenCode plugin loading (isolated server)"
   OC_TMP="$(mktemp -d)"
+  mkdir -p "$OC_TMP/home" "$OC_TMP/config" "$OC_TMP/data" "$OC_TMP/cache"
   OC_PORT="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')"
   cat > "$OC_TMP/opencode.json" <<EOF
 {
@@ -255,7 +331,8 @@ if command -v opencode >/dev/null 2>&1; then
   "plugins": ["$ROOT"]
 }
 EOF
-  OPENCODE_SERVER_PASSWORD=validate-test OPENCODE_CONFIG="$OC_TMP/opencode.json" \
+  HOME="$OC_TMP/home" XDG_CONFIG_HOME="$OC_TMP/config" XDG_DATA_HOME="$OC_TMP/data" XDG_CACHE_HOME="$OC_TMP/cache" \
+    OPENCODE_SERVER_PASSWORD=validate-test OPENCODE_CONFIG="$OC_TMP/opencode.json" \
     opencode serve --port "$OC_PORT" >"$OC_TMP/server.log" 2>&1 &
   OC_PID=$!
   cleanup_oc() {

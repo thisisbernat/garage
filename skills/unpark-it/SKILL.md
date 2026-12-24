@@ -23,7 +23,9 @@ Read `<skill>`'s entry in `$GARAGE/provenance.json`, check `$GARAGE/skills/<skil
 
 Note:
 - Its recorded wiring in `wiring.json` (user-level and project-scoped symlinks).
-- Its `state` (`tracked` vs `forked` — warn clearly if `forked`, because deleting a forked copy discards local edits!).
+- Its `state` (`tracked`, `forked`, or `authored`):
+  - If `forked`, warn clearly that deleting it discards local edits.
+  - If `authored`, warn strongly that deleting it removes the only live copy of an authored skill (recoverable only from `git -C "$GARAGE" log`, or lost permanently if the garage was initialized with `--no-git`), and mention `garage:drive-it-out` if they want to move it into a project or plugin instead.
 - Its `licensePath` and upstream `url`.
 - Whether it shares a directory under `sharedFiles`.
 
@@ -40,7 +42,7 @@ Filter out hits inside `$GARAGE/skills/<skill>/` itself. If other parked skills 
 ## 3. Confirm before deleting
 
 Show a concise summary before making changes:
-- Mode: **unwire only** (list the specific symlink(s) to unlink) OR **full unpark** (list every symlink to unlink, `$GARAGE/skills/<skill>` to delete, whether the copy is `forked`, any other parked skills that call it, and any license or shared directory that will be pruned because this is its last user).
+- Mode: **unwire only** (list the specific symlink(s) to unlink) OR **full unpark** (list every symlink to unlink, `$GARAGE/skills/<skill>` to delete, whether the copy is `forked` or `authored` with its warning, any other parked skills that call it, and any license or shared directory that will be pruned because this is its last user).
 
 Ask the user to confirm (using your question tool if available, or directly in chat). On no, stop without changing anything.
 
