@@ -1,6 +1,6 @@
 # garage
 
-A local workshop for trying out third-party agent skills across **Claude Code**, **Codex**, **Antigravity**, and **OpenCode**.
+A local workshop for parking, wiring, and maintaining third-party and locally authored agent skills across **Claude Code**, **Codex**, **Antigravity**, and **OpenCode**.
 
 `garage` installs as a native plugin in all four harnesses and gives you seven workflows (`garage:*`) to park, wire, service, rebadge, tune, unpark, and drive out skills from one git-tracked local garage (`~/.garage`) exposed via symlinks at user or project scope.
 
@@ -63,7 +63,7 @@ OpenCode registers all seven workflows under `garage:*` as both skills and slash
 
 | Skill | What it does |
 | --- | --- |
-| `garage:park-it` | Fetch a third-party skill whole at a pinned commit, keep its license, check for shared files, foreign features, stale names, missing companions and broken shell pointers, commit a git checkpoint, and symlink it into Claude Code, Codex, Antigravity, or OpenCode (user-level or project-scoped). |
+| `garage:park-it` | Park a third-party skill at a pinned commit (with its license), adopt an existing local skill from a path or harness directory (with pre-delete guardrails and sibling duplicate checks), or package a skill drafted in chat; check for shared files, foreign features, stale names, missing companions and broken shell pointers, commit a git checkpoint, and symlink it into Claude Code, Codex, Antigravity, or OpenCode (user-level or project-scoped). |
 | `garage:wire-it` | Inspect active symlinks (and spot broken ones), wire an already-parked skill into other projects or harnesses, remove specific symlinks without unparking, move links between user and project scope, or prune/repair stale links. |
 | `garage:service-it` | Catch up one parked skill (or `--all`) with upstream using three-way `git merge-file` so local edits survive, checkpointing pending local tweaks first, servicing shared-file groups together, and recomputing `tracked`/`forked` state. |
 | `garage:rebadge-it` | Rename a parked skill inside `~/.garage`, update its `name:` frontmatter, repoint all user and project symlinks, and offer to rewrite mentions in other parked skills. |

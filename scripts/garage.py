@@ -11,6 +11,7 @@ import subprocess
 import sys
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit, urlunsplit
 
 FIELD_ORDER = {
     "url": 1,
@@ -882,6 +883,292 @@ def cmd_rebadge_wires(args: argparse.Namespace) -> None:
     write_provenance(prov)
 
 
+def harness_skill_dirs(project_dir: Path) -> list[tuple[str, str, Path]]:
+    user_home = Path.home()
+    dirs: list[tuple[str, str, Path]] = [
+        ("user", "claude", user_home / ".claude" / "skills"),
+        ("user", "codex", user_home / ".agents" / "skills"),
+        ("user", "antigravity", user_home / ".gemini" / "config" / "skills"),
+        ("user", "opencode", user_home / ".config" / "opencode" / "skills"),
+    ]
+    if project_dir.is_dir():
+        abs_proj = project_dir.resolve()
+        dirs.extend(
+            [
+                ("project", "claude", abs_proj / ".claude" / "skills"),
+                ("project", "codex,antigravity", abs_proj / ".agents" / "skills"),
+                ("project", "opencode", abs_proj / ".opencode" / "skills"),
+            ]
+        )
+    return dirs
+
+
+def sanitize_remote_url(url: str) -> str:
+    if "://" not in url:
+        return url
+    parts = urlsplit(url)
+    if parts.username is None and parts.password is None:
+        return url
+    host = parts.hostname or ""
+    if ":" in host and not host.startswith("["):
+        host = f"[{host}]"
+    netloc = f"{host}:{parts.port}" if parts.port else host
+    return urlunsplit((parts.scheme, netloc, parts.path, parts.query, parts.fragment))
+
+
+def is_within(path: Path, parent: Path) -> bool:
+    try:
+        path.resolve().relative_to(parent.resolve())
+        return True
+    except ValueError:
+        return False
+
+
+def git_info_for(path: Path) -> dict[str, Any]:
+    check_dir = path if (path.is_dir() and not path.is_symlink()) else path.parent
+    if not check_dir.is_dir():
+        return {"inGitRepo": False, "tracked": False, "dirty": False, "repoRoot": None, "remoteUrl": None, "headSha": None}
+
+    top = git_run(check_dir, ["rev-parse", "--show-toplevel"])
+    if top.returncode != 0 or not top.stdout.strip():
+        return {"inGitRepo": False, "tracked": False, "dirty": False, "repoRoot": None, "remoteUrl": None, "headSha": None}
+
+    repo_root = Path(top.stdout.strip()).resolve()
+    abs_path = Path(os.path.abspath(str(path)))
+    # Resolve parent symlinks (e.g. /var -> /private/var on macOS) without resolving final symlink
+    real_parent = abs_path.parent.resolve()
+    real_path = real_parent / abs_path.name
+    try:
+        rel = real_path.relative_to(repo_root).as_posix()
+    except ValueError:
+        return {"inGitRepo": False, "tracked": False, "dirty": False, "repoRoot": None, "remoteUrl": None, "headSha": None}
+
+    if path.is_symlink() or path.is_file():
+        ls_res = git_run(repo_root, ["ls-files", "--error-unmatch", "--", rel])
+        tracked = ls_res.returncode == 0
+    else:
+        ls_res = git_run(repo_root, ["ls-files", "--", rel])
+        tracked = ls_res.returncode == 0 and bool(ls_res.stdout.strip())
+
+    status_res = git_run(repo_root, ["status", "--porcelain", "--", rel])
+    dirty = status_res.returncode == 0 and bool(status_res.stdout.strip())
+
+    remote_url: str | None = None
+    rem_res = git_run(repo_root, ["remote", "get-url", "origin"])
+    if rem_res.returncode == 0 and rem_res.stdout.strip():
+        remote_url = sanitize_remote_url(rem_res.stdout.strip())
+    else:
+        rems = git_run(repo_root, ["remote"])
+        if rems.returncode == 0 and rems.stdout.strip():
+            first = rems.stdout.strip().splitlines()[0]
+            r2 = git_run(repo_root, ["remote", "get-url", first])
+            if r2.returncode == 0 and r2.stdout.strip():
+                remote_url = sanitize_remote_url(r2.stdout.strip())
+
+    sha_res = git_run(repo_root, ["rev-parse", "HEAD"])
+    head_sha = sha_res.stdout.strip() if sha_res.returncode == 0 and sha_res.stdout.strip() else None
+
+    return {
+        "inGitRepo": True,
+        "tracked": tracked,
+        "dirty": dirty,
+        "repoRoot": contract_tilde(repo_root),
+        "remoteUrl": remote_url,
+        "headSha": head_sha,
+    }
+
+
+def dir_snapshot(root: Path) -> dict[str, bytes]:
+    snap: dict[str, bytes] = {}
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = sorted(d for d in dirnames if d != ".git")
+        for fname in sorted(filenames):
+            if fname == ".DS_Store":
+                continue
+            fpath = Path(dirpath) / fname
+            rel = fpath.relative_to(root).as_posix()
+            try:
+                snap[rel] = fpath.read_bytes()
+            except OSError:
+                snap[rel] = b""
+    return snap
+
+
+def dirs_equal(a: Path, b: Path) -> bool:
+    return dir_snapshot(a) == dir_snapshot(b)
+
+
+def inspect_candidate(path: Path, hdirs: list[tuple[str, str, Path]]) -> dict[str, Any]:
+    abs_p = Path(os.path.abspath(str(path)))
+    is_sym = abs_p.is_symlink()
+    sym_target = os.readlink(abs_p) if is_sym else None
+    exists = abs_p.exists()
+    resolved = abs_p.resolve() if exists else None
+    garage_skills = garage_home() / "skills"
+    in_garage = bool(resolved and is_within(resolved, garage_skills))
+
+    scope: str | None = None
+    harness: str | None = None
+    for sc, h_label, hdir in hdirs:
+        if abs_p.parent.resolve() == hdir.resolve():
+            scope = sc
+            harness = h_label
+            break
+
+    git_info = git_info_for(abs_p)
+    has_skill_md = bool(exists and (abs_p / "SKILL.md").is_file())
+
+    if in_garage:
+        suggested = "already-parked"
+    elif scope is not None:
+        suggested = "authored"
+    elif git_info["remoteUrl"]:
+        suggested = "ambiguous"
+    else:
+        suggested = "authored"
+
+    return {
+        "name": abs_p.name,
+        "path": str(abs_p),
+        "displayPath": contract_tilde(abs_p),
+        "scope": scope,
+        "harness": harness,
+        "inHarnessDir": scope is not None,
+        "isSymlink": is_sym,
+        "symlinkTarget": contract_tilde(sym_target) if sym_target else None,
+        "resolvedPath": contract_tilde(resolved) if resolved else None,
+        "inGarage": in_garage,
+        "hasSkillMd": has_skill_md,
+        "git": git_info,
+        "suggestedKind": suggested,
+    }
+
+
+def find_siblings(primary: Path, skill_name: str, hdirs: list[tuple[str, str, Path]]) -> list[dict[str, Any]]:
+    primary_abs = Path(os.path.abspath(str(primary)))
+    primary_real_parent = primary_abs.parent.resolve() / primary_abs.name
+    primary_resolved = primary_abs.resolve() if primary_abs.exists() else None
+    garage_skill = (garage_home() / "skills" / skill_name).resolve()
+
+    siblings: list[dict[str, Any]] = []
+    seen: set[Path] = set()
+    for sc, h_label, hdir in hdirs:
+        sib = Path(os.path.abspath(str(hdir / skill_name)))
+        sib_key = sib.parent.resolve() / sib.name
+        if sib_key == primary_real_parent or sib_key in seen:
+            continue
+        if not (sib.exists() or sib.is_symlink()):
+            continue
+        seen.add(sib_key)
+
+        is_sym = sib.is_symlink()
+        sym_target = os.readlink(sib) if is_sym else None
+        sib_exists = sib.exists()
+        sib_resolved = sib.resolve() if sib_exists else None
+
+        if is_sym:
+            if not sib_exists:
+                relation = "dangling-symlink"
+            elif sib_resolved == garage_skill:
+                relation = "already-garage-wire"
+            elif primary_resolved is not None and sib_resolved == primary_resolved:
+                relation = "symlink-to-original"
+            else:
+                relation = "symlink-elsewhere"
+        elif primary_resolved is not None and primary_resolved.is_dir() and sib.is_dir():
+            relation = "identical-copy" if dirs_equal(primary_resolved, sib) else "differing-copy"
+        else:
+            relation = "other"
+
+        siblings.append(
+            {
+                "scope": sc,
+                "harness": h_label,
+                "path": str(sib),
+                "displayPath": contract_tilde(sib),
+                "isSymlink": is_sym,
+                "symlinkTarget": contract_tilde(sym_target) if sym_target else None,
+                "relation": relation,
+                "gitTracked": git_info_for(sib)["tracked"],
+            }
+        )
+    return siblings
+
+
+def cmd_inspect_local(args: argparse.Namespace) -> None:
+    project_dir = Path(args.project).resolve()
+    hdirs = harness_skill_dirs(project_dir)
+    raw = args.target
+
+    looks_like_path = "/" in raw or raw.startswith(("~", "."))
+    direct = expand_tilde(raw)
+    if direct.is_file() and direct.name == "SKILL.md":
+        direct = direct.parent
+    direct_is_skill = direct.is_symlink() or (direct.is_dir() and (direct / "SKILL.md").is_file())
+
+    candidates: list[Path] = []
+    mode = "path"
+    if looks_like_path or direct_is_skill:
+        if direct.exists() or direct.is_symlink():
+            candidates = [Path(os.path.abspath(str(direct)))]
+    else:
+        mode = "name"
+        seen: set[Path] = set()
+        for _sc, _h_label, hdir in hdirs:
+            cand = Path(os.path.abspath(str(hdir / raw)))
+            cand_key = cand.parent.resolve() / cand.name
+            if (cand.exists() or cand.is_symlink()) and cand_key not in seen:
+                seen.add(cand_key)
+                candidates.append(cand)
+
+    prov = read_provenance()
+    inspected: list[dict[str, Any]] = []
+    for c in candidates:
+        info = inspect_candidate(c, hdirs)
+        info["alreadyInProvenance"] = info["name"] in prov
+        info["siblings"] = find_siblings(c, info["name"], hdirs)
+        inspected.append(info)
+
+    result = {
+        "target": raw,
+        "lookupMode": mode,
+        "found": len(inspected),
+        "candidates": inspected,
+    }
+
+    if args.json:
+        print(json.dumps(result, indent=2))
+        return
+
+    if not inspected:
+        print(f"No local skill found for {raw!r}")
+        return
+
+    for idx, info in enumerate(inspected):
+        if idx > 0:
+            print()
+        loc = f"{info['scope']}:{info['harness']}" if info["inHarnessDir"] else "outside harness dirs"
+        print(f"candidate       {info['displayPath']}  ({loc}, suggested={info['suggestedKind']})")
+        if not info["hasSkillMd"]:
+            print("  warning       missing SKILL.md")
+        if info["isSymlink"]:
+            print(f"  symlink       -> {info['symlinkTarget']} (resolved: {info['resolvedPath']})")
+        if info["inGarage"]:
+            print("  in-garage     points inside garage/skills/")
+        if info["git"]["inGitRepo"]:
+            g = info["git"]
+            flags = []
+            flags.append("tracked" if g["tracked"] else "untracked")
+            if g["dirty"]:
+                flags.append("dirty")
+            remote = f" remote={g['remoteUrl']}" if g["remoteUrl"] else ""
+            print(f"  git           repo={g['repoRoot']} ({', '.join(flags)}){remote}")
+        for sib in info["siblings"]:
+            extra = f" -> {sib['symlinkTarget']}" if sib["isSymlink"] and sib["symlinkTarget"] else ""
+            gt = " [git-tracked]" if sib["gitTracked"] else ""
+            print(f"  sibling       {sib['relation']:<20} {sib['scope']}:{sib['harness']:<18} {sib['displayPath']}{extra}{gt}")
+
+
 def cmd_list(args: argparse.Namespace) -> None:
     prov = read_provenance()
     all_wiring = read_wiring()
@@ -895,11 +1182,17 @@ def cmd_list(args: argparse.Namespace) -> None:
     for s in skills:
         e = prov[s]
         state = e.get("state", "unknown")
-        lic = e.get("license", "unstated")
+        default_lic = "-" if state == "authored" else "unstated"
+        lic = e.get("license") or default_lic
         sha = e.get("sha")
-        ref = sha[:7] if isinstance(sha, str) and sha else "unpinned"
+        if isinstance(sha, str) and sha:
+            ref = sha[:7]
+        elif state == "authored":
+            ref = "local"
+        else:
+            ref = "unpinned"
         wires = len(all_wiring.get(s, []))
-        print(f"{s:<28} {state:<8} {lic:<12} {ref:<10} wires={wires}")
+        print(f"{s:<28} {state:<9} {lic:<12} {ref:<10} wires={wires}")
 
 
 def cmd_provenance_set(args: argparse.Namespace) -> None:
@@ -972,6 +1265,12 @@ def build_parser() -> argparse.ArgumentParser:
     ls = sub.add_parser("list", help="List parked skills from provenance.json")
     ls.add_argument("--json", action="store_true")
     ls.set_defaults(func=cmd_list)
+
+    il = sub.add_parser("inspect-local", help="Locate and inspect a local skill path or bare skill name")
+    il.add_argument("target", help="Filesystem path to a skill directory or a bare skill name")
+    il.add_argument("--project", default=os.getcwd())
+    il.add_argument("--json", action="store_true")
+    il.set_defaults(func=cmd_inspect_local)
 
     ws = sub.add_parser("wires", help="List recorded symlink wiring and verify live status")
     ws.add_argument("skill", nargs="?")

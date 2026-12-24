@@ -6,13 +6,13 @@ description: "Drive a settled parked skill out of ~/.garage into a permanent hom
 
 # Drive it out
 
-Driving a parked skill out moves it from a temporary trial in `$GARAGE/skills/` into a permanent, self-contained skill owned by you or your team. One skill per run.
+Driving a parked skill out moves it from `$GARAGE/skills/` into a permanent, self-contained home (a target plugin, a project's committed skills directory, or a permanent user skills directory). One skill per run.
 
-Once driven out, the skill is **cut loose from upstream**:
+Once driven out:
 - Its entry leaves `$GARAGE/provenance.json` and `service-it` will no longer touch it.
-- Its license file travels inside the driven-out skill directory (honoring attribution and any change-notice obligations).
+- For third-party skills, it is **cut loose from upstream** and its license file travels inside the driven-out skill directory (honoring attribution and any change-notice obligations).
 - Any shared directory it depends on is copied inside the driven-out skill directory so it is completely self-contained.
-- Any broken `shellPointers` that the garage only reported are now yours to fix.
+- Any broken `shellPointers` are fixed so commands resolve relative to the skill directory.
 
 This skill stops at two gates: once over the evidence and destination before writing anything, and once over the driven-out copy and callers before removing anything from the garage.
 
@@ -35,9 +35,9 @@ python3 "$GARAGE_PY" history "<skill>"
 If it is not parked, say so and stop.
 
 Present the evidence to the user:
-- **Source & state**: upstream `url`/`path`/`ref`/`sha` (or `origin`), `takenAt`, `state` (`tracked` or `forked`), and its commit history in `$GARAGE`.
+- **Source & state**: `state` (`tracked`, `forked`, or `authored`), `takenAt`, commit history in `$GARAGE`, and (for third-party skills) upstream `url`/`path`/`ref`/`sha` or `origin`.
 - **Active wiring**: every user-level and project-scoped symlink currently pointing to `$GARAGE/skills/<skill>` (from `wiring.json`).
-- **License**: `license` and `licensePath` (or `unstated` plus `licenseDeclared`/`licenseDeclaredIn` if present).
+- **License** (third-party skills, or authored skills with a recorded `license`): `license` and `licensePath` (or `unstated` plus `licenseDeclared`/`licenseDeclaredIn` if present).
 - **Dependencies & issues**: any `sharedFiles` group it belongs to (and other members still in the garage), `companionsMissing`, and `shellPointers`.
 
 Ask the user (using your question tool if available, or directly in chat) to confirm driving it out and choose:
@@ -68,9 +68,8 @@ If `<destination-dir>/<final-name>` is a garage symlink for `<skill>`, unwire th
    ```
 2. If renamed (`<final-name>` != `<skill>`), update `name:` in `<destination-dir>/<final-name>/SKILL.md` frontmatter to match `<final-name>`.
 3. **Carry the license inside the skill**:
-   - If `licensePath` exists, copy `$GARAGE/licenses/<licensePath>` into `<destination-dir>/<final-name>/` (keeping its filename, e.g., `LICENSE`).
-   - Read the license terms: if it requires marking modified files (for example Apache-2.0 when changes are made), add a brief notice as required and report where it went.
-   - If `license` is `unstated`, warn clearly if the destination is a public repository or published plugin (mentioning `licenseDeclared`/`licenseDeclaredIn` if recorded).
+   - For `authored` skills without `licensePath`, skip third-party license copying and `unstated` warnings (any `LICENSE` already inside `$GARAGE/skills/<skill>/` was copied in item 1).
+   - For third-party skills: if `licensePath` exists, copy `$GARAGE/licenses/<licensePath>` into `<destination-dir>/<final-name>/` (keeping its filename, e.g., `LICENSE`), read its terms, and add a brief change notice if required (for example Apache-2.0 when modified). If `license` is `unstated`, warn clearly when the destination is a public repository or published plugin (mentioning `licenseDeclared`/`licenseDeclaredIn` if recorded).
 4. **Copy shared files (do not move them)**:
    - If the skill uses a shared directory under `$GARAGE/<shared-dir>`, copy `$GARAGE/<shared-dir>` whole into `<destination-dir>/<final-name>/<shared-dir>` and update the escaping `../..` pointers inside `<destination-dir>/<final-name>/` to point to the local copy. Leave `$GARAGE/<shared-dir>` intact for any remaining group members until step 5 checks whether any remain.
 5. **Fix shell pointers**: Anchor any broken relative script invocations from `shellPointers` so they resolve reliably from the skill's base directory.
@@ -100,7 +99,7 @@ If the user cancels here, note that deleting `<destination-dir>/<final-name>` cl
    ```sh
    python3 "$GARAGE_PY" rewrite-mentions --new "<final-name>" --dir "<destination-dir>/<final-name>" [--prefix "<target-plugin>"]
    ```
-   Set `state` to `"forked"` on any parked caller (or `sharedFiles` record) whose files were rewritten.
+   Set `state` to `"forked"` on any third-party parked caller (or `sharedFiles` record) whose files were rewritten; keep `"authored"` callers as `"authored"`.
 2. Unless the user chose to keep the parked copy for a remaining caller:
    - Unwire all remaining symlinks for `<skill>`:
      ```sh
@@ -122,6 +121,6 @@ If the user cancels here, note that deleting `<destination-dir>/<final-name>` cl
 
 Report four things clearly:
 1. **Where it landed**: `<destination-dir>/<final-name>`, final name, target harness(es), and adaptations/fixes applied.
-2. **License & provenance pin**: where the license landed (and any change notice added), plus the original pin (`url`, `path`, `ref`, `sha`, and any `licenseDeclared`) printed cleanly so the user can paste it into their git commit message now that the garage record is gone.
+2. **License & provenance pin**: for third-party skills, where the license landed (and any change notice added), plus the original pin (`url`, `path`, `ref`, `sha`, and any `licenseDeclared`) printed cleanly so the user can paste it into their git commit message now that the garage record is gone. Omit the upstream-pin block for `authored` skills.
 3. **Garage cleanup**: symlinks removed, callers rewritten (and marked `forked`), and any pruned license or shared directory — or why the parked copy was kept.
 4. **Next step**: if driven out into a git repo or plugin, run that repo's own validation (e.g., `claude plugin validate --strict` / `agy plugin validate --strict`) and commit the new skill.

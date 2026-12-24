@@ -17,11 +17,13 @@ GARAGE="$(python3 "$GARAGE_PY" home)"
 
 If the requested skill is not in `$GARAGE/provenance.json`, there is nothing to service. Offer to park it via `park-it` (`<this-skill-base-dir>/../park-it/SKILL.md`).
 
-If `--all` is passed (or the user asks to service everything), list all parked skills with `python3 "$GARAGE_PY" list`, group them by upstream `url` / sharing group, and run the steps below per group.
+If `--all` is passed (or the user asks to service everything), list all parked skills with `python3 "$GARAGE_PY" list`, skip entries with `"state": "authored"` quietly (noting their names in one line in step 8), group the remaining third-party skills by upstream `url` / sharing group, and run the steps below per group.
 
 ## 1. Read the record and sharing group
 
 Read the skill's entry in `$GARAGE/provenance.json`. The `sha` field is the merge base — the commit last reconciled against.
+
+If the entry has `"state": "authored"`, report that `<skill>` is an authored skill with no upstream to service, and stop.
 
 If the entry carries `origin` and no `sha`, it has no upstream pin. Report its `origin`, note that its state cannot be checked against upstream, and stop.
 
