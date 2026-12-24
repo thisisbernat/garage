@@ -27,7 +27,7 @@ Remove one or more symlinks pointing to a parked skill (and any matching `.git/i
 _Avoid_: unmount, uninstall, remove skill
 
 **Wiring**:
-The machine-local record in gitignored `$GARAGE/wiring.json` listing every symlink path and scope currently exposing each parked skill. Kept out of git so adding, moving, or pruning symlinks never dirties the garage's history or leaks host-specific paths when syncing the garage across machines.
+The machine-local record in gitignored `$GARAGE/wiring.json` listing every symlink path and scope currently exposing each parked skill. Kept out of git so adding, moving, or pruning symlinks never dirties the garage's history or leaks host-specific paths when syncing the garage across machines. Links dropped by `unwire --prune` are listed beside it in gitignored `pruned.json`, so a stale link can be told apart from an unwired one.
 _Avoid_: mounts, `mounts.json`, link table
 
 **Provenance**:

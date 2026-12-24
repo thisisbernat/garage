@@ -31,6 +31,7 @@ FIELD_ORDER = {
 
 GARAGE_GITIGNORE_ENTRIES = [
     "wiring.json",
+    "pruned.json",
     ".DS_Store",
     "*.tmp.*",
 ]
@@ -178,6 +179,30 @@ def read_wiring() -> dict[str, list[dict[str, Any]]]:
 def write_wiring(wiring: dict[str, list[dict[str, Any]]]) -> None:
     cleaned = {k: v for k, v in wiring.items() if v}
     atomic_write_json(wiring_path(), cleaned, shared_last=False)
+
+
+def pruned_path() -> Path:
+    return garage_home() / "pruned.json"
+
+
+def read_pruned() -> dict[str, list[str]]:
+    data = read_json_object(pruned_path(), "pruned.json")
+    return {k: [p for p in v if isinstance(p, str)] for k, v in data.items() if isinstance(v, list)}
+
+
+def update_pruned(skill: str, add: set[str], drop: set[str]) -> None:
+    """Record the links a prune dropped, and forget the ones wired or unwired since.
+
+    Call it before write_wiring, so that whoever sees a link gone from
+    wiring.json can already tell from here whether it was only pruned.
+    """
+    pruned = read_pruned()
+    old = {str(expand_tilde(p)) for p in pruned.get(skill, [])}
+    new = (old - drop) | add
+    if new == old:
+        return
+    pruned[skill] = sorted(contract_tilde(p) for p in new)
+    atomic_write_json(pruned_path(), {k: v for k, v in pruned.items() if v})
 
 
 def is_git_repo(directory: Path) -> bool:
@@ -766,6 +791,7 @@ def cmd_wire(args: argparse.Namespace) -> None:
             )
             existing.add(str(dest))
 
+    update_pruned(args.skill, add=set(), drop={str(dest) for dest in targets})
     write_wiring(all_wiring)
 
 
@@ -778,6 +804,8 @@ def cmd_unwire(args: argparse.Namespace) -> None:
 
     target_abs = str(expand_tilde(args.path)) if args.path else None
     remaining = []
+    pruned: set[str] = set()
+    unwired: set[str] = set()
     proj_pat = re.compile(rf"^(.+?)/(\.(?:claude|agents|opencode)/skills/{re.escape(args.skill)})$")
 
     for w in wires:
@@ -787,6 +815,7 @@ def cmd_unwire(args: argparse.Namespace) -> None:
             if status in ("missing", "dangling"):
                 if abs_w.is_symlink():
                     abs_w.unlink()
+                pruned.add(str(abs_w))
                 print(f"pruned          {contract_tilde(abs_w)} ({status})")
                 continue
             remaining.append(w)
@@ -796,6 +825,7 @@ def cmd_unwire(args: argparse.Namespace) -> None:
         if not want:
             remaining.append(w)
             continue
+        unwired.add(str(abs_w))
         if abs_w.is_symlink():
             cur = os.readlink(abs_w)
             if cur == str(src) or Path(cur).name == args.skill:
@@ -817,6 +847,7 @@ def cmd_unwire(args: argparse.Namespace) -> None:
         all_wiring[args.skill] = remaining
     else:
         all_wiring.pop(args.skill, None)
+    update_pruned(args.skill, add=pruned, drop=unwired)
     write_wiring(all_wiring)
 
 

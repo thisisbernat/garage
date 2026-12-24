@@ -154,6 +154,15 @@ EOF
     "$py_bin" "$GARAGE_PY" wires alpha | grep -q "missing"
     "$py_bin" "$GARAGE_PY" unwire alpha --prune >/dev/null
     ! "$py_bin" "$GARAGE_PY" wires alpha | grep -q "\.opencode/skills/alpha"
+    grep -q "project/\.opencode/skills/alpha" "$fake_garage/pruned.json"
+    [ -z "$(git -C "$fake_garage" status --porcelain)" ]
+    "$py_bin" "$GARAGE_PY" wire alpha --scope project --harness opencode --project "$fake_project" --exclude >/dev/null
+    if grep -q "alpha" "$fake_garage/pruned.json"; then exit 1; fi
+
+    # Test that unwiring a missing link explicitly doesn't count as pruning it
+    rm "$fake_project/.opencode/skills/alpha"
+    "$py_bin" "$GARAGE_PY" unwire alpha --path "$(cd "$fake_project" && pwd -P)/.opencode/skills/alpha" >/dev/null
+    if grep -q "alpha" "$fake_garage/pruned.json"; then exit 1; fi
     "$py_bin" "$GARAGE_PY" wire alpha --scope project --harness opencode --project "$fake_project" --exclude >/dev/null
 
     # Test rebadge-wires

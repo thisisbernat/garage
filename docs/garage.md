@@ -9,9 +9,10 @@ Parked skills always live inside one local directory — `~/.garage` by default,
 ```text
 ~/.garage/
 ├── .git/                        # Git history tracking every park, edit, service, tune, and rebadge
-├── .gitignore                   # Ignores wiring.json, .DS_Store, *.tmp.*
+├── .gitignore                   # Ignores wiring.json, pruned.json, .DS_Store, *.tmp.*
 ├── provenance.json              # Portable record of every parked skill and sharedFiles (git-tracked)
 ├── wiring.json                  # Machine-local symlink wiring across harnesses/projects (gitignored)
+├── pruned.json                  # Links dropped by a prune rather than unwired (gitignored)
 ├── licenses/                    # Upstream license notices keyed by <owner>-<repo>/<optional-path>
 │   └── <owner>-<repo>/LICENSE
 ├── skills/                      # Flat parked skills (upstream taxonomy buckets dropped)
@@ -51,6 +52,7 @@ Adapting instructions with `tune-it` or rewriting mentions of a rebadged sibling
 `garage.py init` initializes `~/.garage` as a git repository by default (opt out with `garage.py init --no-git`).
 
 - **Machine-local wiring stays out of git**: symlink paths live in `~/.garage/wiring.json`, which is listed in `~/.garage/.gitignore`. Adding, moving, or removing links with `garage:wire-it` never dirties your git history, and you can safely push `~/.garage` to a private remote to sync or back up your parked skills across machines.
+- **Prunes are told apart from unwires**: `unwire --prune` lists the links it drops in `pruned.json`, also gitignored, until they are wired again or unwired explicitly. Tools that sync wiring across machines can then tell "this link is stale here" from "remove this link".
 - **Automatic checkpoint commits**: each garage workflow creates a clean commit (`park:`, `service:`, `tune:`, `rebadge:`, `unpark:`, `drive-out:`). When parking a skill that also gets tuned, the raw upstream copy is committed first and the adaptation second so you can always inspect the exact diff.
 - **Manual edits are never lost**: before `service-it` or `tune-it` mutates a skill, `garage.py checkpoint <skill>` snapshots any uncommitted local edits into their own `edit:` commit first. Inspect any skill's evolution with `garage.py history <skill>` or `git -C ~/.garage log`.
 
