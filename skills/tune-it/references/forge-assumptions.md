@@ -152,11 +152,12 @@ Key shortfalls to report:
 | `owner/repo#123` | `group/project#123` or `group/project!123` | approximate |
 | `@username` | `@username` | exact |
 | `Closes #123`, `Fixes #123`, `Resolves #123` | same keywords (`#` for an issue) | exact |
-| `GH-123` | `!123` | exact |
+| `GH-123` meaning a pull request | `!123` | exact |
+| `GH-123` meaning an issue | `#123` | exact |
 
 Key rules:
-- **Context decides `#123`**: GitHub shares one sequence for issues and pull requests; GitLab separates `#123` (issue) from `!123` (merge request). Leaving a pull-request `#123` unchanged renders and links to the wrong object. Convert `#` to `!` when surrounding text clearly refers to a pull request, merge commit, or review; keep `#` when it refers to an issue or bug.
-- **Ambiguous `#123` is `none`**: When the file does not reveal whether a bare `#123` is an issue or a pull request, mark it as `none` rather than guessing and note the ambiguity in the report.
+- **Context decides `#123` and `GH-123`**: GitHub shares one sequence for issues and pull requests (and `GH-123` is an alias for `#123`); GitLab separates `#123` (issue) from `!123` (merge request) and does not recognize `GH-123`. Leaving a pull-request `#123` unchanged renders and links to the wrong object, and converting an issue `GH-123` to `!123` points at a merge request instead. Convert to `!123` when surrounding text clearly refers to a pull request, merge commit, or review; use `#123` when it refers to an issue or bug.
+- **Ambiguous `#123` or `GH-123` is `none`**: When the file does not reveal whether a bare `#123` or `GH-123` is an issue or a pull request, mark it as `none` rather than guessing and note the ambiguity in the report.
 - **Posted text**: When a step posts a reference into a comment or description, prefer full URLs over short sigils (`!123`, `#123`), because short references depend on project context and render as literal text on group-level items. (Other GitLab sigils for context: `%` milestone, `&` epic, `$` snippet, `~` label.)
 
 ## 5. Review and approval model
