@@ -106,13 +106,14 @@ Key shortfalls to report:
 | `draft` | `draft` | exact |
 | `body` (on a pull request) | `description` | exact |
 | `merge_commit_sha` | `merge_commit_sha` | exact |
-| `?per_page=100&page=N` | `--paginate` | approximate |
+| `?per_page=100&page=N` | `glab api --paginate` (CLI flag outside the endpoint), or keep `?per_page=100&page=N` for direct REST/`curl` calls | approximate |
 
 Key shortfalls to report:
 - **`number` vs `iid`**: GitLab merge requests carry both an instance-global `id` and a project-local `iid` (the number shown in URLs and CLI commands). Substituting `number` with `id` runs cleanly and targets the wrong merge request or 404s.
 - **`state`**: GitLab spells open MRs `"opened"` (literal checks for `"open"` match nothing) and treats `"merged"` as a distinct state rather than `"closed"` plus a non-null `merged_at`.
 - **`mergeable` vs `detailed_merge_status`**: GitHub's `mergeable` is a nullable boolean; GitLab's `detailed_merge_status` is a string enum (where `"mergeable"` is one value among project-configured blockers such as `"not_approved"`, `"discussions_not_resolved"`, `"ci_must_pass"`). Boolean truthiness breaks.
 - **Comments vs discussions**: GitHub serves both issue comments and pull request conversation comments through `issues/{n}/comments` and puts diff review comments on `pulls/{n}/comments`; GitLab separates issue notes (`projects/:id/issues/:issue_iid/notes`) from merge request notes (`projects/:id/merge_requests/:iid/notes`) — branch on context (and tier as `none` when ambiguous, matching Kind 4's `#123` rule) — and splits flat `notes` from threaded `discussions` (where a discussion holds one or more notes and optional diff `position` anchored via `diff_refs`).
+- **Pagination (`?per_page=100&page=N` vs `--paginate`)**: `--paginate` is a `glab api` CLI flag placed outside the endpoint string, not a URL query parameter; substituting it inside a quoted endpoint or `curl` URL produces a malformed URL. Direct REST/`curl` calls keep `?per_page=100&page=N`, which GitLab REST API v4 accepts natively.
 
 ## 3. Vocabulary
 
