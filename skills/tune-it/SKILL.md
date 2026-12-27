@@ -1,133 +1,162 @@
 ---
 name: tune-it
-argument-hint: "[skill-or-dir] [--for claude|codex|antigravity|opencode|portable] [--detect | --remove]"
-description: "Tune a skill written for one agent harness so it runs cleanly in Claude Code, Codex, Antigravity, OpenCode, or portably across all four: detect and substitute foreign agent parameters, model identifiers, tool names, MCP access conventions, misread frontmatter fields, and state paths, or remove unused foreign sidecars. Use when a skill fails or misfires in your current harness, when inspecting a parked skill for harness assumptions, or when asked to adapt, port, claudify, or tune a skill."
+argument-hint: "[skill-or-dir] [--for claude|codex|antigravity|opencode|portable] [--forge gitlab] [--detect | --remove]"
+description: "Tune a skill for your agent harness or code forge: detect and substitute foreign harness features (agent parameters, models, tools, MCP discovery, misread frontmatter, state paths) for Claude Code, Codex, Antigravity, OpenCode, or portable use; adapt GitHub forge assumptions (gh, pull requests, GitHub API/Actions, #123 refs) for GitLab with --forge gitlab; or remove unused foreign sidecars with --remove. Use when a skill fails or misfires in your harness, targets the wrong forge, or when asked to tune, adapt, port, claudify, or gitlabify a skill."
 ---
 
-# Tune it for your harness
+# Tune it for your harness or forge
 
-A skill written for one harness often carries that harness's tooling inside its instructions: Cursor's `subagent_type: generalPurpose` or `readonly: true`, Claude Code's `AskUserQuestion` or `model: sonnet`, hardcoded provider models, or frontmatter fields that another harness acts on differently.
+A skill written elsewhere often carries its author's harness (`subagent_type: generalPurpose`, `AskUserQuestion`, hardcoded models) or its author's forge (`gh pr merge`, GitHub API paths, `#123` pull request refs, GitHub Actions). `tune-it` adapts either or both while leaving the rest of the author's instructions untouched.
 
-`tune-it` adapts a skill to a target harness — or makes it portable across Claude Code, Codex, Antigravity, and OpenCode — while touching nothing else in the author's instructions.
-
-## Target and modes
+## Target, axes, and modes
 
 - **Target skill**: a parked skill name (resolved to `$GARAGE/skills/<name>`) or any directory holding a `SKILL.md`.
-- **`--for <target>`**: one of `claude`, `codex`, `antigravity`, `opencode`, or `portable`.
-  - If omitted: check the skill's recorded wiring via `python3 "<this-skill-base-dir>/../../scripts/garage.py" wires "<name>" --json` (if parked). If wired into multiple harnesses, default to `portable`; if wired into one harness, default to that harness; otherwise default to the harness currently running this session.
+- **Harness axis (`--for <target>`)**: one of `claude`, `codex`, `antigravity`, `opencode`, or `portable`.
+  - If neither `--for` nor `--forge` is given: run the harness axis only. Check recorded wiring via `python3 "<this-skill-base-dir>/../../scripts/garage.py" wires "<name>" --json` (if parked): default to `portable` when wired into multiple harnesses, that harness when wired into one, or the harness running this session otherwise.
+  - If `--forge` is passed without `--for`: run the forge axis only so harness tuning does not run unasked. Pass both `--for` and `--forge` to run both axes in one pass.
+- **Forge axis (`--forge <forge>`)**: currently `gitlab` (adapts GitHub forge assumptions to GitLab). Opt-in because a user's machine may work against both GitHub and GitLab repositories.
 - **Modes**:
-  - Default: adapt foreign features in place (exact & approximate tiers), follow affected prose, mark unsubstitutable misread frontmatter fields, and validate frontmatter.
-  - `--detect`: report every finding and foreign sidecar without modifying any file.
-  - `--remove`: delete only foreign sidecar files that are unused by the target harness(es) and by any active wiring of the skill. Leaves foreign features untouched and leaves a parked skill `tracked`.
+  - Default: substitute `exact` and `approximate` findings in place, follow affected prose, mark silent-failure `none`s, and verify the result.
+  - `--detect`: report every finding (and unused foreign sidecars when the harness axis is active) without writing any file.
+  - `--remove`: harness axis only. Delete unused foreign sidecars, leave instructions untouched, and leave a parked skill `tracked`.
 
-`tune-it` never asks for confirmation on its own: when called by `park-it` or `service-it`, the caller holds the gate; when invoked directly by the user, the invocation is the gate.
+`tune-it` never asks for confirmation on its own: when called by `park-it`, `service-it`, or `drive-it-out`, the caller holds the gate; when invoked directly by the user, the invocation is the gate.
 
-## What counts as a foreign feature
+## Foreign features and sidecars (harness axis)
 
-Read [references/harness-features.md](./references/harness-features.md) for the full catalogue across six kinds:
+When the harness axis is active, read [references/harness-features.md](./references/harness-features.md) for mappings across six kinds:
 
-1. **Agent-invocation parameters** (e.g., `subagent_type`, `readonly`, `run_in_background`, `isolation`, `effort`)
-2. **Model identifiers** (e.g., `claude-fable-...`, `grok-...`, `gpt-...`, `gemini-...`, `sonnet`/`opus`/`haiku`)
-3. **Tool names** (e.g., `Task` tool, `Agent` tool, `AskUserQuestion`, `ask_question`, `Skill` tool, harness-specific file/shell tools)
-4. **MCP server discovery patterns** (e.g., Cursor's `mcps/` directory vs `mcp__<server>__<tool>` vs `call_mcp_tool` / `list_resources`)
-5. **Frontmatter fields** that the target harness acts on with a different meaning than the source harness
-6. **Hook, slash-command, and state-path conventions** (e.g., `~/.cursor/projects/...`, `~/.claude/projects/...`, `~/.codex/...`, `~/.gemini/config/...`)
+1. **Agent-invocation parameters** (`subagent_type`, `readonly`, `run_in_background`, `isolation`, `effort`)
+2. **Model identifiers** (`claude-fable-...`, `grok-...`, `gpt-...`, `gemini-...`, `sonnet`/`opus`/`haiku`)
+3. **Tool names** (`Task` tool, `Agent` tool, `AskUserQuestion`, `ask_question`, `Skill` tool, harness-specific file/shell tools)
+4. **MCP server discovery patterns** (Cursor's `mcps/` directory vs `mcp__<server>__<tool>` vs `call_mcp_tool` / `list_resources`)
+5. **Misread frontmatter fields** that the target harness acts on with a different meaning than the source harness
+6. **Hook, slash-command, and state-path conventions** (`~/.cursor/projects/...`, `~/.claude/projects/...`, `~/.codex/...`, `~/.gemini/config/...`)
 
-The kinds are the rule and `references/harness-features.md` is the lookup table. If you spot a foreign feature not yet listed in a section, judge it against the target harness and include it in your report.
+The kinds are the rule and `references/harness-features.md` is the lookup table. If you spot a foreign feature not yet listed, judge it against the target harness and include it in your report.
 
-Three things are **never** foreign features:
-- **Ordinary English words** that resemble a product name (e.g., "cursor location" in a text editor).
-- **An MCP server that merely isn't configured on this machine** (leave it; the skill itself handles missing servers).
-- **An inert frontmatter field** that the target harness ignores without side effects (report it as inert and leave it alone so upstream metadata survives).
+Three things are never foreign features:
+- **Ordinary English words** resembling a product name (for example, "cursor location" in a text editor).
+- **An MCP server that is merely not connected on this machine** (leave it; the skill handles missing servers).
+- **An inert frontmatter field** the target harness ignores without side effects (report as inert and leave intact so upstream metadata survives).
 
-## What counts as a foreign sidecar (harness-aware!)
+**Foreign sidecars** are whole files inside the skill directory that only another harness reads (such as `agents/openai.yaml` for Codex). A sidecar is foreign only when neither `--for` nor any active wire in `wiring.json` uses its owner harness, and only paths listed under `## Foreign sidecars` in [references/harness-features.md](./references/harness-features.md) may be removed by `--remove`.
 
-A **foreign sidecar** is a whole file inside the skill directory that only another harness reads — for example `agents/openai.yaml` (used by Codex's skill picker).
+## Forge assumptions (`--forge` axis)
 
-Because `garage` supports Claude Code, Codex, Antigravity, and OpenCode together:
-- A sidecar is **foreign ONLY if neither `--for` nor any active wiring of the skill uses the harness that reads it**.
-- Never flag `agents/openai.yaml` as removable when `--for codex`, `--for portable`, or when the skill is wired into Codex (`~/.agents/skills/` or `<project>/.agents/skills/`).
-- Only paths listed under `## Foreign sidecars` in [references/harness-features.md](./references/harness-features.md) may be removed by `--remove`.
+A foreign feature usually fails loudly when a harness rejects an unknown tool or parameter. A **forge assumption** fails silently: `gh` runs against the wrong host or auth, `#123` renders on GitLab as an issue instead of a merge request, and "pull request" runs with the wrong vocabulary. Because nothing refuses those lines, forge `none`s carry an inline stop-marker in step 4 and every edit ends with a residual sweep in step 6.
+
+When `--forge gitlab` is active, read [references/forge-assumptions.md](./references/forge-assumptions.md) for seeded GitHub-to-GitLab mappings and shortfall notes across seven kinds:
+
+1. **CLI invocations** (`gh` -> `glab`)
+2. **API paths and fields** (`repos/{owner}/{repo}/...`, `number` vs `iid`, `state: "open"` vs `"opened"`, `mergeable` vs `detailed_merge_status`)
+3. **Vocabulary** (pull request / PR, base/head branch, checks, review, organisation)
+4. **Reference syntax** (`#123` issue vs `!123` merge request, `GH-123`)
+5. **Review and approval model** (`CHANGES_REQUESTED`, `CODEOWNERS`, branch protection, merge queue)
+6. **CI and checks** (`.github/workflows/`, `uses:`, `needs:`, `GITHUB_*` env vars)
+7. **Repository conventions and URLs** (`/-/` route separator, `.github/` templates, GitHub-only features)
+
+Three things are never forge assumptions:
+- **GitHub as the subject rather than the forge**: a skill that *reads* upstream GitHub repos (like `park-it` fetching `codeload.github.com`) is doing its job; only a skill *shipping work to* the project's forge carries the assumption.
+- **Ordinary English words** that overlap with GitHub nouns ("check", "action", "workflow").
+- **Names identical on both forges** (`CODEOWNERS`, `needs:`, `Closes #123`, `@username`) — the token stays, though underlying semantics are still tiered.
 
 ## 1. Inspect the skill
 
-Read `<dir>/SKILL.md` whole. Then sweep the rest of `<dir>` for common harness markers so supporting reference files are inspected proportionally:
+Read `<dir>/SKILL.md` whole. Then sweep `<dir>` for the active axis's markers so supporting reference files are inspected proportionally; read around every hit, and read any reference file whole once a hit lands in it.
 
-```sh
-grep -rniE "subagent_type|readonly|generalPurpose|AskUserQuestion|ask_question|invoke_subagent|call_mcp_tool|grok-|gpt-|claude-[a-z0-9-]+|gemini-[a-z0-9-]+|model:|Task (tool|subagent)|Skill tool|mcps/|~/.cursor|~/.claude|~/.codex|~/.gemini|~/.config/opencode" "<dir>"
-```
+- **Harness axis grep**:
+  ```sh
+  grep -rniE "subagent_type|readonly|generalPurpose|AskUserQuestion|ask_question|invoke_subagent|call_mcp_tool|grok-|gpt-|claude-[a-z0-9-]+|gemini-[a-z0-9-]+|model:|Task (tool|subagent)|Skill tool|mcps/|~/.cursor|~/.claude|~/.codex|~/.gemini|~/.config/opencode" "<dir>"
+  ```
+- **Harness sidecar check**:
+  ```sh
+  SIDECARS_FILE="<this-skill-base-dir>/references/harness-features.md"
+  sed -n '/^## Foreign sidecars/,/^## /s/^| `\([^`]*\)` | \([^|]*\) |.*/\1\t\2/p' "$SIDECARS_FILE" |
+    while IFS=$(printf '\t') read -r p owner; do
+      if [ -e "<dir>/$p" ]; then printf '%s\t%s\n' "$p" "$owner"; fi
+    done
+  ```
+  Filter out any sidecar whose owner harness is active in `--for` or in `wiring.json`.
+- **Forge axis grep** (`--forge gitlab`): run the sweep command under `## Marker sweep pattern` in [references/forge-assumptions.md](./references/forge-assumptions.md), and also read for review-model or CI assumptions that use none of those literal tokens.
 
-Read around every hit, and read any reference file whole once a hit lands in it. Evaluate every finding against all six kinds for the chosen `--for` target.
-
-Check for sidecars listed in [references/harness-features.md](./references/harness-features.md):
-
-```sh
-SIDECARS_FILE="<this-skill-base-dir>/references/harness-features.md"
-sed -n '/^## Foreign sidecars/,/^## /s/^| `\([^`]*\)` | \([^|]*\) |.*/\1\t\2/p' "$SIDECARS_FILE" |
-  while IFS=$(printf '\t') read -r p owner; do
-    if [ -e "<dir>/$p" ]; then printf '%s\t%s\n' "$p" "$owner"; fi
-  done
-```
-
-Filter out any sidecar whose owner harness is active in `--for` or in the skill's wiring.
+Complete this step only once every hit file has been read whole and judged against every active kind.
 
 ## 2. Tier each finding
 
-Assign one of three tiers per feature (not per line — one line can carry two features of different tiers):
+Assign one tier per feature (not per line — one line can carry two features of different tiers):
 
-- **`exact`**: The target harness has an equivalent feature under another name (or portable wording preserves the exact semantics). Nothing is lost.
-- **`approximate`**: A substitute exists with a different boundary or trade-off. State the shortfall in one sentence.
-- **`none`**: Nothing in the target harness does that job.
+- **`exact`**: the target harness or forge has the same capability under another name (or portable wording preserves exact semantics). Nothing is lost.
+- **`approximate`**: a substitute exists with a different boundary or trade-off. State the shortfall in one sentence.
+- **`none`**: nothing in the target harness or forge does that job. For `--forge`, an ambiguous reference whose target cannot be determined from surrounding text (such as a bare `#123`) also tiers as `none` rather than guessing.
 
 ## 3. Report, and stop on `--detect` or execute `--remove`
 
 List every finding with:
 - File and line number
-- Original text
-- Kind, tier, and proposed substitute (plus the shortfall for `approximate`, or what happens at runtime for `none`)
+- Current text
+- Axis, kind, tier, and proposed substitute (plus the one-sentence shortfall for `approximate`, and what happens at runtime or what marker step 4 will insert for `none`)
 
-Then list foreign sidecars in a separate section: path, owner harness, and why it is unused for the target.
+When the harness axis is active, list unused foreign sidecars in a separate section: path, owner harness, and why it is unused for the target and active wiring.
 
-- **On `--detect`**: stop here and state explicitly that nothing on disk was changed.
-- **On `--remove`**: delete only the listed unused foreign sidecars and prune any empty parent directory they leave behind (`rm "<dir>/<path>" && rmdir "$(dirname "<dir>/<path>")" 2>/dev/null || true`), then jump to step 6. Do not modify `SKILL.md` or any instructions.
+- **On `--detect`**: stop here and state explicitly that nothing on disk changed.
+- **On `--remove`**: delete only the listed unused foreign sidecars and prune any empty parent directory they leave behind (`rm "<dir>/<path>" && rmdir "$(dirname "<dir>/<path>")" 2>/dev/null || true`), then jump to step 6. Leave `SKILL.md` and all instructions untouched.
 
 ## 4. Substitute the lines
 
-If invoked directly on a parked skill inside `$GARAGE` (not called mid-flow by `park-it` or `service-it`), run `python3 "<this-skill-base-dir>/../../scripts/garage.py" checkpoint "<name>"` before editing so any prior manual tweaks are preserved as their own git commit.
+If invoked directly on a parked skill inside `$GARAGE` (not mid-flow inside `park-it`, `service-it`, or `drive-it-out`), run `python3 "<this-skill-base-dir>/../../scripts/garage.py" checkpoint "<name>"` first so any prior manual tweaks are preserved as their own git commit.
 
-- Rewrite every `exact` and `approximate` feature for the target harness (or neutral cross-harness phrasing when `--for portable`).
-- Leave `none` features untouched in prose/commands.
-- For a **misread frontmatter field** tiered `none` (a field the target harness acts on differently from what the author intended), leave the field line intact for clean three-way merges and add a comment on the line directly above it:
-  ```yaml
-  # tune-it: <target> reads `<field>` as <target behavior>, not as <source behavior>. Left as written.
-  <field>: <value>
-  ```
-- Touch nothing else: do not reformat unrelated sections, descriptions, or author conventions.
+- Rewrite every `exact` and `approximate` feature for the target harness (`--for`) or target forge (`--forge`).
+- For `--forge`, rewrite **vocabulary** and **reference syntax** wherever they appear, prose included — for those two kinds, the prose *is* the feature.
+- Handle `none` by failure mode, keeping the author's line intact so `service-it`'s three-way merge continues to apply upstream edits cleanly:
+  - **Loud-failing harness `none` in body/commands**: leave untouched.
+  - **Misread frontmatter field** tiered `none`: add a YAML comment on the line directly above it (informs readers; note in step 7 that the field remains live because loaders ignore YAML comments):
+    ```yaml
+    # tune-it: <target> reads `<field>` as <target behavior>, not as <source behavior>. Left as written.
+    <field>: <value>
+    ```
+  - **Forge `none` (silent failure)**: add an agent-stopping HTML comment on the line directly above it:
+    ```md
+    <!-- tune-it: no <forge> equivalent. Do not run this step; say so instead. -->
+    ```
+- When one line mixes tiers, rewrite the substitutable features and mark (for forge) or drop/report (for harness) the `none` part.
+- Leave unrelated sections, descriptions, and author formatting untouched.
 
 ## 5. Follow the prose
 
-If prose immediately surrounding a substituted line defends or explains the old harness setting (for example, warning against Cursor's `readonly` mode stripping MCP access when the substituted option preserves MCP), update that prose to match what the file now says — or drop a dead warning whose hazard cannot occur in the target harness, noting the drop in the report. Leave unrelated prose untouched.
+If prose surrounding a substituted line defends or explains the old setting (for example, warning against Cursor's `readonly` stripping MCP access, or explaining why a step checks GitHub's boolean `mergeable`), rewrite it to argue for what the file now says while keeping the author's point.
 
-## 6. Validate frontmatter
+Drop any dead warning whose hazard cannot occur after substitution (such as a veto GitLab does not enforce), and name every dropped warning in the report. For `--forge`, this pass covers CLI, API, review model, CI, and repository conventions (vocabulary and reference syntax were already updated in step 4). Leave unrelated prose untouched.
 
-Verify the skill still loads cleanly after edits:
+## 6. Verify the converted skill
 
-```sh
-python3 -c '
-import sys
-lines = open(sys.argv[1], encoding="utf-8").read().splitlines()
-assert lines and lines[0].strip() == "---" and "---" in lines[1:], "Missing YAML frontmatter delimiters"
-' "<dir>/SKILL.md"
-grep -n "^name:" "<dir>/SKILL.md"
-```
+Run both checks below as applicable; if either finds a defect, return to step 4 and fix it (at most 2 passes — if ambiguity remains, stop and report it rather than guessing).
 
-If `ruby` with `yaml` or `python3` with `yaml` is available, parse the YAML frontmatter strictly to confirm valid YAML syntax. Confirm `name:` still equals the skill directory name. For any misread frontmatter field marked in step 4, confirm the `# tune-it:` comment sits directly above it inside the frontmatter block.
+1. **Frontmatter check** (always run after edits or `--remove`):
+   ```sh
+   python3 -c '
+   import sys
+   lines = open(sys.argv[1], encoding="utf-8").read().splitlines()
+   assert lines and lines[0].strip() == "---" and "---" in lines[1:], "Missing YAML frontmatter delimiters"
+   ' "<dir>/SKILL.md"
+   grep -n "^name:" "<dir>/SKILL.md"
+   ```
+   Parse the YAML frontmatter strictly with `python3` (`yaml`) or `ruby` (`-ryaml`) if available, confirm `name:` still equals the skill directory name, and for every misread frontmatter field tiered `none`, confirm `# tune-it:` sits directly above it inside frontmatter (`sed -n '1,/^---$/p' "<dir>/SKILL.md" | grep -n -B1 "^<field>:"`).
+2. **Residual grep sweep** (always run when instructions changed): re-run step 1's grep for every active axis over `<dir>`. Every surviving hit must be one of:
+   - a `none` carrying its `<!-- tune-it:` or `# tune-it:` marker, or an explicitly reported loud-failing harness `none`,
+   - one of the exclusions listed above (ordinary English, unconfigured MCP server, inert frontmatter, or GitHub-as-subject), or
+   - a name identical on both forges (`CODEOWNERS`, `needs:`, `@username`, issue `#123`).
+
+   Any other surviving hit is an incomplete pass — return to step 4.
 
 ## 7. Report
 
 Summarize:
-- Target harness (`claude`, `codex`, `antigravity`, `opencode`, or `portable`) and mode (`adapt`, `--detect`, or `--remove`).
-- Changes made per file, shortfalls of any `approximate` substitutions, any prose dropped as dead, and any `none` features (including still-live misread frontmatter fields).
-- Sidecars removed (on `--remove`) or left intact because an active harness uses them.
-- If invoked directly on a parked skill in `$GARAGE` (not mid-flow inside `park-it` or `service-it`): update `"state"` to `"forked"` in `provenance.json` when instructions changed (leave `"tracked"` on `--remove`), and create a checkpoint commit (`python3 "<this-skill-base-dir>/../../scripts/garage.py" commit "tune: <name> for <target>"`, or `"tune: remove unused sidecars from <name>"` on `--remove`).
-- Remind the user that passing static adaptation does not prove the skill works end-to-end — test it against real work.
+- Active axes/targets (`--for` and/or `--forge`) and mode (`adapt`, `--detect`, or `--remove`).
+- Changes per file, the one-sentence shortfall of every `approximate` substitution, any prose dropped as dead, and every `none` (including still-live misread frontmatter fields and placed `<!-- tune-it:` stop-markers).
+- **Hollow-conversion check**: compare every `none` against the core job promised by `SKILL.md`'s `description`. If a `none` sits on that core job, state explicitly that the skill reads converted on paper while the main job it exists to do will not run.
+- Sidecars removed (on `--remove`) or kept because an active harness uses them.
+- If invoked directly on a parked skill in `$GARAGE` (not mid-flow inside `park-it`, `service-it`, or `drive-it-out`): set `"state": "forked"` in `provenance.json` when instructions changed (leave `"tracked"` on `--remove`), and create a checkpoint commit:
+  - `python3 "<this-skill-base-dir>/../../scripts/garage.py" commit "tune: <name> for <target-summary>"` (for example, `portable`, `gitlab`, or `codex+gitlab`), or
+  - `python3 "<this-skill-base-dir>/../../scripts/garage.py" commit "tune: remove unused sidecars from <name>"` on `--remove`.
+- Remind the user that static adaptation does not prove the skill works end-to-end — test it against real work.

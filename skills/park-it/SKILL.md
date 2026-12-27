@@ -1,7 +1,7 @@
 ---
 name: park-it
 argument-hint: "[url-or-path] [--scope user|project] [--as <name>]"
-description: "Park a third-party skill in the local garage (~/.garage): fetch it whole at a pinned upstream commit, keep its license beside it, check for shared files, foreign harness features, stale names, missing companions and broken shell pointers, and symlink it into Claude Code, Codex, Antigravity, or OpenCode at user or project scope. Use when a user wants to try out a skill from a URL, repository, or local path, or when asked to park a skill in the garage."
+description: "Park a third-party skill in the local garage (~/.garage): fetch it whole at a pinned upstream commit, keep its license beside it, check for shared files, foreign harness features, forge assumptions, stale names, missing companions and broken shell pointers, and symlink it into Claude Code, Codex, Antigravity, or OpenCode at user or project scope. Use when a user wants to try out a skill from a URL, repository, or local path, or when asked to park a skill in the garage."
 ---
 
 # Park it in the garage
@@ -16,7 +16,7 @@ GARAGE="$(python3 "$GARAGE_PY" home)"
 python3 "$GARAGE_PY" init
 ```
 
-Nothing in a parked skill is rewritten to satisfy local style rules. Only two changes are ever offered, and neither is taken without asking: adapting lines written for another harness (`tune-it`) and rewriting stale names that point at a skill already rebadged in the garage. Removing a foreign sidecar file is offered separately and leaves the skill `tracked`.
+Nothing in a parked skill is rewritten to satisfy local style rules. Only three edits to instructions are ever offered, and none is taken without asking: adapting foreign harness features (`tune-it`), adapting forge assumptions (`tune-it --forge`), and rewriting stale names that point at a skill already rebadged in the garage. Removing a foreign sidecar file is offered separately and leaves the skill `tracked`.
 
 If the same `url` and `path` are already recorded in `$GARAGE/provenance.json`, do not park a second copy. Offer to update it with `garage:service-it` (`<this-skill-base-dir>/../service-it/SKILL.md`) or add/change its symlinks with `garage:wire-it` (`<this-skill-base-dir>/../wire-it/SKILL.md`).
 
@@ -102,12 +102,13 @@ If no license file exists upstream:
 Before wiring, check what arrived:
 
 1. **Harness compatibility & sidecars**: Follow `tune-it` (`<this-skill-base-dir>/../tune-it/SKILL.md`) in `--detect` mode against `$GARAGE/skills/<name>` for the target harness(es). Nothing on disk changes yet.
-2. **Stale names**: Check whether the newly parked skill (and any newly placed shared directory) references a sibling that has been rebadged in the garage:
+2. **Forge assumptions (when relevant)**: If wiring at project scope into a git repository whose remote is GitLab (`git -C "<project>" remote -v`), or if the user asked to check forge compatibility, also follow `tune-it` with `--forge gitlab --detect` against `$GARAGE/skills/<name>`. Skip this pass for GitHub-hosted projects or user-only parks unless requested, and note in step 7 that it was skipped.
+3. **Stale names**: Check whether the newly parked skill (and any newly placed shared directory) references a sibling that has been rebadged in the garage:
    ```sh
    python3 "$GARAGE_PY" find-mentions --in "$GARAGE/skills/<name>"
    ```
    (Include the shared directory with a second `--in` if step 3 placed one.)
-3. **Detect available harnesses on this machine**:
+4. **Detect available harnesses on this machine**:
    ```sh
    python3 "$GARAGE_PY" detect-harnesses
    ```
@@ -120,11 +121,12 @@ Ask the user in a single concise prompt (using your question tool if available, 
   - **Both**, or **garage only** (park without symlinking yet).
 - **Only for passes that actually found something** (skip any pass that came back clean — never ask a question whose only answer is no):
   - Adapt foreign harness features with `tune-it`? (Explain that adapting instructions marks the skill `forked`.)
+  - Adapt GitHub forge assumptions for GitLab with `tune-it --forge gitlab`? (Keep this separate from harness adaptation so the user can accept one without the other; marks the skill `forked`.)
   - Remove foreign sidecar files that are unused by the wired harness(es)? (Leaves the skill `tracked`; never offer to remove `agents/openai.yaml` if Codex is wired or targeted.)
   - Rewrite stale names found by `find-mentions`? (Marks any edited skill `forked`, or marks the `sharedFiles` record `forked` if in a shared file.)
 
 Apply only what the user approved:
-- Adaptation yes -> run `tune-it` on `$GARAGE/skills/<name>`.
+- Harness and/or forge adaptation yes -> run `tune-it` on `$GARAGE/skills/<name>` with the approved `--for <target>` and/or `--forge gitlab` flag(s).
 - Sidecar removal yes -> run `tune-it --remove` on `$GARAGE/skills/<name>`.
 - Stale-name rewrite yes -> pipe the reviewed lines to `python3 "$GARAGE_PY" rewrite-mentions`.
 

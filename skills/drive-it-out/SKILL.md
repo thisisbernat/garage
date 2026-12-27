@@ -46,14 +46,14 @@ Ask the user (using your question tool if available, or directly in chat) to con
    - A project's committed skills directory (`<project>/.claude/skills/`, `<project>/.agents/skills/`, or `<project>/.opencode/skills/`).
    - A user's permanent skills directory (`~/.claude/skills/`, `~/.agents/skills/`, `~/.gemini/config/skills/`, or `~/.config/opencode/skills/` — replacing the garage symlink with a standalone copy).
 2. **Final skill name** (defaulting to `<skill>`, or `--as <new-name>`). Must match `^[a-z0-9][a-z0-9-]*$`.
-3. **Target harness(es)** for `tune-it` (`claude`, `codex`, `antigravity`, `opencode`, or `portable`).
+3. **Target harness(es) (and forge, if relevant)** for `tune-it`: choose `claude`, `codex`, `antigravity`, `opencode`, or `portable`, and if the destination sits inside a GitLab repository (or the user asks), whether to also adapt GitHub forge assumptions with `--forge gitlab`.
 
 Check that `<destination-dir>/<final-name>` does not already exist as a real (non-symlink) directory. (If `<destination-dir>/<final-name>` is currently one of this skill's own garage symlinks, note that step 3 will replace that symlink with the real driven-out directory.) On no, stop without writing anything.
 
 ## 2. Detect adaptations and inspect the body
 
-Run `tune-it` (`<this-skill-base-dir>/../tune-it/SKILL.md`) with `--detect` for the chosen target harness(es) against `$GARAGE/skills/<skill>`. Review:
-- Any foreign harness features to adapt in step 3.
+Run `tune-it` (`<this-skill-base-dir>/../tune-it/SKILL.md`) with `--detect` for the chosen target harness(es) — and `--forge gitlab` if selected in step 1 — against `$GARAGE/skills/<skill>`. Review:
+- Any foreign harness features or forge assumptions to adapt in step 3.
 - Any foreign sidecars unused by the chosen target harness(es) to remove in step 3.
 - Any `shellPointers` recorded on the entry (or run `python3 "$GARAGE_PY" shell-pointers "<skill>"`) to fix in step 3 so commands resolve relative to the skill's own directory rather than the user's working directory.
 
@@ -74,7 +74,7 @@ If `<destination-dir>/<final-name>` is a garage symlink for `<skill>`, unwire th
 4. **Copy shared files (do not move them)**:
    - If the skill uses a shared directory under `$GARAGE/<shared-dir>`, copy `$GARAGE/<shared-dir>` whole into `<destination-dir>/<final-name>/<shared-dir>` and update the escaping `../..` pointers inside `<destination-dir>/<final-name>/` to point to the local copy. Leave `$GARAGE/<shared-dir>` intact for any remaining group members until step 5 checks whether any remain.
 5. **Fix shell pointers**: Anchor any broken relative script invocations from `shellPointers` so they resolve reliably from the skill's base directory.
-6. **Tune for target harness(es)**: Run `tune-it` on `<destination-dir>/<final-name>` for the target harness(es) if step 2 found foreign features, and run `tune-it --remove` if step 2 found unused foreign sidecars.
+6. **Tune for target harness(es) and forge**: Run `tune-it` on `<destination-dir>/<final-name>` with the chosen `--for` and/or `--forge gitlab` flags if step 2 found findings, and run `tune-it --remove` if step 2 found unused foreign sidecars.
 
 Validate that `<destination-dir>/<final-name>/SKILL.md` frontmatter parses cleanly and `name:` equals `<final-name>`.
 

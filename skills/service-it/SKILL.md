@@ -1,7 +1,7 @@
 ---
 name: service-it
 argument-hint: "[skill | --all]"
-description: "Service one or more parked skills in ~/.garage: fetch upstream's latest commit, three-way merge upstream changes so local edits survive, update shared-file groups together, recompute tracked/forked state, and check new arrivals for foreign harness features, stale names, missing companions and broken shell pointers. Use when a parked skill should catch up with upstream, or when asked to update or service parked skills."
+description: "Service one or more parked skills in ~/.garage: fetch upstream's latest commit, three-way merge upstream changes so local edits survive, update shared-file groups together, recompute tracked/forked state, and check new arrivals for foreign harness features, forge assumptions, stale names, missing companions and broken shell pointers. Use when a parked skill should catch up with upstream, or when asked to update or service parked skills."
 ---
 
 # Service it
@@ -120,14 +120,16 @@ Skip this step for any skill that still has `<<<<<<<` conflict markers — repor
 
 For every member merged cleanly:
 1. Run `tune-it` (`<this-skill-base-dir>/../tune-it/SKILL.md`) with `--detect` for the skill's active harness(es).
-2. Run `python3 "$GARAGE_PY" find-mentions --in "$GARAGE/skills/<name>"` (and the shared directory if present) to catch any newly added references to rebadged siblings.
+2. If any active project wire in `wiring.json` points into a GitLab git repository, if `$GARAGE/skills/<name>` already carries `<!-- tune-it:` forge markers, or if the user asked, also run `tune-it` with `--forge gitlab --detect`.
+3. Run `python3 "$GARAGE_PY" find-mentions --in "$GARAGE/skills/<name>"` (and the shared directory if present) to catch any newly added references to rebadged siblings.
 
-Put only the passes that found hits to the user in one concise prompt (report clean passes in step 8 without asking):
+Put only the passes that found hits to the user in one concise prompt (report clean or skipped passes in step 8 without asking):
 - Adapt new foreign harness features with `tune-it`? (Marks the skill `forked`.)
+- Adapt new GitHub forge assumptions for GitLab with `tune-it --forge gitlab`? (Separate from harness adaptation; marks the skill `forked`.)
 - Remove newly arrived or remaining foreign sidecars unused by wired harnesses? (Leaves the skill `tracked`.)
 - Rewrite newly arrived stale names? (Marks edited skills or the `sharedFiles` record `forked`.)
 
-Apply whichever options the user approves.
+Apply whichever options the user approves (passing both `--for` and `--forge gitlab` to `tune-it` when both are approved).
 
 ## 7. Update records and re-check invariants
 

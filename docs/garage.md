@@ -96,11 +96,14 @@ Some upstream repositories place shared files outside individual skill directori
 - Servicing any member of a sharing group services every member and the shared directory together so instructions and scripts stay on the same commit.
 - Note on symlinks: harnesses that do not canonicalize symlinked skill paths may resolve `../..` relative to the symlink's parent directory rather than `~/.garage/`. `park-it` calls this out whenever shared files are present.
 
-## Cross-harness adaptation and sidecars
+## Cross-harness adaptation, forge adaptation, and sidecars
 
-`tune-it` generalizes harness adaptation across Claude Code, Codex, Antigravity, and OpenCode (as well as a `portable` target when a skill is wired into multiple harnesses). It checks six kinds of foreign features — agent parameters, model identifiers, tool names, MCP discovery patterns, misread frontmatter fields, and state paths — and tiers each as `exact`, `approximate` (reporting the shortfall), or `none`.
+`tune-it` adapts parked skills across two independent axes:
 
-Sidecars like `agents/openai.yaml` are handled with awareness of all active wiring: `tune-it --remove` never removes a Codex sidecar while Codex is targeted or wired.
+- **Harness axis (`--for`)**: targets Claude Code, Codex, Antigravity, OpenCode, or `portable` use across six kinds of **Foreign features** (agent parameters, model identifiers, tool names, MCP discovery patterns, misread frontmatter fields, and state paths), tiering each as `exact`, `approximate` (reporting the shortfall), or `none`.
+- **Forge axis (`--forge gitlab`)**: opt-in adaptation for **Forge assumptions** across seven kinds (CLI invocations, API paths and fields, vocabulary, reference syntax, review and approval model, CI and checks, and repository conventions and URLs) backed by `skills/tune-it/references/forge-assumptions.md`. Because forge assumptions fail silently rather than being rejected by a harness, every forge `none` keeps the author's line for `service-it`'s three-way merge and places an agent-stopping `<!-- tune-it: ... -->` HTML comment directly above it.
+
+Every edit pass validates frontmatter, runs a residual grep sweep to confirm no unconverted markers slipped through, and flags a hollow conversion whenever a `none` sits on the core job promised by the skill's `description`. Sidecars like `agents/openai.yaml` are handled with awareness of all active wiring: `tune-it --remove` never removes a Codex sidecar while Codex is targeted or wired.
 
 ## Driving a skill out of the garage
 
