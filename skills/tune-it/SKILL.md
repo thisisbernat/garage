@@ -115,7 +115,7 @@ If invoked directly on a parked skill inside `$GARAGE` (not mid-flow inside `par
     # tune-it: <target> reads `<field>` as <target behavior>, not as <source behavior>. Left as written.
     <field>: <value>
     ```
-  - **Forge `none` (silent failure)**: add an agent-stopping HTML comment on the line directly above it:
+  - **Forge `none` (silent failure)**: add an agent-stopping HTML comment on the line directly above it — or, when the `none` sits inside a fenced code block, immediately above the opening fence (naming the offending line or step) instead of inside the block so YAML or shell syntax stays valid:
     ```md
     <!-- tune-it: no <forge> equivalent. Do not run this step; say so instead. -->
     ```
