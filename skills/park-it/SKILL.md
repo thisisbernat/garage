@@ -102,7 +102,9 @@ If no license file exists upstream:
 Before wiring, check what arrived:
 
 1. **Harness compatibility & sidecars**: Follow `tune-it` (`<this-skill-base-dir>/../tune-it/SKILL.md`) in `--detect` mode against `$GARAGE/skills/<name>` for the target harness(es). Nothing on disk changes yet.
-2. **Forge assumptions (when relevant)**: If wiring at project scope into a git repository whose remote is GitLab (`git -C "<project>" remote -v`), or if the user asked to check forge compatibility, also follow `tune-it` with `--forge gitlab --detect` against `$GARAGE/skills/<name>`. Skip this pass for GitHub-hosted projects or user-only parks unless requested, and note in step 7 that it was skipped.
+2. **Forge assumptions (when relevant)**: Determine whether a GitLab project is in scope before deciding to skip:
+   - Run `tune-it` with `--forge gitlab --detect` against `$GARAGE/skills/<name>` if the user asked to check forge compatibility, if `--scope project` (or `both`) targets a git repository whose remote is GitLab (`git -C "<project>" remote -v`), or if `--scope` was omitted and the current working directory is a git repository with a GitLab remote (since project-scoped wiring into it is an option in the prompt below).
+   - Otherwise skip this pass for now (for `--scope user`, GitHub-hosted projects, or non-GitLab directories when `--scope` is omitted) and note in step 7 that it was skipped — unless the user's scope answer below selects a different project directory whose remote is GitLab, in which case run `tune-it` with `--forge gitlab --detect` then and ask before applying forge edits if it finds hits.
 3. **Stale names**: Check whether the newly parked skill (and any newly placed shared directory) references a sibling that has been rebadged in the garage:
    ```sh
    python3 "$GARAGE_PY" find-mentions --in "$GARAGE/skills/<name>"
@@ -121,7 +123,7 @@ Ask the user in a single concise prompt (using your question tool if available, 
   - **Both**, or **garage only** (park without symlinking yet).
 - **Only for passes that actually found something** (skip any pass that came back clean — never ask a question whose only answer is no):
   - Adapt foreign harness features with `tune-it`? (Explain that adapting instructions marks the skill `forked`.)
-  - Adapt GitHub forge assumptions for GitLab with `tune-it --forge gitlab`? (Keep this separate from harness adaptation so the user can accept one without the other; marks the skill `forked`.)
+  - Adapt GitHub forge assumptions for GitLab with `tune-it --forge gitlab`? (Keep this separate from harness adaptation so the user can accept one without the other; marks the skill `forked` and records `"forge": "gitlab"` in `provenance.json`.)
   - Remove foreign sidecar files that are unused by the wired harness(es)? (Leaves the skill `tracked`; never offer to remove `agents/openai.yaml` if Codex is wired or targeted.)
   - Rewrite stale names found by `find-mentions`? (Marks any edited skill `forked`, or marks the `sharedFiles` record `forked` if in a shared file.)
 
@@ -165,7 +167,7 @@ If step 3 placed a new shared directory, record it with `python3 "$GARAGE_PY" pr
   python3 "$GARAGE_PY" commit "park: <name> @ <short-sha>"
   ```
   (Use `park: <name> (unpinned)` when there is no `sha`.)
-- If step 5 is going to run `tune-it` or stale-name rewrites, commit the unedited upstream snapshot **before** applying those edits (`park: <name> @ <short-sha>`), then apply the approved adaptations, set `"state": "forked"` in `provenance.json`, and commit the adaptation separately (`tune: <name> for <target>` or `park: rewrite stale names in <name>`). That keeps the exact diff between raw upstream and your adaptation in git history.
+- If step 5 is going to run `tune-it` or stale-name rewrites, commit the unedited upstream snapshot **before** applying those edits (`park: <name> @ <short-sha>`), then apply the approved adaptations, set `"state": "forked"` in `provenance.json` (plus `"forge": "gitlab"` when `tune-it --forge gitlab` ran), and commit the adaptation separately (`tune: <name> for <target>` or `park: rewrite stale names in <name>`). That keeps the exact diff between raw upstream and your adaptation in git history.
 
 Create the requested symlink(s) with `garage.py wire` (recorded in gitignored `$GARAGE/wiring.json`):
 

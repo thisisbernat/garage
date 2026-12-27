@@ -40,7 +40,7 @@ Three things are never foreign features:
 - **An MCP server that is merely not connected on this machine** (leave it; the skill handles missing servers).
 - **An inert frontmatter field** the target harness ignores without side effects (report as inert and leave intact so upstream metadata survives).
 
-**Foreign sidecars** are whole files inside the skill directory that only another harness reads (such as `agents/openai.yaml` for Codex). A sidecar is foreign only when neither `--for` nor any active wire in `wiring.json` uses its owner harness, and only paths listed under `## Foreign sidecars` in [references/harness-features.md](./references/harness-features.md) may be removed by `--remove`.
+**Foreign sidecars** are whole files inside the skill directory that only another harness reads (such as `agents/openai.yaml` for Codex). A sidecar is foreign only when neither `--for` nor any active wire in `wiring.json` uses its owner harness (`--for portable` covers all four supported harnesses, so keep `agents/openai.yaml` whenever `--for codex`, `--for portable`, or an active Codex wire is present), and only paths listed under `## Foreign sidecars` in [references/harness-features.md](./references/harness-features.md) may be removed by `--remove`.
 
 ## Forge assumptions (`--forge` axis)
 
@@ -77,7 +77,7 @@ Read `<dir>/SKILL.md` whole. Then sweep `<dir>` for the active axis's markers so
       if [ -e "<dir>/$p" ]; then printf '%s\t%s\n' "$p" "$owner"; fi
     done
   ```
-  Filter out any sidecar whose owner harness is active in `--for` or in `wiring.json`.
+  Filter out any sidecar whose owner harness is covered by `--for` (`--for portable` covers all four supported harnesses, including Codex) or by an active wire in `wiring.json`.
 - **Forge axis grep** (`--forge gitlab`): run the sweep command under `## Marker sweep pattern` in [references/forge-assumptions.md](./references/forge-assumptions.md), and also read for review-model or CI assumptions that use none of those literal tokens.
 
 Complete this step only once every hit file has been read whole and judged against every active kind.
@@ -156,7 +156,7 @@ Summarize:
 - Changes per file, the one-sentence shortfall of every `approximate` substitution, any prose dropped as dead, and every `none` (including still-live misread frontmatter fields and placed `<!-- tune-it:` stop-markers).
 - **Hollow-conversion check**: compare every `none` against the core job promised by `SKILL.md`'s `description`. If a `none` sits on that core job, state explicitly that the skill reads converted on paper while the main job it exists to do will not run.
 - Sidecars removed (on `--remove`) or kept because an active harness uses them.
-- If invoked directly on a parked skill in `$GARAGE` (not mid-flow inside `park-it`, `service-it`, or `drive-it-out`): set `"state": "forked"` in `provenance.json` when instructions changed (leave `"tracked"` on `--remove`), and create a checkpoint commit:
+- If invoked directly on a parked skill in `$GARAGE` (not mid-flow inside `park-it`, `service-it`, or `drive-it-out`): when instructions changed, update the skill's entry in `provenance.json` to set `"state": "forked"` and, if `--forge <forge>` ran, record `"forge": "<forge>"` while preserving all other fields (leave `"tracked"` on `--remove`), and create a checkpoint commit:
   - `python3 "<this-skill-base-dir>/../../scripts/garage.py" commit "tune: <name> for <target-summary>"` (for example, `portable`, `gitlab`, or `codex+gitlab`), or
   - `python3 "<this-skill-base-dir>/../../scripts/garage.py" commit "tune: remove unused sidecars from <name>"` on `--remove`.
 - Remind the user that static adaptation does not prove the skill works end-to-end — test it against real work.

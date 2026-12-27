@@ -23,9 +23,10 @@ FIELD_ORDER = {
     "licenseDeclared": 8,
     "licenseDeclaredIn": 9,
     "state": 10,
-    "takenAt": 11,
-    "companionsMissing": 12,
-    "shellPointers": 13,
+    "forge": 11,
+    "takenAt": 12,
+    "companionsMissing": 13,
+    "shellPointers": 14,
     "scope": 1,
 }
 

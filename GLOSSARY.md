@@ -31,7 +31,7 @@ The machine-local record in gitignored `$GARAGE/wiring.json` listing every symli
 _Avoid_: mounts, `mounts.json`, link table
 
 **Provenance**:
-The portable, git-tracked record in `$GARAGE/provenance.json` storing each parked skill's **Pin** (or `origin` string), license metadata, `state`, `takenAt`, `companionsMissing`, `shellPointers`, and any `sharedFiles` records. Never stores machine-local symlink paths, credentials, or access tokens.
+The portable, git-tracked record in `$GARAGE/provenance.json` storing each parked skill's **Pin** (or `origin` string), license metadata, `state`, optional `forge`, `takenAt`, `companionsMissing`, `shellPointers`, and any `sharedFiles` records. Never stores machine-local symlink paths, credentials, or access tokens.
 _Avoid_: manifest, lockfile, metadata file
 
 **Checkpoint**:

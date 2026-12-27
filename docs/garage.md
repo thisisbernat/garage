@@ -80,6 +80,7 @@ Each entry in `~/.garage/provenance.json` records:
 - Credentials or access tokens in marketplace URLs are never written into `provenance.json`.
 - `companionsMissing` records sibling skills named in the body that are not parked in the garage. An empty array means checked and clean; an absent field means unchecked.
 - `shellPointers` records relative script paths passed to a shell (`python3 scripts/foo.py`, `./run.sh`) that resolve against the user's current working directory instead of the skill directory. The garage reports them rather than silently rewriting upstream bugs.
+- Optional `forge` (for example, `"gitlab"`) is recorded when a parked skill is adapted with `tune-it --forge`, so `service-it` keeps checking new upstream arrivals for forge assumptions even on user-scoped skills with no `none` markers.
 
 ## Licenses travel with the copy
 
