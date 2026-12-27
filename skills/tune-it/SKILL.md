@@ -119,7 +119,7 @@ If invoked directly on a parked skill inside `$GARAGE` (not mid-flow inside `par
     ```md
     <!-- tune-it: no <forge> equivalent. Do not run this step; say so instead. -->
     ```
-- When one line mixes tiers, rewrite the substitutable features and mark (for forge) or drop/report (for harness) the `none` part.
+- When one line mixes tiers, rewrite the substitutable features and handle the `none` part by the rule above (mark it for forge; leave it untouched and report it for harness).
 - Leave unrelated sections, descriptions, and author formatting untouched.
 
 ## 5. Follow the prose
