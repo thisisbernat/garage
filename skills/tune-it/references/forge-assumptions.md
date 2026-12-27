@@ -57,7 +57,7 @@ Expect broad hits on skills that mention pull requests or issue numbers; most re
 | `gh pr merge <n>` | `glab mr merge <iid>` | exact |
 | `gh pr merge <n> --squash` | `glab mr merge <iid> --squash` | exact |
 | `gh pr merge <n> --delete-branch` | `glab mr merge <iid> --remove-source-branch` | approximate |
-| `gh pr merge <n> --auto` | `glab mr merge <iid> --auto-merge` | exact |
+| `gh pr merge <n> --auto` | `glab mr merge <iid> --auto-merge` | approximate |
 | `gh pr close <n>` / `gh pr reopen <n>` | `glab mr close <iid>` / `glab mr reopen <iid>` | exact |
 | `gh pr checks <n>` | `glab ci get --merge-request <iid> --with-job-details` | approximate |
 | `gh issue <verb>` | `glab issue <verb>` | exact |
@@ -78,6 +78,7 @@ Key shortfalls to report:
 - **`gh api` vs `glab api`**: `glab api` has no `--jq` flag (pipe output to `jq` instead) and no `-R` repo override (`:id` resolves from the current git checkout; calls targeting another project must URL-encode the project path with `%2F` in the endpoint).
 - **`--request-changes`**: `glab mr` offers `approve` and `revoke` with no changes-requested verdict. Leaving an unresolved note/thread carries the objection without guaranteeing a merge block (GitLab blocks only if the project requires all threads to be resolved, and the author can resolve threads).
 - **`--delete-branch` vs `--remove-source-branch`**: `gh` deletes both local and remote branches; `glab` deletes only the remote source branch, leaving the local branch in the checkout.
+- **`--auto` vs `--auto-merge`**: GitHub's `--auto` requires the repository's auto-merge setting and waits on all branch protection rules; GitLab's `--auto-merge` arms only while a pipeline or merge check is pending (and on older GitLab versions waits only for the pipeline to succeed rather than all merge checks).
 - **`gh pr checks` vs `glab ci get`**: GitHub returns a flat pass/fail check list; GitLab returns a staged pipeline with `allow_failure`, `manual`, and `skipped` job states that do not map to binary pass/fail.
 - **`gh run rerun` vs `glab ci retry`**: `gh` reruns the full workflow run; `glab ci retry` retries one job (`<job-id>`), not the whole pipeline.
 
@@ -177,12 +178,13 @@ Unchecked against a live project; approval rules and Code Owners enforcement dep
 | "all conversations must be resolved" | project's "all threads must be resolved" setting | exact |
 | branch protection rule | protected branch plus approval rule | approximate |
 | merge queue | nothing | none |
-| auto-merge | `glab mr merge --auto-merge` | approximate |
+| auto-merge | `glab mr merge <iid> --auto-merge` | approximate |
 
 Key shortfalls to report:
 - **`CHANGES_REQUESTED` veto loss**: On GitHub, a changes-requested review blocks merging until dismissed or superseded; on GitLab, an unresolved thread blocks only when the project enables "all threads must be resolved", and any participant (including the author) can resolve it.
 - **`CODEOWNERS` enforcement**: Same filename, different gate — on GitLab, Code Owners approval rules require a paid tier, and without it the file is advisory only.
 - **Merge queue**: Tier `none`. GitLab merge trains have different mechanics and failure modes and are not a drop-in substitute; place a stop-marker rather than substituting.
+- **Auto-merge**: GitHub's auto-merge requires a repository opt-in and waits on all branch protection rules; GitLab's `--auto-merge` arms only while a pipeline or merge check is pending (and on older GitLab versions waits only for the pipeline to succeed).
 
 ## 6. CI and checks
 
