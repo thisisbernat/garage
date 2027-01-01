@@ -159,7 +159,7 @@ Summarize:
 - **Hollow-conversion check**: compare every `none` against the core job promised by `SKILL.md`'s `description`. If a `none` sits on that core job, state explicitly that the skill reads converted on paper while the main job it exists to do will not run.
 - Sidecars removed (on `--remove`) or kept because an active harness uses them.
 - Forge hits in a shared directory, which stay as written: the converted skill still runs those files.
-- If invoked directly on a parked skill in `$GARAGE` (not called mid-flow by another garage skill): when instructions changed, update the skill's entry in `provenance.json` to set `"state": "forked"` and, if `--forge <forge>` ran, record `"forge": "<forge>"` while preserving all other fields (leave `"tracked"` on `--remove`), and create a checkpoint commit:
+- If invoked directly on a parked skill in `$GARAGE` (not called mid-flow by another garage skill): when instructions changed, update the skill's entry in `provenance.json` to set `"state": "forked"` and, if `--forge <forge>` ran, record `"forge": "<forge>"`, and update `shellPointers` from `garage.py shell-pointers "<name>"`, while preserving all other fields (leave `"tracked"` on `--remove`), and create a checkpoint commit:
   - `python3 "<this-skill-base-dir>/../../scripts/garage.py" commit "tune: <name> for <target-summary>"` (for example, `portable`, `gitlab`, or `codex+gitlab`), or
   - `python3 "<this-skill-base-dir>/../../scripts/garage.py" commit "tune: remove unused sidecars from <name>"` on `--remove`.
 - Remind the user that static adaptation does not prove the skill works end-to-end — test it against real work.

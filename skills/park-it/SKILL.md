@@ -181,6 +181,7 @@ Determine the selected `--for <target>` from the user's wiring choice in step 5 
 2. If step 5 approved harness adaptation, forge adaptation, or stale-name rewrites:
    - Commit the unedited upstream copy **first** (`python3 "$GARAGE_PY" commit "park: <name> @ <short-sha>"`).
    - Apply the approved edits (one `tune-it` run with `--for "<target>"` if harness adaptation was approved and `--forge gitlab` if forge adaptation was, `tune-it --remove --for "<target>"` with `--scope project` on `sidecars` when applicable if approved and removable sidecars remain, and/or piping reviewed lines to `python3 "$GARAGE_PY" rewrite-mentions`).
+   - Re-run `python3 "$GARAGE_PY" shell-pointers "<name>"` if the skill's instructions changed, and update `shellPointers` in its entry to match.
    - Update `"state"` to `"forked"` in `provenance.json` on every edited record (the parked skill if its instructions changed, and the `sharedFiles` record if a shared file was rewritten), add `"forge": "gitlab"` to the skill's entry if `tune-it --forge gitlab` edited it, and commit the adaptation separately (`tune: <name> for <target-summary>`, such as `portable`, `gitlab`, or `codex+gitlab`, or `park: rewrite stale names in <name>`). That keeps the exact diff between raw upstream and your adaptation in git history.
 
 Create the requested wires with `garage.py wire` (recorded in gitignored `$GARAGE/wiring.json`):

@@ -55,7 +55,7 @@ Check that `<destination-dir>/<final-name>` does not already exist as a real (no
 Read `tune-it` (`<this-skill-base-dir>/../tune-it/SKILL.md` and the reference for each axis it runs) and run it in `--detect` mode for the chosen target harness(es) — and `--forge gitlab` if selected in step 1 — against `$GARAGE/skills/<skill>`. Review:
 - Any foreign harness features or forge assumptions to adapt in step 3.
 - Any foreign sidecars unused by the chosen target harness(es) to remove in step 3.
-- Any `shellPointers` recorded on the entry (or run `python3 "$GARAGE_PY" shell-pointers "<skill>"`) to fix in step 3 so commands resolve relative to the skill's own directory rather than the user's working directory.
+- Any hit from `python3 "$GARAGE_PY" shell-pointers "<skill>"` (run it even when the entry records none, since later edits can change them) to fix in step 3 so commands resolve relative to the skill's own directory rather than the user's working directory.
 
 ## 3. Write the driven-out copy
 
@@ -73,7 +73,7 @@ If `<destination-dir>/<final-name>` is a garage symlink for `<skill>`, unwire th
    - If `license` is `unstated`, warn clearly if the destination is a public repository or published plugin (mentioning `licenseDeclared`/`licenseDeclaredIn` if recorded).
 4. **Copy shared files (do not move them)**:
    - If the skill uses a shared directory under `$GARAGE/<shared-dir>`, copy `$GARAGE/<shared-dir>` whole into `<destination-dir>/<final-name>/<shared-dir>` and update the escaping `../..` pointers inside `<destination-dir>/<final-name>/` to point to the local copy. Leave `$GARAGE/<shared-dir>` intact for any remaining group members until step 5 checks whether any remain.
-5. **Fix shell pointers**: Anchor any broken relative script invocations from `shellPointers` so they resolve reliably from the skill's base directory.
+5. **Fix shell pointers**: Anchor any broken relative script invocations step 2 found so they resolve reliably from the skill's base directory.
 6. **Tune for target harness(es) and forge**: Run `tune-it` on `<destination-dir>/<final-name>` with the chosen `--for` and/or `--forge gitlab` flags if step 2 found findings, and run `tune-it --remove` if step 2 found unused foreign sidecars.
 
 Validate the driven-out copy before continuing:
@@ -106,7 +106,7 @@ If the user cancels here, note that deleting `<destination-dir>/<final-name>` cl
    ```sh
    python3 "$GARAGE_PY" rewrite-mentions --new "<final-name>" --dir "<destination-dir>/<final-name>" [--prefix "<target-plugin>"]
    ```
-   Set `state` to `"forked"` on any parked caller (or `sharedFiles` record) whose files were rewritten.
+   Set `state` to `"forked"` on any parked caller (or `sharedFiles` record) whose files were rewritten, and update each rewritten caller's `shellPointers` from `python3 "$GARAGE_PY" shell-pointers "<caller>"`.
 2. Unless the user chose to keep the parked copy for a remaining caller:
    - Unwire all remaining symlinks for `<skill>` (run it even when none are left, since it also clears the skill's records in `pruned.json`):
      ```sh

@@ -88,7 +88,7 @@ On yes:
   ```sh
   python3 "$GARAGE_PY" rewrite-mentions --new "<new-name>"
   ```
-- Update `state` to `"forked"` in `$GARAGE/provenance.json` for every parked skill bundle modified (and on the `sharedFiles` record if a shared file was modified).
+- Update `state` to `"forked"` in `$GARAGE/provenance.json` for every parked skill bundle modified (and on the `sharedFiles` record if a shared file was modified), and update each modified skill's `shellPointers` from `python3 "$GARAGE_PY" shell-pointers "<name>"`.
 - Commit the mention rewrites separately, passing one `--path` per rewritten path plus `provenance.json` (so commas in filenames stay intact):
   ```sh
   python3 "$GARAGE_PY" commit "rebadge: rewrite mentions of <skill> -> <new-name>" --path "<rewritten-path>" --path "provenance.json"
