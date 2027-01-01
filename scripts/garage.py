@@ -1421,55 +1421,89 @@ def check_quoted_comment_spacing(fm_lines: list[str], skill_md: Path) -> None:
             i += 1
 
 
-RUBY_YAML_VALIDATOR = r"""
+RUBY_YAML_EVENTS = r"""
 require "psych"
 require "json"
-require "date"
-require "time"
 
-text = STDIN.read
-loaded = Psych.safe_load(text, permitted_classes: [Date, Time], aliases: true)
-unless loaded.is_a?(Hash)
-  STDERR.puts "YAML frontmatter must be a mapping"
-  exit 1
-end
-
-doc = Psych.parse(text)
-cl = Psych::ClassLoader::Restricted.new(["Date", "Time"], [])
-visitor = Psych::Visitors::ToRuby.new(Psych::ScalarScanner.new(cl), cl)
-visitor.accept(doc) if doc
-def check_dups(node, visitor)
-  case node
-  when Psych::Nodes::Mapping
-    seen = {}
-    seen_merge = false
-    node.children.each_slice(2) do |k_node, v_node|
-      is_merge = k_node.is_a?(Psych::Nodes::Scalar) && !k_node.quoted && k_node.value == "<<" && k_node.tag != "tag:yaml.org,2002:str"
-      if is_merge
-        if seen_merge
-          STDERR.puts "duplicate YAML merge key: << "
-          exit 1
-        end
-        seen_merge = true
-      else
-        k = visitor.accept(k_node)
-        if seen.key?(k)
-          STDERR.puts "duplicate YAML key: #{k.inspect}"
-          exit 1
-        end
-        seen[k] = true
-        check_dups(k_node, visitor)
-      end
-      check_dups(v_node, visitor)
-    end
-  when Psych::Nodes::Sequence
-    node.children.each { |c| check_dups(c, visitor) }
+class Events < Psych::Handler
+  attr_reader :events
+  def initialize; @events = []; end
+  def start_document(*) ; @events << ["doc"]; end
+  def scalar(value, anchor, tag, plain, quoted, style)
+    @events << ["scalar", anchor, tag, style == Psych::Nodes::Scalar::PLAIN, value]
   end
+  def alias(anchor); @events << ["alias", anchor]; end
+  def start_mapping(anchor, *) ; @events << ["map", anchor]; end
+  def start_sequence(anchor, *) ; @events << ["seq", anchor]; end
+  def end_mapping; @events << ["end"]; end
+  def end_sequence; @events << ["end"]; end
 end
-check_dups(doc.root, visitor) if doc && doc.root
 
-puts JSON.generate({"name" => loaded["name"], "description" => loaded["description"]})
+handler = Events.new
+begin
+  Psych::Parser.new(handler).parse(STDIN.binmode.read.force_encoding("UTF-8"))
+  result = {"events" => handler.events}
+rescue Psych::SyntaxError => e
+  result = {"error" => "#{[e.problem, e.context].compact.join(" ")} (line #{e.line})"}
+end
+puts JSON.generate(result, ascii_only: true)
 """
+
+
+class FrontmatterError(Exception):
+    """Frontmatter that is not valid YAML."""
+
+
+def _pyyaml_events(text: str) -> Any:
+    """Yield parse events from PyYAML, or return None when it is not installed."""
+    try:
+        import yaml  # type: ignore
+
+        stream = yaml.parse(text, Loader=yaml.SafeLoader)
+    except (ImportError, AttributeError):
+        return None
+
+    def events() -> Any:
+        try:
+            for ev in stream:
+                if isinstance(ev, yaml.DocumentStartEvent):
+                    yield ["doc"]
+                elif isinstance(ev, yaml.ScalarEvent):
+                    yield ["scalar", ev.anchor, ev.tag, not ev.style, ev.value]
+                elif isinstance(ev, yaml.AliasEvent):
+                    yield ["alias", ev.anchor]
+                elif isinstance(ev, yaml.MappingStartEvent):
+                    yield ["map", ev.anchor]
+                elif isinstance(ev, yaml.SequenceStartEvent):
+                    yield ["seq", ev.anchor]
+                elif isinstance(ev, yaml.CollectionEndEvent):
+                    yield ["end"]
+        except (yaml.YAMLError, ValueError, OverflowError) as exc:
+            raise FrontmatterError(str(exc)) from exc
+
+    return events()
+
+
+def _ruby_events(text: str) -> Any:
+    """Return parse events from Ruby Psych (libyaml), or None when Ruby is missing or cannot run."""
+    ruby_bin = shutil.which("ruby")
+    if not ruby_bin:
+        return None
+    try:
+        res = subprocess.run(
+            [ruby_bin, "-e", RUBY_YAML_EVENTS],
+            input=text.encode("utf-8"),
+            capture_output=True,
+            check=False,
+        )
+        result = json.loads(res.stdout.decode("utf-8"))
+    except (OSError, ValueError):
+        # A version-manager shim with no Ruby selected says nothing about the YAML
+        return None
+    if "error" in result:
+        raise FrontmatterError(result["error"])
+    return result["events"]
+
 
 _YAML_SIMPLE_ESCAPES: dict[str, str] = {
     "0": "\x00",
@@ -1492,484 +1526,566 @@ _YAML_SIMPLE_ESCAPES: dict[str, str] = {
     "P": "\u2029",
 }
 _YAML_HEX_ESCAPES = {"x": 2, "u": 4, "U": 8}
-_YAML_BOOL_LITERALS = {"true", "false"}
-_YAML_NULL_LITERALS = {"null", "~"}
+_YAML_MAX_DEPTH = 100
+_YAML_NON_PRINTABLE_RE = re.compile("[^\t\n\r\x20-\x7e\x85\xa0-\ud7ff\ue000-\ufffd\U00010000-\U0010ffff]")
+_YAML_BLOCK_HEADER_RE = re.compile(r"[|>](?:[+-]([1-9])?|([1-9])[+-]?)?(?=[ \t\n]|\Z)")
+_YAML_BLOCK_PLAIN_END_RE = re.compile(r":(?=[ \t\n]|\Z)|[ \t]#|\n|\Z")
+_YAML_FLOW_PLAIN_END_RE = re.compile(r"[,\[\]{}]|:(?=[ \t\n,\[\]{}]|\Z)|[ \t\n]#|\Z")
+_YAML_PROPERTY_RE = re.compile(r"[&!][^ \t\n,\[\]{}]*")
+_YAML_ALIAS_RE = re.compile(r"\*[^ \t\n,\[\]{}:]+")
 
 
-def _strip_plain_comment(text: str) -> str:
-    for idx, ch in enumerate(text):
-        if ch == "#" and (idx == 0 or text[idx - 1] in (" ", "\t")):
-            return text[:idx].rstrip(" \t")
-    return text.rstrip(" \t")
+class BasicYamlParser:
+    """Stdlib parser for the YAML found in frontmatter, emitting the same events as PyYAML and Ruby.
 
-
-def _scan_double_quoted(
-    text: str, start: int, skill_md: Path, lineno: int, allow_eof: bool = False
-) -> tuple[str | None, int]:
-    """Scan a double-quoted YAML scalar starting at the opening quote.
-
-    Returns (decoded, next_index) when closed on this line, or (None, len(text))
-    when `allow_eof` is True and the quote continues onto a subsequent line.
+    Scalar values are folded approximately (every line break becomes one space),
+    which is enough to check names, duplicate keys, and empty descriptions.
     """
-    out: list[str] = []
-    i = start + 1
-    n = len(text)
-    while i < n:
-        ch = text[i]
-        if ch == "\\":
-            if i + 1 >= n:
-                if allow_eof:
-                    return None, n
-                raise SystemExit(f"{skill_md}:{lineno}: unterminated escape in double-quoted string")
-            esc = text[i + 1]
-            if esc in _YAML_SIMPLE_ESCAPES:
-                out.append(_YAML_SIMPLE_ESCAPES[esc])
-                i += 2
-            elif esc in _YAML_HEX_ESCAPES:
-                width = _YAML_HEX_ESCAPES[esc]
-                hex_part = text[i + 2 : i + 2 + width]
-                if len(hex_part) != width or not re.fullmatch(r"[0-9a-fA-F]+", hex_part):
-                    raise SystemExit(f"{skill_md}:{lineno}: invalid '\\{esc}' escape in double-quoted string")
-                out.append(chr(int(hex_part, 16)))
-                i += 2 + width
+
+    def __init__(self, text: str) -> None:
+        self.text = text
+        self.size = len(text)
+        self.pos = 0
+        self.line_start = 0
+        self.depth = 0
+        self.events: list[list[Any]] = []
+
+    def fail(self, message: str, pos: int | None = None) -> None:
+        line = self.text.count("\n", 0, self.pos if pos is None else pos) + 1
+        raise FrontmatterError(f"{message} (line {line})")
+
+    def parse(self) -> list[list[Any]]:
+        bad = _YAML_NON_PRINTABLE_RE.search(self.text)
+        if bad:
+            self.fail("control characters are not allowed", bad.start())
+        self.events.append(["doc"])
+        self.skip_to_content()
+        if self.pos < self.size:
+            self.node(-1, True)
+            self.skip_to_content()
+            if self.pos < self.size:
+                self.fail("unexpected content or indentation")
+        return self.events
+
+    def peek(self, offset: int = 0) -> str:
+        """Return the character at the cursor, with a newline standing in for the end of the text."""
+        i = self.pos + offset
+        return self.text[i] if i < self.size else "\n"
+
+    def column(self) -> int:
+        return self.pos - self.line_start
+
+    def move_to(self, pos: int) -> bool:
+        """Move the cursor forward and report whether it crossed a line break."""
+        newline = self.text.rfind("\n", self.pos, pos)
+        self.pos = pos
+        if newline == -1:
+            return False
+        self.line_start = newline + 1
+        return True
+
+    def skip_to_content(self, in_flow: bool = False) -> bool:
+        """Skip blanks, comments, and line breaks. Report whether a line break was crossed."""
+        crossed = False
+        indentation = self.pos == self.line_start
+        tab = False
+        while self.pos < self.size:
+            ch = self.text[self.pos]
+            if ch == "\n":
+                self.pos += 1
+                self.line_start = self.pos
+                crossed = indentation = True
+                tab = False
+            elif ch in " \t":
+                tab = tab or (ch == "\t" and indentation)
+                self.pos += 1
+            elif ch == "#" and (self.pos == self.line_start or self.text[self.pos - 1] in " \t"):
+                end = self.text.find("\n", self.pos)
+                self.pos = self.size if end == -1 else end
             else:
-                raise SystemExit(f"{skill_md}:{lineno}: invalid escape '\\{esc}' in double-quoted string")
-            continue
-        if ch == '"':
-            return "".join(out), i + 1
-        out.append(ch)
-        i += 1
-    if allow_eof:
-        return None, n
-    raise SystemExit(f"{skill_md}:{lineno}: unterminated double-quoted string")
+                break
+        if tab and not in_flow and self.pos < self.size:
+            self.fail("tabs are not allowed in indentation")
+        return crossed
 
+    def expect_line_end(self, strict_comment: bool = True) -> None:
+        """Fail unless only blanks or a comment are left on the line."""
+        end = self.pos
+        while end < self.size and self.text[end] in " \t":
+            end += 1
+        if end < self.size and self.text[end] != "\n":
+            if self.text[end] != "#" or (strict_comment and end == self.pos):
+                self.fail("unexpected content after value")
+            newline = self.text.find("\n", end)
+            end = self.size if newline == -1 else newline
+        self.pos = end
 
-def _scan_single_quoted(
-    text: str, start: int, skill_md: Path, lineno: int, allow_eof: bool = False
-) -> tuple[str | None, int]:
-    out: list[str] = []
-    i = start + 1
-    n = len(text)
-    while i < n:
-        ch = text[i]
-        if ch == "'":
-            if i + 1 < n and text[i + 1] == "'":
+    def open(self, event: list[Any], index: int | None = None) -> None:
+        self.events.insert(len(self.events) if index is None else index, event)
+        self.depth += 1
+        if self.depth > _YAML_MAX_DEPTH:
+            self.fail("nested too deeply")
+
+    def close(self) -> None:
+        self.events.append(["end"])
+        self.depth -= 1
+
+    def emit_empty(self, anchor: str | None = None, tag: str | None = None) -> None:
+        self.events.append(["scalar", anchor, tag, True, ""])
+
+    def at_indicator(self, indicator: str) -> bool:
+        return self.peek() == indicator and self.peek(1) in " \t\n"
+
+    def properties(self) -> tuple[str | None, str | None]:
+        """Read an anchor and a tag, leaving the cursor after the blanks that follow them."""
+        anchor: str | None = None
+        tag: str | None = None
+        while self.peek() in "&!":
+            m = _YAML_PROPERTY_RE.match(self.text, self.pos)
+            assert m is not None
+            word = m.group(0)
+            if word[0] == "&":
+                if anchor is not None or len(word) == 1:
+                    self.fail("invalid anchor")
+                anchor = word[1:]
+            else:
+                if tag is not None:
+                    self.fail("a value cannot have two tags")
+                tag = f"tag:yaml.org,2002:{word[2:]}" if word.startswith("!!") else word
+            self.pos = m.end()
+            if self.peek() not in " \t\n,[]{}":
+                self.fail("invalid anchor or tag")
+            while self.pos < self.size and self.peek() in " \t":
+                self.pos += 1
+        return anchor, tag
+
+    # Block collections
+
+    def value(self, indent: int, same_indent_seq: bool = False, compact: bool = False) -> None:
+        """Parse the value after a ':', '-', or '?' that belongs to a collection at column `indent`."""
+        crossed = self.skip_to_content()
+        if crossed and not self.in_block(indent, same_indent_seq) or self.pos >= self.size:
+            self.emit_empty()
+            return
+        self.node(indent, crossed or compact, same_indent_seq)
+
+    def in_block(self, indent: int, same_indent_seq: bool) -> bool:
+        if self.pos >= self.size:
+            return False
+        col = self.column()
+        return col > indent or (same_indent_seq and col == indent and self.at_indicator("-"))
+
+    def node(
+        self,
+        indent: int,
+        block_ok: bool,
+        same_indent_seq: bool = False,
+        outer: tuple[str | None, str | None] = (None, None),
+    ) -> None:
+        """Parse one node. `block_ok` says whether a block collection may start here."""
+        col = self.column()
+        first_event = len(self.events)
+        props = self.properties()
+        if props != (None, None) and self.peek() in "\n#":
+            if outer != (None, None):
+                self.fail("a value cannot have two anchors or tags")
+            self.skip_to_content()
+            if self.in_block(indent, same_indent_seq):
+                self.node(indent, True, same_indent_seq, props)
+            else:
+                self.emit_empty(*props)
+            return
+        if block_ok and self.at_indicator("-"):
+            if props != (None, None):
+                self.fail("a sequence cannot start on the line of its anchor or tag")
+            self.block_seq(col, outer[0])
+            return
+        if block_ok and self.at_indicator("?"):
+            self.open(["map", outer[0]])
+            self.block_map(col, False)
+            return
+        crossed = self.atom(indent, *props)
+        if self.at_key_colon():
+            if crossed or not block_ok:
+                self.fail("unexpected ':' (quote a value that contains ': ')")
+            self.open(["map", outer[0]], first_event)
+            self.block_map(col, True)
+            return
+        if outer != (None, None):
+            event = self.events[first_event]
+            if event[0] == "alias" or props != (None, None):
+                self.fail("a value cannot have two anchors or tags")
+            event[1] = outer[0]
+            if event[0] == "scalar":
+                event[2] = outer[1]
+        self.expect_line_end(strict_comment=self.events[-1][0] != "end")
+
+    def at_key_colon(self) -> bool:
+        pos = self.pos
+        while self.pos < self.size and self.peek() in " \t":
+            self.pos += 1
+        if self.at_indicator(":"):
+            return True
+        self.pos = pos
+        return False
+
+    def block_seq(self, col: int, anchor: str | None) -> None:
+        self.open(["seq", anchor])
+        while True:
+            self.pos += 1
+            self.value(col, compact=True)
+            self.skip_to_content()
+            if self.pos >= self.size or self.column() != col or not self.at_indicator("-"):
+                break
+        if self.pos < self.size and self.column() > col:
+            self.fail("unexpected indentation in sequence")
+        self.close()
+
+    def block_map(self, col: int, at_colon: bool) -> None:
+        while True:
+            if not at_colon and self.at_indicator("?"):
+                self.pos += 1
+                self.value(col, same_indent_seq=True, compact=True)
+                self.skip_to_content()
+                at_colon = self.pos < self.size and self.column() == col and self.at_indicator(":")
+                if not at_colon:
+                    self.emit_empty()
+            elif not at_colon:
+                if col == 0 and self.text[self.pos : self.pos + 3] in ("---", "...") and self.peek(3) in " \t\n":
+                    self.fail("only one YAML document is allowed")
+                props = self.properties()
+                if self.peek() == "\n":
+                    self.fail("expected a key")
+                if self.atom(col, *props) or not self.at_key_colon():
+                    self.fail("expected 'key: value'")
+                at_colon = True
+            if at_colon:
+                self.pos += 1
+                self.value(col, same_indent_seq=True)
+            at_colon = False
+            self.skip_to_content()
+            if self.pos >= self.size or self.column() < col:
+                break
+            if self.column() > col:
+                self.fail("unexpected indentation in mapping")
+        self.close()
+
+    # Scalars and flow collections
+
+    def atom(self, indent: int, anchor: str | None, tag: str | None) -> bool:
+        """Parse an alias, scalar, or flow collection. Report whether it spans lines."""
+        ch = self.peek()
+        if ch in "[{":
+            return self.flow(anchor)
+        if ch in "|>":
+            self.block_scalar(indent, anchor, tag)
+            return True
+        if ch in "*\"'":
+            return self.alias_or_quoted(anchor, tag)
+        self.check_plain_start("-?:")
+        parts: list[str] = []
+        crossed = False
+        while True:
+            m = _YAML_BLOCK_PLAIN_END_RE.search(self.text, self.pos)
+            assert m is not None
+            parts.append(self.text[self.pos : m.start()].strip(" \t"))
+            self.pos = m.start()
+            if self.peek() != "\n":
+                break
+            here, start = self.pos, self.line_start
+            self.skip_to_content_line()
+            if self.pos >= self.size or self.column() <= indent or self.peek() == "#":
+                self.pos, self.line_start = here, start
+                break
+            crossed = True
+        self.events.append(["scalar", anchor, tag, True, " ".join(p for p in parts if p)])
+        return crossed
+
+    def skip_to_content_line(self) -> None:
+        """Move to the first nonblank character of the next nonblank line."""
+        while self.pos < self.size and self.text[self.pos] in " \t\n":
+            self.pos += 1
+            if self.text[self.pos - 1] == "\n":
+                self.line_start = self.pos
+        # Stop at a tab in the indentation, which then counts as no deeper than it
+        tab = self.text.find("\t", self.line_start, self.pos) if self.pos < self.size else -1
+        if tab != -1:
+            self.pos = tab
+
+    def check_plain_start(self, blank_sensitive: str) -> None:
+        ch = self.peek()
+        if ch in "\n,[]{}#&*!|>'\"%@`" or (ch in blank_sensitive and self.peek(1) in " \t\n"):
+            self.fail(f"an unquoted value cannot start with {ch!r}")
+
+    def alias_or_quoted(self, anchor: str | None, tag: str | None) -> bool:
+        if self.peek() == "*":
+            m = _YAML_ALIAS_RE.match(self.text, self.pos)
+            if m is None or anchor is not None or tag is not None:
+                self.fail("invalid alias")
+            assert m is not None
+            self.events.append(["alias", m.group(0)[1:]])
+            self.pos = m.end()
+            return False
+        quote = self.peek()
+        out: list[str] = []
+        start = i = self.pos + 1
+        while True:
+            end = self.text.find(quote, i)
+            if end == -1:
+                self.fail("unterminated quoted string")
+            if quote == "'":
+                out.append(self.text[i:end])
+                i = end + 1
+                if self.text[i : i + 1] != "'":
+                    break
                 out.append("'")
-                i += 2
+                i += 1
                 continue
-            return "".join(out), i + 1
-        out.append(ch)
-        i += 1
-    if allow_eof:
-        return None, n
-    raise SystemExit(f"{skill_md}:{lineno}: unterminated single-quoted string")
-
-
-def _validate_flow_collection(text: str, skill_md: Path, lineno: int) -> list[Any] | dict[str, Any]:
-    """Validate basic YAML flow sequence/mapping syntax and return its container type."""
-    stack: list[str] = []
-    expect_item: list[bool] = []
-    in_map_val: list[bool] = []
-    i = 0
-    n = len(text)
-    root_is_seq = text[0] == "["
-    while i < n:
-        ch = text[i]
-        if ch in (" ", "\t", "\n"):
-            i += 1
-            continue
-        if ch == '"':
-            _, i = _scan_double_quoted(text, i, skill_md, lineno)
-            if expect_item:
-                expect_item[-1] = False
-            continue
-        if ch == "'":
-            _, i = _scan_single_quoted(text, i, skill_md, lineno)
-            if expect_item:
-                expect_item[-1] = False
-            continue
-        if ch == "[":
-            if expect_item:
-                expect_item[-1] = False
-            stack.append("]")
-            expect_item.append(False)
-            in_map_val.append(False)
-            i += 1
-            continue
-        if ch == "{":
-            if expect_item:
-                expect_item[-1] = False
-            stack.append("}")
-            expect_item.append(False)
-            in_map_val.append(False)
-            i += 1
-            continue
-        if ch in ("]", "}"):
-            if not stack or stack[-1] != ch:
-                raise SystemExit(f"{skill_md}:{lineno}: mismatched '{ch}' in YAML flow collection")
-            stack.pop()
-            expect_item.pop()
-            in_map_val.pop()
-            i += 1
-            if not stack:
-                rest = text[i:]
-                if rest.strip() and not rest.lstrip(" \t").startswith("#"):
-                    raise SystemExit(f"{skill_md}:{lineno}: unexpected trailing content after flow collection")
-                return [] if root_is_seq else {}
-            continue
-        if ch == ",":
-            if not stack or expect_item[-1]:
-                raise SystemExit(f"{skill_md}:{lineno}: empty item in YAML flow collection")
-            expect_item[-1] = True
-            in_map_val[-1] = False
-            i += 1
-            continue
-        if ch == ":" and (i + 1 >= n or text[i + 1] in (" ", "\t", "\n", ",", "]", "}")):
-            if stack and in_map_val[-1]:
-                raise SystemExit(f"{skill_md}:{lineno}: unexpected unquoted ':' in YAML flow mapping value")
-            if stack:
-                in_map_val[-1] = True
-                expect_item[-1] = False
-            i += 1
-            continue
-        if ch == "#" and (i == 0 or text[i - 1] in (" ", "\t", "\n")):
-            nl = text.find("\n", i)
-            if nl == -1:
+            slash = self.text.find("\\", i, end)
+            if slash == -1:
+                out.append(self.text[i:end])
+                i = end + 1
                 break
-            i = nl + 1
-            continue
-        if expect_item:
-            expect_item[-1] = False
-        i += 1
-    raise SystemExit(f"{skill_md}:{lineno}: unclosed YAML flow collection")
+            out.append(self.text[i:slash])
+            i = self.unescape(slash + 1, out)
+        crossed = self.move_to(i)
+        value = "".join(out)
+        if crossed:
+            value = " ".join(line.strip(" \t") for line in value.split("\n"))
+        self.events.append(["scalar", anchor, tag, False, value])
+        return crossed
 
+    def unescape(self, i: int, out: list[str]) -> int:
+        """Decode the escape whose letter is at `i`, and return the index after it."""
+        esc = self.text[i]
+        if esc == "\n":
+            return i + 1
+        if esc in _YAML_SIMPLE_ESCAPES:
+            out.append(_YAML_SIMPLE_ESCAPES[esc])
+            return i + 1
+        width = _YAML_HEX_ESCAPES.get(esc, 0)
+        digits = self.text[i + 1 : i + 1 + width]
+        if not width or not re.fullmatch(f"[0-9a-fA-F]{{{width}}}", digits) or int(digits, 16) > 0x10FFFF:
+            self.fail(f"invalid escape '\\{esc}' in double-quoted string", i)
+        out.append(chr(int(digits, 16)))
+        return i + 1 + width
 
-def _parse_fallback_key(line: str, skill_md: Path, lineno: int) -> tuple[str, str]:
-    if line.startswith('"'):
-        key, end = _scan_double_quoted(line, 0, skill_md, lineno)
-        assert key is not None
-        rest = line[end:].lstrip(" \t")
-        if not rest.startswith(":"):
-            raise SystemExit(f"{skill_md}:{lineno}: expected ':' after quoted YAML key")
-        after = rest[1:]
-        if after and after[0] not in (" ", "\t"):
-            raise SystemExit(f"{skill_md}:{lineno}: expected whitespace after ':' in YAML mapping")
-        return key, after.lstrip(" \t")
-    if line.startswith("'"):
-        key, end = _scan_single_quoted(line, 0, skill_md, lineno)
-        assert key is not None
-        rest = line[end:].lstrip(" \t")
-        if not rest.startswith(":"):
-            raise SystemExit(f"{skill_md}:{lineno}: expected ':' after quoted YAML key")
-        after = rest[1:]
-        if after and after[0] not in (" ", "\t"):
-            raise SystemExit(f"{skill_md}:{lineno}: expected whitespace after ':' in YAML mapping")
-        return key, after.lstrip(" \t")
-    m = re.match(r"^([^:\s][^:]*):(?:([ \t]+)(.*)|[ \t]*)$", line)
-    if not m:
-        raise SystemExit(f"{skill_md}:{lineno}: invalid YAML mapping line")
-    return m.group(1).rstrip(" \t"), (m.group(3) or "").lstrip(" \t")
-
-
-def _parse_yaml_frontmatter_fallback(fm_lines: list[str], skill_md: Path) -> dict[str, Any]:
-    """Basic stdlib frontmatter check used only when neither PyYAML nor Ruby is installed."""
-    parsed: dict[str, Any] = {}
-    anchors: dict[str, Any] = {}
-    i = 0
-    total = len(fm_lines)
-
-    while i < total:
-        line = fm_lines[i]
-        lineno = i + 2
-        stripped = line.strip()
-        if not stripped or stripped.startswith("#"):
-            i += 1
-            continue
-        if line[0] in (" ", "\t"):
-            raise SystemExit(f"{skill_md}:{lineno}: unexpected indentation at top level of YAML frontmatter")
-
-        key, val_raw = _parse_fallback_key(line, skill_md, lineno)
-        if key in parsed:
-            raise SystemExit(f"{skill_md}:{lineno}: duplicate YAML key {key!r}")
-
-        anchor_name: str | None = None
-        if val_raw.startswith("&"):
-            am = re.match(r"^&([^\s\[\]{},]+)(?:[ \t]+(.*)|[ \t]*)$", val_raw)
-            if not am:
-                raise SystemExit(f"{skill_md}:{lineno}: invalid YAML anchor")
-            anchor_name = am.group(1)
-            val_raw = (am.group(2) or "").lstrip(" \t")
-
-        val: Any
-        if val_raw.startswith("*"):
-            alm = re.match(r"^\*([^\s\[\]{},]+)(.*)$", val_raw)
-            if not alm:
-                raise SystemExit(f"{skill_md}:{lineno}: invalid YAML alias")
-            trailing = alm.group(2)
-            if trailing.strip() and not trailing.lstrip(" \t").startswith("#"):
-                raise SystemExit(f"{skill_md}:{lineno}: unexpected trailing content after YAML alias")
-            alias_name = alm.group(1)
-            if alias_name not in anchors:
-                raise SystemExit(f"{skill_md}:{lineno}: unknown YAML alias '*{alias_name}'")
-            val = anchors[alias_name]
-            i += 1
-        elif re.match(r"^[|>][+-]?[1-9]?(?:[ \t]+#.*|[ \t]*)$", val_raw):
-            block_lines: list[str] = []
-            i += 1
-            while i < total:
-                nxt = fm_lines[i]
-                if not nxt.strip():
-                    block_lines.append("")
-                    i += 1
-                    continue
-                if nxt[0] in (" ", "\t"):
-                    block_lines.append(nxt.lstrip(" \t"))
-                    i += 1
-                    continue
-                break
-            val = "\n".join(block_lines).strip()
-        elif not val_raw or val_raw.startswith("#"):
-            nested_lines: list[tuple[int, str]] = []
-            i += 1
-            while i < total:
-                nxt = fm_lines[i]
-                if not nxt.strip():
-                    i += 1
-                    continue
-                if nxt[0] in (" ", "\t"):
-                    nested_lines.append((i + 2, nxt))
-                    i += 1
-                    continue
-                break
-            if not nested_lines:
-                val = None
+    def block_scalar(self, indent: int, anchor: str | None, tag: str | None) -> None:
+        header = _YAML_BLOCK_HEADER_RE.match(self.text, self.pos)
+        if header is None:
+            self.fail("invalid block scalar header")
+        assert header is not None
+        self.pos = header.end()
+        self.expect_line_end()
+        explicit = header.group(1) or header.group(2)
+        width = max(indent, 0) + int(explicit) if explicit else 0
+        leading = 0
+        lines: list[str] = []
+        next_line = self.text.find("\n", self.pos)
+        while next_line != -1 and next_line + 1 < self.size:
+            start = next_line + 1
+            next_line = self.text.find("\n", start)
+            end = self.size if next_line == -1 else next_line
+            line = self.text[start:end]
+            spaces = len(line) - len(line.lstrip(" "))
+            if spaces < len(line):
+                width = width or max(leading, spaces, indent + 1)
+                if spaces < width:
+                    break
             else:
-                first_lno, first_txt = nested_lines[0]
-                first_stripped = first_txt.lstrip(" \t")
-                if first_stripped == "-" or first_stripped.startswith("- "):
-                    val = []
-                elif re.match(r"^(?:<<|\"[^\"]*\"|'[^']*'|[^:\s][^:]*):(?:[ \t]|$)", first_stripped):
-                    # Validate nested mapping values for basic syntax issues (e.g. unclosed quotes/brackets)
-                    for nlno, ntxt in nested_lines:
-                        ns = ntxt.lstrip(" \t")
-                        if not ns or ns.startswith("#") or ns == "-" or ns.startswith("- "):
-                            continue
-                        nm = re.match(r"^(?:<<|\"[^\"]*\"|'[^']*'|[^:\s][^:]*):(?:[ \t]+(.*)|[ \t]*)$", ns)
-                        if nm:
-                            nval = (nm.group(1) or "").lstrip(" \t")
-                            if nval.startswith("[") or nval.startswith("{"):
-                                _validate_flow_collection(nval, skill_md, nlno)
-                            elif nval.startswith('"'):
-                                _, end = _scan_double_quoted(nval, 0, skill_md, nlno)
-                                check_quoted_trailing(nval[end:], skill_md, nlno)
-                            elif nval.startswith("'"):
-                                _, end = _scan_single_quoted(nval, 0, skill_md, nlno)
-                                check_quoted_trailing(nval[end:], skill_md, nlno)
-                    val = {}
-                elif first_stripped.startswith('"') or first_stripped.startswith("'"):
-                    joined = "\n".join(t.lstrip(" \t") for _, t in nested_lines)
-                    if first_stripped.startswith('"'):
-                        decoded, end = _scan_double_quoted(joined, 0, skill_md, first_lno)
-                    else:
-                        decoded, end = _scan_single_quoted(joined, 0, skill_md, first_lno)
-                    check_quoted_trailing(joined[end:], skill_md, first_lno)
-                    val = decoded
+                leading = max(leading, spaces)
+            lines.append(line[width:])
+            self.pos = end
+            self.line_start = start
+        self.events.append(["scalar", anchor, tag, False, "\n".join(lines)])
+
+    def flow(self, anchor: str | None) -> bool:
+        """Parse a flow collection with an explicit stack. Report whether it spans lines."""
+        first_line = self.line_start
+        # Each frame: closing bracket, phase, event index of the current item, whether the
+        # item is a 'key: value' pair inside a sequence, whether its key may have ':' attached
+        stack: list[list[Any]] = []
+
+        def finish_item(frame: list[Any]) -> None:
+            if frame[1] == "value" or (frame[1] == "after" and frame[0] == "}"):
+                self.emit_empty()
+            if frame[3]:
+                self.close()
+            frame[3] = False
+
+        def node_done(attached_colon: bool) -> None:
+            stack[-1][1] = "after" if stack[-1][1] == "item" else "done"
+            stack[-1][4] = attached_colon
+
+        def push(node_anchor: str | None) -> None:
+            is_map = self.peek() == "{"
+            self.open(["map" if is_map else "seq", node_anchor])
+            stack.append(["}" if is_map else "]", "item", 0, False, False])
+            self.pos += 1
+
+        push(anchor)
+        while True:
+            self.skip_to_content(in_flow=True)
+            if self.pos >= self.size:
+                self.fail("unclosed '[' or '{'")
+            ch = self.peek()
+            frame = stack[-1]
+            if ch in "]}":
+                if ch != frame[0]:
+                    self.fail(f"mismatched {ch!r}")
+                finish_item(frame)
+                self.close()
+                stack.pop()
+                self.pos += 1
+                if not stack:
+                    return self.line_start != first_line
+                node_done(True)
+            elif ch == ",":
+                if frame[1] == "item":
+                    self.fail("empty item in flow collection")
+                finish_item(frame)
+                frame[1] = "item"
+                self.pos += 1
+            elif ch == ":" and (self.peek(1) in " \t\n,[]{}" or (frame[1] == "after" and frame[4])):
+                if frame[1] != "after":
+                    self.fail("unexpected ':' in flow collection")
+                if frame[0] == "]":
+                    self.open(["map", None], frame[2])
+                    frame[3] = True
+                frame[1] = "value"
+                self.pos += 1
+            elif frame[1] not in ("item", "value"):
+                self.fail("expected ',' in flow collection")
+            elif frame[1] == "item" and self.at_indicator("?"):
+                self.pos += 1
+            else:
+                if frame[1] == "item":
+                    frame[2] = len(self.events)
+                node_anchor, tag = self.properties()
+                self.skip_to_content(in_flow=True)
+                ch = self.peek()
+                if (node_anchor is not None or tag is not None) and ch in ",]}":
+                    self.emit_empty(node_anchor, tag)
+                    node_done(False)
+                elif ch in "[{":
+                    push(node_anchor)
+                elif ch in "*\"'":
+                    self.alias_or_quoted(node_anchor, tag)
+                    node_done(ch != "*")
                 else:
-                    parts: list[str] = []
-                    for nlno, ntxt in nested_lines:
-                        ns = _strip_plain_comment(ntxt.lstrip(" \t"))
-                        if ": " in ns or ns.endswith(":"):
-                            raise SystemExit(f"{skill_md}:{nlno}: unquoted ':' in plain YAML scalar")
-                        if ns:
-                            parts.append(ns)
-                    val = " ".join(parts)
-        elif val_raw.startswith('"'):
-            decoded, end = _scan_double_quoted(val_raw, 0, skill_md, lineno, allow_eof=True)
-            if decoded is not None:
-                check_quoted_trailing(val_raw[end:], skill_md, lineno)
-                val = decoded
-                i += 1
-            else:
-                chunks = [val_raw]
-                i += 1
-                closed = False
-                while i < total:
-                    nxt = fm_lines[i]
-                    if nxt.strip() and nxt[0] not in (" ", "\t"):
-                        break
-                    chunks.append(nxt.lstrip(" \t"))
-                    joined = " ".join(chunks)
-                    decoded, end = _scan_double_quoted(joined, 0, skill_md, i + 2, allow_eof=True)
-                    i += 1
-                    if decoded is not None:
-                        check_quoted_trailing(joined[end:], skill_md, i + 1)
-                        val = decoded
-                        closed = True
-                        break
-                if not closed:
-                    raise SystemExit(f"{skill_md}:{lineno}: unterminated double-quoted string")
-        elif val_raw.startswith("'"):
-            decoded, end = _scan_single_quoted(val_raw, 0, skill_md, lineno, allow_eof=True)
-            if decoded is not None:
-                check_quoted_trailing(val_raw[end:], skill_md, lineno)
-                val = decoded
-                i += 1
-            else:
-                chunks = [val_raw]
-                i += 1
-                closed = False
-                while i < total:
-                    nxt = fm_lines[i]
-                    if nxt.strip() and nxt[0] not in (" ", "\t"):
-                        break
-                    chunks.append(nxt.lstrip(" \t"))
-                    joined = " ".join(chunks)
-                    decoded, end = _scan_single_quoted(joined, 0, skill_md, i + 2, allow_eof=True)
-                    i += 1
-                    if decoded is not None:
-                        check_quoted_trailing(joined[end:], skill_md, i + 1)
-                        val = decoded
-                        closed = True
-                        break
-                if not closed:
-                    raise SystemExit(f"{skill_md}:{lineno}: unterminated single-quoted string")
-        elif val_raw.startswith("[") or val_raw.startswith("{"):
-            flow_chunks = [val_raw]
-            i += 1
-            while i < total:
-                nxt = fm_lines[i]
-                if not nxt.strip() or nxt[0] in (" ", "\t"):
-                    flow_chunks.append(nxt)
-                    i += 1
-                    continue
-                break
-            val = _validate_flow_collection("\n".join(flow_chunks), skill_md, lineno)
-        else:
-            plain = _strip_plain_comment(val_raw)
-            if ": " in plain or plain.endswith(":"):
-                raise SystemExit(f"{skill_md}:{lineno}: unquoted ':' in plain YAML scalar")
-            parts = [plain] if plain else []
-            i += 1
-            while i < total:
-                nxt = fm_lines[i]
-                if not nxt.strip():
-                    i += 1
-                    continue
-                if nxt[0] in (" ", "\t"):
-                    cont = _strip_plain_comment(nxt.lstrip(" \t"))
-                    if ": " in cont or cont.endswith(":"):
-                        raise SystemExit(f"{skill_md}:{i + 2}: unquoted ':' in plain YAML scalar")
-                    if cont:
-                        parts.append(cont)
-                    i += 1
-                    continue
-                break
-            joined_plain = " ".join(parts)
-            low = joined_plain.lower()
-            if len(parts) == 1 and low in _YAML_BOOL_LITERALS:
-                val = low == "true"
-            elif len(parts) == 1 and low in _YAML_NULL_LITERALS:
-                val = None
-            else:
-                val = joined_plain
-
-        if anchor_name is not None:
-            anchors[anchor_name] = val
-        parsed[key] = val
-
-    return {"name": parsed.get("name"), "description": parsed.get("description")}
+                    self.check_plain_start("-")
+                    m = _YAML_FLOW_PLAIN_END_RE.search(self.text, self.pos)
+                    assert m is not None
+                    words = self.text[self.pos : m.start()].split()
+                    self.move_to(m.start())
+                    self.events.append(["scalar", node_anchor, tag, True, " ".join(words)])
+                    node_done(False)
 
 
-def parse_yaml_frontmatter(fm_lines: list[str], skill_md: Path) -> tuple[dict[str, Any], bool]:
-    """Parse YAML frontmatter strictly using PyYAML or Ruby Psych (libyaml).
+# Unquoted scalars that YAML 1.1 or 1.2 parsers load as something other than a string
+_YAML_NON_STRING_RE = re.compile(
+    r"""~?|null|Null|NULL
+    |yes|Yes|YES|no|No|NO|on|On|ON|off|Off|OFF|true|True|TRUE|false|False|FALSE
+    |[-+]?0b[01_]+|[-+]?0o[0-7_]+|[-+]?0x[0-9a-fA-F_]+
+    |[-+]?[0-9][0-9_]*(?::[0-5]?[0-9])+(?:\.[0-9_]*)?
+    |[-+]?(?:\.[0-9][0-9_]*|[0-9][0-9_]*(?:\.[0-9_]*)?)(?:[eE][-+]?[0-9]+)?
+    |[-+]?\.(?:inf|Inf|INF)|\.(?:nan|NaN|NAN)
+    |[0-9]{4}-[0-9]{1,2}-[0-9]{1,2}
+     (?:(?:[Tt]|[ \t]+)[0-9]{1,2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]*)?[ \t]*(?:Z|[-+][0-9]{1,2}(?::?[0-9]{2})?)?)?
+    """,
+    re.VERBOSE,
+)
 
-    Returns (fields, is_full_validation). When neither PyYAML nor Ruby is
-    available, runs basic stdlib syntax checks and sets is_full_validation=False.
+
+def _scalar_identity(tag: str | None, plain: bool, value: str) -> tuple[str, str]:
+    """Return ('str', value) for a string, or a pair naming its tag for any other scalar."""
+    if tag in ("!", "tag:yaml.org,2002:str") or (tag is None and not plain):
+        return "str", value
+    if tag is not None:
+        return tag, value
+    if value == "<<":
+        return "merge", value
+    return ("other", value) if _YAML_NON_STRING_RE.fullmatch(value) else ("str", value)
+
+
+def frontmatter_fields(events: Any) -> dict[str, str | None]:
+    """Check the events of a frontmatter document and return its top-level `name` and `description`.
+
+    Every parser goes through these checks, so which one is installed does not
+    change what counts as a duplicate key or a string. Non-string values come
+    back as None.
     """
-    fm_text = "\n".join(fm_lines)
+    fields: dict[str, str | None] = {}
+    anchors: dict[str, tuple[str, str] | None] = {}
+    # Each frame: keys seen (None for a sequence), whether a key comes next, the last key
+    stack: list[list[Any]] = []
+    documents = 0
+    for event in events:
+        kind = event[0]
+        if kind == "doc":
+            documents += 1
+            if documents > 1:
+                raise FrontmatterError("only one YAML document is allowed")
+            continue
+        if kind == "end":
+            stack.pop()
+            continue
+
+        identity: tuple[str, str] | None = None
+        if kind == "alias":
+            if event[1] not in anchors:
+                raise FrontmatterError(f"unknown alias '*{event[1]}'")
+            identity = anchors[event[1]]
+        else:
+            if kind == "scalar":
+                identity = _scalar_identity(*event[2:5])
+            if event[1] is not None:
+                anchors[event[1]] = identity
+
+        if not stack:
+            if kind != "map":
+                raise FrontmatterError("frontmatter must be a mapping")
+        elif stack[-1][0] is not None:
+            frame = stack[-1]
+            if frame[1]:
+                if identity is not None:
+                    if identity in frame[0]:
+                        raise FrontmatterError(f"duplicate key {identity[1]!r}")
+                    frame[0].add(identity)
+                frame[2] = identity
+            elif len(stack) == 1 and frame[2] in (("str", "name"), ("str", "description")):
+                fields[frame[2][1]] = identity[1] if identity and identity[0] == "str" else None
+            frame[1] = not frame[1]
+
+        if kind in ("map", "seq"):
+            stack.append([set() if kind == "map" else None, True, None])
+            if len(stack) > _YAML_MAX_DEPTH:
+                raise FrontmatterError("nested too deeply")
+    if not documents:
+        raise FrontmatterError("frontmatter must be a mapping")
+    return fields
+
+
+def parse_yaml_frontmatter(fm_lines: list[str], skill_md: Path) -> tuple[dict[str, str | None], bool]:
+    """Parse YAML frontmatter with PyYAML or Ruby Psych, or with the stdlib parser without them.
+
+    Returns (fields, is_full_validation), which is False for the stdlib parser.
+    """
+    # The first line stands in for the opening '---', so that line numbers match the file
+    text = "\n" + "\n".join(fm_lines)
     try:
-        import yaml  # type: ignore
-    except ImportError:
-        yaml = None
-
-    if yaml is not None:
-        class UniqueKeySafeLoader(yaml.SafeLoader):
-            def construct_mapping(self, node: Any, deep: bool = False) -> dict[Any, Any]:
-                if not isinstance(node, yaml.MappingNode):
-                    raise yaml.constructor.ConstructorError(
-                        None,
-                        None,
-                        f"expected a mapping node, but found {node.id}",
-                        node.start_mark,
-                    )
-                seen_explicit: set[Any] = set()
-                seen_merge = False
-                for key_node, _value_node in node.value:
-                    if key_node.tag == "tag:yaml.org,2002:merge":
-                        if seen_merge:
-                            raise yaml.constructor.ConstructorError(
-                                "while constructing a mapping",
-                                node.start_mark,
-                                "found duplicate merge key '<<'",
-                                key_node.start_mark,
-                            )
-                        seen_merge = True
-                        continue
-                    if key_node.tag == "tag:yaml.org,2002:value":
-                        key_node.tag = "tag:yaml.org,2002:str"
-                    key = self.construct_object(key_node, deep=deep)
-                    try:
-                        is_dup = key in seen_explicit
-                    except TypeError as exc:
-                        raise yaml.constructor.ConstructorError(
-                            "while constructing a mapping",
-                            node.start_mark,
-                            "found unhashable key",
-                            key_node.start_mark,
-                        ) from exc
-                    if is_dup:
-                        raise yaml.constructor.ConstructorError(
-                            "while constructing a mapping",
-                            node.start_mark,
-                            f"found duplicate key {key!r}",
-                            key_node.start_mark,
-                        )
-                    seen_explicit.add(key)
-                return super().construct_mapping(node, deep=deep)
-
-        try:
-            loaded = yaml.load(fm_text, Loader=UniqueKeySafeLoader)
-        except Exception as exc:
-            raise SystemExit(f"{skill_md}: invalid YAML frontmatter: {exc}")
-        if not isinstance(loaded, dict):
-            raise SystemExit(f"{skill_md}: YAML frontmatter must be a mapping")
-        return {"name": loaded.get("name"), "description": loaded.get("description")}, True
-
-    ruby_bin = shutil.which("ruby")
-    if ruby_bin:
-        res = subprocess.run(
-            [ruby_bin, "-e", RUBY_YAML_VALIDATOR],
-            input=fm_text,
-            capture_output=True,
-            text=True,
-            check=False,
+        events = _pyyaml_events(text)
+        if events is None:
+            events = _ruby_events(text)
+        if events is not None:
+            return frontmatter_fields(events), True
+        print(
+            f"Warning: neither PyYAML nor ruby is available; full YAML validation could not be completed on {skill_md} (basic checks only)",
+            file=sys.stderr,
         )
-        if res.returncode != 0:
-            err = (res.stderr or res.stdout).strip() or "invalid YAML frontmatter"
-            raise SystemExit(f"{skill_md}: invalid YAML frontmatter: {err}")
-        try:
-            parsed = json.loads(res.stdout)
-        except json.JSONDecodeError as exc:
-            raise SystemExit(f"{skill_md}: failed to decode YAML parser output: {exc}")
-        if not isinstance(parsed, dict):
-            raise SystemExit(f"{skill_md}: YAML frontmatter must be a mapping")
-        return parsed, True
-
-    print(
-        f"Warning: neither PyYAML nor ruby is available; full YAML validation could not be completed on {skill_md} (basic checks only)",
-        file=sys.stderr,
-    )
-    return _parse_yaml_frontmatter_fallback(fm_lines, skill_md), False
+        return frontmatter_fields(BasicYamlParser(text).parse()), False
+    except FrontmatterError as exc:
+        raise SystemExit(f"{skill_md}: invalid YAML frontmatter: {exc}")
 
 
 def cmd_validate_skill(args: argparse.Namespace) -> None:
@@ -1978,8 +2094,12 @@ def cmd_validate_skill(args: argparse.Namespace) -> None:
     if not skill_md.is_file():
         raise SystemExit(f"Missing SKILL.md in {target_dir}")
 
-    lines = skill_md.read_text(encoding="utf-8").splitlines()
-    if not lines or not re.match(r"^---[ \t]*$", lines[0]):
+    try:
+        # Not splitlines(), which also breaks lines at characters that YAML allows inside one
+        lines = skill_md.read_text(encoding="utf-8").split("\n")
+    except UnicodeDecodeError as exc:
+        raise SystemExit(f"{skill_md}: not valid UTF-8: {exc}")
+    if not re.match(r"^---[ \t]*$", lines[0]):
         raise SystemExit(f"{skill_md}: missing opening '---' YAML frontmatter delimiter")
     end_idx: int | None = None
     for idx, line in enumerate(lines[1:], start=1):
@@ -1997,7 +2117,7 @@ def cmd_validate_skill(args: argparse.Namespace) -> None:
     raw_desc = parsed.get("description")
     if not isinstance(raw_name, str) or not raw_name:
         raise SystemExit(f"{skill_md}: missing string 'name:' in frontmatter")
-    if not SKILL_NAME_RE.match(raw_name):
+    if not SKILL_NAME_RE.fullmatch(raw_name):
         raise SystemExit(f"{skill_md}: invalid skill name '{raw_name}' (expected ^[a-z0-9][a-z0-9-]*$)")
     expected = args.expect_name or target_dir.name
     if raw_name != expected:

@@ -39,6 +39,101 @@ for skill_dir in "$ROOT"/skills/*; do
   echo "  ok: skills/$dir_name"
 done
 
+# Every YAML parser behind validate-skill must reach the same verdict on the same frontmatter
+check_yaml_parsers() {
+  "$1" -B - "$GARAGE_PY" <<'PY'
+import importlib.util, sys, time
+from concurrent.futures import ThreadPoolExecutor
+
+spec = importlib.util.spec_from_file_location("garage", sys.argv[1])
+garage = importlib.util.module_from_spec(spec)
+sys.modules["garage"] = garage
+spec.loader.exec_module(garage)
+
+# Frontmatter after "name: x" -> expected description, None for a non-string one
+VALID = {
+    "description: a\nallowed-tools:\n- Read\n- \"Bash(git:*)\"": "a",
+    "description: a\nhooks:\n  PreToolUse:\n    - matcher: Bash\n      hooks:\n        - type: command": "a",
+    "description: a\nm:\n  k: |\n    \"unclosed\n    k: [x\nb: c": "a",
+    "description: a\nm:\n  k: [x,\n    y]\n  q: \"x\n    y\"": "a",
+    "description: a\nm: [\n  a,\n  b\n]": "a",
+    "description: a\nm: [it's, a\"b, http://a.b/c]": "a",
+    "description: a\nm: {a: [1, {b: c}], \"d\":1}": "a",
+    "description: a\nm:\n  k: &q 1\nb: *q": "a",
+    "description: a\n? k\n: v\na:b: x": "a",
+    "description: a\n1: b\n\"1\": c": "a",
+    "description: a\nd: 2020-13-45\nn: " + "9" * 5000: "a",
+    "description: a\nd: :symbol\ns: !!set {a, b}": "a",
+    "description: a\nm: {[a]: b}": "a",
+    "description: >-\n  a\n  b: c": "a",
+    "description: it's \"ok\" & a * b [c] {d} x#y": "a",
+    "description: &d text\nother: *d": "a",
+    "description: !!str 123": "a",
+    "description: '123'": "a",
+    "description: 1.2.3": "a",
+    "description: 123": None,
+    "description: 2020-01-01": None,
+    "description: yes": None,
+    "description: 0x1f": None,
+    "description: .inf": None,
+    "description: !!binary aGk=": None,
+    "description: !custom text": None,
+    "description: [a] #c": None,
+}
+INVALID = [
+    "description: - foo", "description: ? foo", "description: @foo", "description: `foo` bar",
+    "description: %foo", "description: ]foo", "description: |x", "description: a # c\n  b",
+    "description: a\n\tb", "description: |\n    a\n  b", "description: a\x01b", 'description: "\\U00110000"',
+    "description: a\nm:\n  a: 1\n   b: 2", "description: a\nm:\n    a: 1\n  b: 2",
+    "description: a\nm:\n  a: 1\n  a: 2", "description: a\nm:\n  a: b: c", "description: a\nm:\n  a: 1\n  junk",
+    "description: a\nm:\n  - [a\n  - b", 'description: a\nm:\n  - "a', "description: a\nm:\n\ta: 1",
+    "description: a\nm: [,a]", 'description: a\nm: ["a" "b"]', "description: a\nm: {a: 1, a: 2}",
+    "description: a\nm: [*.py]", "description: a\nm: [`a`]", "description: a\nargument-hint: [a] [b]",
+    "description: a\n...\nb: c", "description: a\nb: *missing", "description: a\n <<: x",
+    "description: a\nm:\n  <<: {a: 1}\n  <<: {b: 1}", "description: a\nm: " + "[" * 5000 + "]" * 5000,
+]
+
+PARSERS = {
+    "PyYAML": garage._pyyaml_events,
+    "Ruby": garage._ruby_events,
+    "stdlib": lambda text: garage.BasicYamlParser(text).parse(),
+}
+
+
+def verdict(job):
+    parser, source = job
+    try:
+        events = PARSERS[parser]("\nname: x\n" + source)
+        return "skipped" if events is None else garage.frontmatter_fields(events)
+    except garage.FrontmatterError:
+        return "invalid"
+
+
+jobs = [(parser, source) for source in [*VALID, *INVALID] for parser in PARSERS]
+failures = []
+with ThreadPoolExecutor(4) as pool:
+    for (parser, source), got in zip(jobs, pool.map(verdict, jobs)):
+        if got == "skipped":
+            continue
+        if source in VALID:
+            ok = got != "invalid" and got["name"] == "x" and bool(got["description"]) == bool(VALID[source])
+        else:
+            ok = got == "invalid"
+        if not ok:
+            failures.append(f"{parser}: {source[:80]!r} gave {str(got)[:120]}")
+
+# Each of these took time quadratic in its length, or recursed once per level
+start = time.monotonic()
+for source in ('d: "a\n' + "  x\n" * 30000 + '  "', "d: a" + " " * 200000 + "b", "d: a\n" + "\n" * 30000 + "e: b"):
+    if verdict(("stdlib", source)) == "invalid":
+        failures.append(f"stdlib: rejected {source[:20]!r}...")
+if time.monotonic() - start > 10:
+    failures.append("stdlib: parsing time is not linear in the frontmatter's length")
+if failures:
+    sys.exit("\n".join(["YAML parsers gave unexpected verdicts:", *failures]))
+PY
+}
+
 run_smoke_tests() {
   local py_bin="$1"
   local label="$2"
@@ -218,7 +313,7 @@ HOOK
     # Test validate-skill, sidecars, and skill-state
     "$py_bin" "$GARAGE_PY" validate-skill alpha >/dev/null
 
-    # Malformed frontmatter must fail validation across PyYAML, Ruby Psych (-S), and no-YAML/no-Ruby fallback
+    # Malformed frontmatter must fail validation across PyYAML, Ruby Psych (-E -S), and no-YAML/no-Ruby fallback
     local py_abs
     py_abs="$(command -v "$py_bin")"
     local bad_skill="$tmp_dir/bad-skill"
@@ -229,23 +324,12 @@ HOOK
         echo "Expected validate-skill to fail ($case_label), but it succeeded" >&2
         exit 1
       fi
-      if "$py_bin" -S "$GARAGE_PY" validate-skill "$bad_skill" >/dev/null 2>&1; then
-        echo "Expected validate-skill (-S) to fail ($case_label), but it succeeded" >&2
+      if "$py_bin" -E -S "$GARAGE_PY" validate-skill "$bad_skill" >/dev/null 2>&1; then
+        echo "Expected validate-skill (-E -S) to fail ($case_label), but it succeeded" >&2
         exit 1
       fi
-      if PATH="/nonexistent" "$py_abs" -S "$GARAGE_PY" validate-skill "$bad_skill" >/dev/null 2>&1; then
+      if PATH="/nonexistent" "$py_abs" -E -S "$GARAGE_PY" validate-skill "$bad_skill" >/dev/null 2>&1; then
         echo "Expected validate-skill (fallback) to fail ($case_label), but it succeeded" >&2
-        exit 1
-      fi
-    }
-    expect_strict_validate_fail() {
-      local case_label="$1"
-      if "$py_bin" "$GARAGE_PY" validate-skill "$bad_skill" >/dev/null 2>&1; then
-        echo "Expected validate-skill to fail ($case_label), but it succeeded" >&2
-        exit 1
-      fi
-      if "$py_bin" -S "$GARAGE_PY" validate-skill "$bad_skill" >/dev/null 2>&1; then
-        echo "Expected validate-skill (-S) to fail ($case_label), but it succeeded" >&2
         exit 1
       fi
     }
@@ -288,18 +372,18 @@ HOOK
     printf -- "---\nname: bad-skill\ndescription: 'text'#comment\n---\n" > "$bad_skill/SKILL.md"
     expect_validate_fail "single-quoted comment without space"
     printf -- '---\nname: bad-skill\ndescription: valid\ndefaults: &defaults {owner: example}\nmetadata:\n  <<: *defaults\n  owner: first\n  owner: second\n---\n' > "$bad_skill/SKILL.md"
-    expect_strict_validate_fail "duplicate explicit key alongside merge key"
+    expect_validate_fail "duplicate explicit key alongside merge key"
     printf -- '---\nname: bad-skill\ndescription: valid\ndefaults: &defaults {owner: a, owner: b}\nmetadata:\n  <<: *defaults\n---\n' > "$bad_skill/SKILL.md"
-    expect_strict_validate_fail "duplicate key inside merged anchor target"
+    expect_validate_fail "duplicate key inside merged anchor target"
     printf -- '---\nname: bad-skill\ndescription: valid\nk1: &k foo\n*k: 1\nfoo: 2\n---\n' > "$bad_skill/SKILL.md"
-    expect_strict_validate_fail "duplicate key via YAML alias"
+    expect_validate_fail "duplicate key via YAML alias"
 
-    # Valid external YAML frontmatter constructs must pass across PyYAML, Ruby Psych (-S), and fallback (reporting partial:)
+    # Valid external YAML frontmatter constructs must pass across PyYAML, Ruby Psych (-E -S), and fallback (reporting partial:)
     expect_validate_pass() {
       "$py_bin" "$GARAGE_PY" validate-skill "$bad_skill" >/dev/null
-      "$py_bin" -S "$GARAGE_PY" validate-skill "$bad_skill" >/dev/null
+      "$py_bin" -E -S "$GARAGE_PY" validate-skill "$bad_skill" >/dev/null
       local fb_out
-      fb_out="$(PATH="/nonexistent" "$py_abs" -S "$GARAGE_PY" validate-skill "$bad_skill" 2>/dev/null)"
+      fb_out="$(PATH="/nonexistent" "$py_abs" -E -S "$GARAGE_PY" validate-skill "$bad_skill" 2>/dev/null)"
       echo "$fb_out" | grep -q "^partial:"
     }
     printf -- '---\nname: bad-skill # trailing comment\ndescription: valid plain value # inline comment\n---\n' > "$bad_skill/SKILL.md"
@@ -328,6 +412,26 @@ HOOK
     expect_validate_pass
     printf -- '---\nname: bad-skill\ndescription: valid\ndefaults: &defaults {owner: example}\nmetadata:\n  <<: *defaults\n  owner: override\n---\n' > "$bad_skill/SKILL.md"
     expect_validate_pass
+
+    printf -- '---\nname: bad-skill\ndescription: "line separator\xe2\x80\xa8inside"\n---\n' > "$bad_skill/SKILL.md"
+    expect_validate_pass
+
+    # A ruby that cannot run (a version-manager shim) must not make valid frontmatter fail
+    mkdir -p "$tmp_dir/shim"
+    printf '#!/bin/sh\necho "No version is set for command ruby" >&2\nexit 126\n' > "$tmp_dir/shim/ruby"
+    chmod +x "$tmp_dir/shim/ruby"
+    PATH="$tmp_dir/shim" "$py_abs" -E -S "$GARAGE_PY" validate-skill "$bad_skill" 2>/dev/null | grep -q "^partial:"
+    # A trailing newline in the name, and a file that is not UTF-8
+    printf -- '---\nname: "bad-skill\\n"\ndescription: ok\n---\n' > "$bad_skill/SKILL.md"
+    if "$py_bin" "$GARAGE_PY" validate-skill "$bad_skill" --expect-name $'bad-skill\n' >/dev/null 2>&1; then
+      echo "Expected validate-skill to reject a name ending in a newline" >&2
+      exit 1
+    fi
+    printf -- '---\nname: bad-skill\ndescription: caf\xe9\n---\n' > "$bad_skill/SKILL.md"
+    local utf8_out
+    utf8_out="$("$py_bin" "$GARAGE_PY" validate-skill "$bad_skill" 2>&1 || true)"
+    echo "$utf8_out" | grep -q "not valid UTF-8"
+    check_yaml_parsers "$py_bin"
 
     mkdir -p "$fake_garage/skills/alpha/agents"
     echo "interface: {}" > "$fake_garage/skills/alpha/agents/openai.yaml"
