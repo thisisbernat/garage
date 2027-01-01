@@ -190,6 +190,12 @@ EOF
       echo "Expected multiline 'name:' value to fail check-frontmatter" >&2
       exit 1
     fi
+    mkdir -p "$tmp_dir/bad-nospace"
+    printf -- '---\nname:bad-nospace\ndescription: "Not a YAML mapping key."\n---\n' > "$tmp_dir/bad-nospace/SKILL.md"
+    if "${cmd[@]}" check-frontmatter "$tmp_dir/bad-nospace" >/dev/null 2>&1; then
+      echo "Expected 'name:' without a following space to fail check-frontmatter" >&2
+      exit 1
+    fi
     mkdir -p "$tmp_dir/folded-ok" "$tmp_dir/literal-ok" "$tmp_dir/folded-mismatch" "$tmp_dir/folded-clip"
     cat > "$tmp_dir/folded-ok/SKILL.md" <<'EOF'
 ---
@@ -597,6 +603,61 @@ for label, line, expected in cases:
     assert dt < 1.0, f"{label}: too slow ({dt:.3f}s)"
 print("  ok: uv run pointer scanner finds the expected scripts and stays linear")
 PY
+
+if command -v node >/dev/null 2>&1; then
+  echo "==> Checking that opencode/index.mjs and check-frontmatter read the same frontmatter"
+  PARITY_TMP="$(mktemp -d)"
+  mkdir -p "$PARITY_TMP/opencode"
+  cp "$ROOT/opencode/index.mjs" "$PARITY_TMP/opencode/index.mjs"
+  python3 -B - "$GARAGE_PY" "$PARITY_TMP" "$ROOT/skills" <<'PY'
+import importlib.util, json, re, subprocess, sys
+from pathlib import Path
+
+spec = importlib.util.spec_from_file_location("garage", Path(sys.argv[1]))
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+tmp, repo_skills = Path(sys.argv[2]), Path(sys.argv[3])
+
+# Raw text after "name:"; each must give the same name on both sides, or none on both.
+raws = [
+    " foo", "  foo  ", "\tfoo", "foo", "", " # note", " foo # note", " foo#bar", ' "a#b" # note', " 'it''s'",
+    ' "\\u0066oo"', ' "\\x66oo"', ' "\\ud800"', ' "\\q"', ' "open', " 'open", ' "a" b',
+    " foo\u0085", " \ufefffoo", " foo\u2028bar", " foo\x0c",
+]
+for i, raw in enumerate(raws):
+    skill = tmp / "skills" / f"case-{i:02d}"
+    skill.mkdir(parents=True)
+    (skill / "SKILL.md").write_text(f"---\nname:{raw}\n---\nBody\n", encoding="utf-8")
+# The repository's own skills: every field on one line, as index.mjs needs, and read the same.
+for skill_md in sorted(repo_skills.glob("*/SKILL.md")):
+    front = skill_md.read_text(encoding="utf-8").split("\n---\n", 1)[0].split("\n")[1:]
+    for line in front:
+        assert re.match(r"^[A-Za-z0-9_-]+: [^|>\s]", line), f"{skill_md}: not a single-line field: {line!r}"
+
+js = (
+    "const { default: plugin } = await import(process.argv[1]);"
+    "const out = {};"
+    "await plugin.setup({ skill: { transform: async (fn) => fn({ add: (r) => { out[r.path] = r.id; } }) } });"
+    "console.log(JSON.stringify(out));"
+)
+run = subprocess.run(
+    ["node", "--input-type=module", "-e", js, (tmp / "opencode" / "index.mjs").as_uri()],
+    check=True, stdout=subprocess.PIPE, universal_newlines=True, encoding="utf-8",
+)
+registered = {Path(path).parent.name: name[len("garage:"):] for path, name in json.loads(run.stdout).items()}
+for i, raw in enumerate(raws):
+    dir_name = f"case-{i:02d}"
+    checked = mod._parse_yaml_scalar(raw) if raw[:1] in ("", " ", "\t") else ""
+    # index.mjs falls back to the directory name when it reads no name.
+    assert registered[dir_name] == (checked or dir_name), (
+        f"name:{raw!r}: index.mjs registers {registered[dir_name]!r}, check-frontmatter reads {checked!r}"
+    )
+print(f"  ok: both parsers agree on {len(raws)} names, and repository frontmatter is single-line")
+PY
+  rm -rf "$PARITY_TMP"
+else
+  echo "==> Skipping frontmatter parser comparison (node not on PATH)"
+fi
 
 if command -v claude >/dev/null 2>&1; then
   echo "==> Validating Claude Code plugin & marketplace"

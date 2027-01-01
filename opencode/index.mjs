@@ -28,7 +28,7 @@ const YAML_SIMPLE_ESCAPES = {
 const YAML_HEX_ESCAPES = { x: 2, u: 4, U: 8 };
 
 function parseYamlScalar(raw) {
-  const s = raw.trim();
+  const s = raw.replace(/^[ \t]+|[ \t]+$/g, "");
   if (!s || s.startsWith("#")) return "";
   if (s[0] === "'") {
     let out = "";
@@ -93,7 +93,7 @@ function parseFrontmatter(content) {
   if (!match) return {};
   const result = {};
   for (const line of match[1].split(/\r?\n/)) {
-    const kv = line.match(/^([a-zA-Z0-9_-]+):\s*(.*)$/);
+    const kv = line.match(/^([a-zA-Z0-9_-]+):(?=[ \t]|$)([^]*)$/);
     if (!kv) continue;
     result[kv[1]] = parseYamlScalar(kv[2]);
   }

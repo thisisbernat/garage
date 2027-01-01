@@ -1332,7 +1332,7 @@ def _parse_yaml_block_scalar(
 
 
 def _parse_yaml_scalar(raw: str) -> str:
-    s = raw.strip()
+    s = raw.strip(" \t")
     if not s or s.startswith("#"):
         return ""
     if s[0] == "'":
@@ -1405,7 +1405,8 @@ def cmd_check_frontmatter(args: argparse.Namespace) -> None:
     skill_md = target / "SKILL.md" if target.is_dir() else target
     if not skill_md.is_file():
         raise SystemExit(f"Not found: {skill_md}")
-    lines = skill_md.read_text(encoding="utf-8").splitlines()
+    # Not splitlines(): YAML and opencode/index.mjs break lines on newlines only.
+    lines = skill_md.read_text(encoding="utf-8").split("\n")
     if not lines or lines[0] != "---":
         raise SystemExit(f"{skill_md}: missing opening '---' YAML frontmatter delimiter")
     end_idx = None
@@ -1419,7 +1420,7 @@ def cmd_check_frontmatter(args: argparse.Namespace) -> None:
     idx = 1
     while idx < end_idx:
         line = lines[idx]
-        if line.startswith("name:"):
+        if line.startswith(("name: ", "name:\t")) or line == "name:":
             if fm_name is not None:
                 raise SystemExit(f"{skill_md}: duplicate 'name:' field in frontmatter")
             raw_val = line.split(":", 1)[1]
