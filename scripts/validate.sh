@@ -263,10 +263,60 @@ HOOK
       echo "Expected commit --path to exclude pre-staged unrelated scripts/helper.sh" >&2
       exit 1
     fi
+    git -C "$fake_garage" diff --cached --name-only | grep -qxF "scripts/helper.sh"
     rm "$fake_garage/skills/alpha/notes,examples.md"
     "$py_bin" "$GARAGE_PY" commit "cleanup: comma filename" --path "skills/alpha/notes,examples.md" >/dev/null
     "$py_bin" "$GARAGE_PY" commit "edit: local changes to scripts" --paths "scripts" >/dev/null
     git -C "$fake_garage" show --name-only --pretty="" HEAD | grep -q "^scripts/helper.sh$"
+
+    # --path takes the name as written, not as a glob that also matches a sibling
+    echo "literal" > "$fake_garage/skills/alpha/n[1].md"
+    echo "sibling" > "$fake_garage/skills/alpha/n1.md"
+    "$py_bin" "$GARAGE_PY" commit "edit: bracket filename" --path "skills/alpha/n[1].md" >/dev/null
+    [ "$(git -C "$fake_garage" show --name-only --pretty="" HEAD)" = "skills/alpha/n[1].md" ]
+    rm "$fake_garage/skills/alpha/n[1].md" "$fake_garage/skills/alpha/n1.md"
+    "$py_bin" "$GARAGE_PY" commit "cleanup: bracket filename" >/dev/null
+
+    # A failed index refresh must name the commit and say how to recover
+    printf '#!/bin/sh\n: > "$(git rev-parse --git-dir)/index.lock"\n' > "$fake_garage/.git/hooks/post-commit"
+    chmod +x "$fake_garage/.git/hooks/post-commit"
+    cp "$fake_garage/skills/alpha/SKILL.md" "$tmp_dir/alpha-before.md"
+    echo "lock tweak" >> "$fake_garage/skills/alpha/SKILL.md"
+    local lock_out
+    if lock_out="$("$py_bin" "$GARAGE_PY" checkpoint alpha 2>&1)"; then
+      echo "Expected checkpoint to report the locked index" >&2
+      exit 1
+    fi
+    echo "$lock_out" | grep -q "^Committed $(git -C "$fake_garage" rev-parse --short HEAD), but"
+    rm "$fake_garage/.git/hooks/post-commit" "$fake_garage/.git/index.lock"
+    eval "${lock_out##*then run: }"
+    [ -z "$(git -C "$fake_garage" status --porcelain)" ]
+    cp "$tmp_dir/alpha-before.md" "$fake_garage/skills/alpha/SKILL.md"
+    "$py_bin" "$GARAGE_PY" commit "cleanup: lock tweak" >/dev/null
+
+    # A scoped commit during a merge would conclude it without the other side's changes
+    local merge_garage="$tmp_dir/merge-garage"
+    (
+      export GARAGE_HOME="$merge_garage"
+      git_m() { git -C "$merge_garage" -c user.name=t -c user.email=t@example.com "$@"; }
+      "$py_bin" "$GARAGE_PY" init >/dev/null
+      mkdir -p "$merge_garage/skills/one"
+      echo "one" > "$merge_garage/skills/one/SKILL.md"
+      "$py_bin" "$GARAGE_PY" commit "park: one" >/dev/null
+      git_m switch -qc other
+      echo "theirs" > "$merge_garage/skills/one/theirs.md"
+      "$py_bin" "$GARAGE_PY" commit "edit: theirs" >/dev/null
+      git_m switch -q -
+      git_m merge -q --no-ff --no-commit other >/dev/null 2>&1
+      echo "tweak" >> "$merge_garage/skills/one/SKILL.md"
+      merge_head="$(git_m rev-parse HEAD)"
+      if "$py_bin" "$GARAGE_PY" checkpoint one >/dev/null 2>&1; then
+        echo "Expected checkpoint to refuse during a merge" >&2
+        exit 1
+      fi
+      [ "$(git_m rev-parse HEAD)" = "$merge_head" ]
+      git_m rev-parse -q --verify MERGE_HEAD >/dev/null
+    )
 
     # Test user + project wiring with --exclude (and confirm git status stays clean!)
     "$py_bin" "$GARAGE_PY" wire alpha --scope user --harness all >/dev/null

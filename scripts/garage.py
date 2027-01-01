@@ -6,6 +6,7 @@ import argparse
 import json
 import os
 import re
+import shlex
 import shutil
 import stat
 import subprocess
@@ -219,14 +220,26 @@ def _git_identity_args(directory: Path) -> list[str]:
     return extra
 
 
-def git_commit_with_fallback(
-    directory: Path, message: str, paths: list[str] | None = None
-) -> subprocess.CompletedProcess[str]:
-    extra = _git_identity_args(directory)
-    cmd = [*extra, "commit", "-m", message]
-    if paths:
-        cmd.extend(["--only", "--", *paths])
-    return git_run(directory, cmd)
+def git_commit_with_fallback(directory: Path, message: str) -> subprocess.CompletedProcess[str]:
+    return git_run(directory, [*_git_identity_args(directory), "commit", "-m", message])
+
+
+def literal_pathspec(path: str) -> str:
+    """Make git match a path as written, so that `n[1].md` does not also match `n1.md`."""
+    return f":(literal){path}"
+
+
+def refuse_commit_mid_operation(directory: Path) -> None:
+    """Exit if a merge, cherry-pick, or revert is unfinished.
+
+    A commit made from HEAD plus a few paths would conclude it while dropping
+    every other change it brings in.
+    """
+    for ref, operation in (("MERGE_HEAD", "merge"), ("CHERRY_PICK_HEAD", "cherry-pick"), ("REVERT_HEAD", "revert")):
+        if git_run(directory, ["rev-parse", "--quiet", "--verify", ref]).returncode == 0:
+            raise SystemExit(f"Cannot commit only some paths during a {operation}: finish or abort it in {directory} first")
+    if git_run(directory, ["ls-files", "--unmerged"]).stdout.strip():
+        raise SystemExit(f"Cannot commit only some paths with unresolved git conflicts: resolve them in {directory} first")
 
 
 def git_commit_scoped_paths(directory: Path, message: str, paths: list[str]) -> str | None:
@@ -237,6 +250,7 @@ def git_commit_scoped_paths(directory: Path, message: str, paths: list[str]) -> 
     staged entries in the repository's real index untouched. Returns the short
     commit SHA, or None if `paths` have no changes relative to HEAD.
     """
+    refuse_commit_mid_operation(directory)
     head_res = git_run(directory, ["rev-parse", "--verify", "HEAD"])
     has_head = head_res.returncode == 0
     head_sha = head_res.stdout.strip() if has_head else ""
@@ -274,7 +288,11 @@ def git_commit_scoped_paths(directory: Path, message: str, paths: list[str]) -> 
         # Refresh only the committed paths in the real index without disturbing other staged files
         rst = git_run(directory, ["reset", "-q", "HEAD", "--", *paths])
         if rst.returncode != 0:
-            raise SystemExit(f"git reset failed after commit {new_sha}: {rst.stderr.strip()}")
+            recovery = shlex.join(["git", "-C", str(directory), "reset", "-q", "HEAD", "--", *paths])
+            raise SystemExit(
+                f"Committed {new_sha}, but the index could not be refreshed: {rst.stderr.strip()}\n"
+                f"The index still holds the old version of those paths. Fix the cause, then run: {recovery}"
+            )
         return new_sha
     finally:
         if os.path.exists(tmp_index_path):
@@ -356,7 +374,7 @@ def cmd_commit(args: argparse.Namespace) -> None:
 
     ensure_garage_gitignore(home)
     if args.exact_paths or args.paths:
-        paths: list[str] = [p for p in args.exact_paths if p]
+        paths: list[str] = [literal_pathspec(p) for p in args.exact_paths if p]
         paths.extend(p.strip() for raw in args.paths for p in raw.split(",") if p.strip())
         if not paths:
             raise SystemExit("No non-empty paths provided to --path/--paths")
@@ -394,7 +412,7 @@ def cmd_checkpoint(args: argparse.Namespace) -> None:
         return
 
     msg = args.message or f"edit: local changes to {args.skill}"
-    sha = git_commit_scoped_paths(home, msg, [target])
+    sha = git_commit_scoped_paths(home, msg, [literal_pathspec(target)])
     if sha is None:
         return
     print(f"checkpoint      {sha}  {msg}")
