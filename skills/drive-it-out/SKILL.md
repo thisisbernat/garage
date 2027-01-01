@@ -1,7 +1,7 @@
 ---
 name: drive-it-out
 argument-hint: "<skill> [destination-dir] [--as <new-name>]"
-description: "Drive a settled parked skill out of ~/.garage into a permanent home (a target plugin's skills/, a project's committed .claude/skills/, .agents/skills/, or .opencode/skills/, or a permanent user skills directory): cut it loose from upstream, bring its license and any shared files inside the skill, fix broken shell pointers, tune it for its target harness(es), update callers, and remove the garage copy and symlinks. Use when a parked skill has been tried long enough to keep permanently, or when asked to graduate or drive a skill out of the garage."
+description: "Drives a parked skill out of ~/.garage into a permanent plugin, project, or user skills home, bundling its license and shared files. Use when keeping a skill permanently, or asked to graduate or drive it out."
 ---
 
 # Drive it out
@@ -52,10 +52,10 @@ Check that `<destination-dir>/<final-name>` does not already exist as a real (no
 
 ## 2. Detect adaptations and inspect the body
 
-Run `tune-it` (`<this-skill-base-dir>/../tune-it/SKILL.md`) with `--detect` for the chosen target harness(es) — and `--forge gitlab` if selected in step 1 — against `$GARAGE/skills/<skill>`. Review:
+Read `tune-it` (`<this-skill-base-dir>/../tune-it/SKILL.md` and the reference for each axis it runs) and run it in `--detect` mode for the chosen target harness(es) — and `--forge gitlab` if selected in step 1 — against `$GARAGE/skills/<skill>`. Review:
 - Any foreign harness features or forge assumptions to adapt in step 3.
 - Any foreign sidecars unused by the chosen target harness(es) to remove in step 3.
-- Any `shellPointers` recorded on the entry (or run `python3 "$GARAGE_PY" shell-pointers "<skill>"`) to fix in step 3 so commands resolve relative to the skill's own directory rather than the user's working directory.
+- Any hit from `python3 "$GARAGE_PY" shell-pointers "<skill>"` (run it even when the entry records none, since later edits can change them) to fix in step 3 so commands resolve relative to the skill's own directory rather than the user's working directory.
 
 ## 3. Write the driven-out copy
 
@@ -73,10 +73,16 @@ If `<destination-dir>/<final-name>` is a garage symlink for `<skill>`, unwire th
    - If `license` is `unstated`, warn clearly if the destination is a public repository or published plugin (mentioning `licenseDeclared`/`licenseDeclaredIn` if recorded).
 4. **Copy shared files (do not move them)**:
    - If the skill uses a shared directory under `$GARAGE/<shared-dir>`, copy `$GARAGE/<shared-dir>` whole into `<destination-dir>/<final-name>/<shared-dir>` and update the escaping `../..` pointers inside `<destination-dir>/<final-name>/` to point to the local copy. Leave `$GARAGE/<shared-dir>` intact for any remaining group members until step 5 checks whether any remain.
-5. **Fix shell pointers**: Anchor any broken relative script invocations from `shellPointers` so they resolve reliably from the skill's base directory.
+5. **Fix shell pointers**: Anchor any broken relative script invocations step 2 found so they resolve reliably from the skill's base directory.
 6. **Tune for target harness(es) and forge**: Run `tune-it` on `<destination-dir>/<final-name>` with the chosen `--for` and/or `--forge gitlab` flags if step 2 found findings, and run `tune-it --remove` if step 2 found unused foreign sidecars.
 
-Validate that `<destination-dir>/<final-name>/SKILL.md` frontmatter parses cleanly and `name:` equals `<final-name>`.
+Validate the driven-out copy before continuing:
+
+```sh
+python3 "$GARAGE_PY" validate-skill "<destination-dir>/<final-name>" --expect-name "<final-name>"
+```
+
+If validation fails, fix the frontmatter issue and re-run until it exits 0.
 
 ## 4. Check callers and confirm garage removal
 
@@ -90,7 +96,7 @@ Filter out hits inside `$GARAGE/skills/<skill>/` itself.
 
 Present the driven-out copy summary (destination path, files added/modified, license placement, adaptations applied) and any parked callers found in `$GARAGE`. Ask the user to confirm:
 - Remove the parked copy and all remaining symlinks from `$GARAGE`?
-- If parked callers exist: for each caller, either rewrite its mentions to the driven-out skill name/prefix (which marks that caller `forked`), or keep the parked copy in `$GARAGE` for that caller (in which case step 5 leaves the garage copy in place!).
+- If parked callers exist: for each caller, either rewrite its mentions to the driven-out skill name/prefix (which marks that caller `forked`), or keep the parked copy in `$GARAGE` for that caller (in which case step 5 leaves the garage copy in place).
 
 If the user cancels here, note that deleting `<destination-dir>/<final-name>` cleanly undoes the entire run.
 
@@ -100,7 +106,7 @@ If the user cancels here, note that deleting `<destination-dir>/<final-name>` cl
    ```sh
    python3 "$GARAGE_PY" rewrite-mentions --new "<final-name>" --dir "<destination-dir>/<final-name>" [--prefix "<target-plugin>"]
    ```
-   Set `state` to `"forked"` on any parked caller (or `sharedFiles` record) whose files were rewritten.
+   Set `state` to `"forked"` on any parked caller (or `sharedFiles` record) whose files were rewritten, and update each rewritten caller's `shellPointers` from `python3 "$GARAGE_PY" shell-pointers "<caller>"`.
 2. Unless the user chose to keep the parked copy for a remaining caller:
    - Unwire all remaining symlinks for `<skill>` (run it even when none are left, since it also clears the skill's records in `pruned.json`):
      ```sh
@@ -120,7 +126,7 @@ If the user cancels here, note that deleting `<destination-dir>/<final-name>` cl
 
 ## 6. Report
 
-Report four things clearly:
+Report:
 1. **Where it landed**: `<destination-dir>/<final-name>`, final name, target harness(es), and adaptations/fixes applied.
 2. **License & provenance pin**: where the license landed (and any change notice added), plus the original pin (`url`, `path`, `ref`, `sha`, and any `forge` or `licenseDeclared`) printed cleanly so the user can paste it into their git commit message now that the garage record is gone.
 3. **Garage cleanup**: symlinks removed, callers rewritten (and marked `forked`), and any pruned license or shared directory — or why the parked copy was kept.

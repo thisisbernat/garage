@@ -39,6 +39,101 @@ for skill_dir in "$ROOT"/skills/*; do
   echo "  ok: skills/$dir_name"
 done
 
+# Every YAML parser behind validate-skill must reach the same verdict on the same frontmatter
+check_yaml_parsers() {
+  "$1" -B - "$GARAGE_PY" <<'PY'
+import importlib.util, sys, time
+from concurrent.futures import ThreadPoolExecutor
+
+spec = importlib.util.spec_from_file_location("garage", sys.argv[1])
+garage = importlib.util.module_from_spec(spec)
+sys.modules["garage"] = garage
+spec.loader.exec_module(garage)
+
+# Frontmatter after "name: x" -> expected description, None for a non-string one
+VALID = {
+    "description: a\nallowed-tools:\n- Read\n- \"Bash(git:*)\"": "a",
+    "description: a\nhooks:\n  PreToolUse:\n    - matcher: Bash\n      hooks:\n        - type: command": "a",
+    "description: a\nm:\n  k: |\n    \"unclosed\n    k: [x\nb: c": "a",
+    "description: a\nm:\n  k: [x,\n    y]\n  q: \"x\n    y\"": "a",
+    "description: a\nm: [\n  a,\n  b\n]": "a",
+    "description: a\nm: [it's, a\"b, http://a.b/c]": "a",
+    "description: a\nm: {a: [1, {b: c}], \"d\":1}": "a",
+    "description: a\nm:\n  k: &q 1\nb: *q": "a",
+    "description: a\n? k\n: v\na:b: x": "a",
+    "description: a\n1: b\n\"1\": c": "a",
+    "description: a\nd: 2020-13-45\nn: " + "9" * 5000: "a",
+    "description: a\nd: :symbol\ns: !!set {a, b}": "a",
+    "description: a\nm: {[a]: b}": "a",
+    "description: >-\n  a\n  b: c": "a",
+    "description: it's \"ok\" & a * b [c] {d} x#y": "a",
+    "description: &d text\nother: *d": "a",
+    "description: !!str 123": "a",
+    "description: '123'": "a",
+    "description: 1.2.3": "a",
+    "description: 123": None,
+    "description: 2020-01-01": None,
+    "description: yes": None,
+    "description: 0x1f": None,
+    "description: .inf": None,
+    "description: !!binary aGk=": None,
+    "description: !custom text": None,
+    "description: [a] #c": None,
+}
+INVALID = [
+    "description: - foo", "description: ? foo", "description: @foo", "description: `foo` bar",
+    "description: %foo", "description: ]foo", "description: |x", "description: a # c\n  b",
+    "description: a\n\tb", "description: |\n    a\n  b", "description: a\x01b", 'description: "\\U00110000"',
+    "description: a\nm:\n  a: 1\n   b: 2", "description: a\nm:\n    a: 1\n  b: 2",
+    "description: a\nm:\n  a: 1\n  a: 2", "description: a\nm:\n  a: b: c", "description: a\nm:\n  a: 1\n  junk",
+    "description: a\nm:\n  - [a\n  - b", 'description: a\nm:\n  - "a', "description: a\nm:\n\ta: 1",
+    "description: a\nm: [,a]", 'description: a\nm: ["a" "b"]', "description: a\nm: {a: 1, a: 2}",
+    "description: a\nm: [*.py]", "description: a\nm: [`a`]", "description: a\nargument-hint: [a] [b]",
+    "description: a\n...\nb: c", "description: a\nb: *missing", "description: a\n <<: x",
+    "description: a\nm:\n  <<: {a: 1}\n  <<: {b: 1}", "description: a\nm: " + "[" * 5000 + "]" * 5000,
+]
+
+PARSERS = {
+    "PyYAML": garage._pyyaml_events,
+    "Ruby": garage._ruby_events,
+    "stdlib": lambda text: garage.BasicYamlParser(text).parse(),
+}
+
+
+def verdict(job):
+    parser, source = job
+    try:
+        events = PARSERS[parser]("\nname: x\n" + source)
+        return "skipped" if events is None else garage.frontmatter_fields(events)
+    except garage.FrontmatterError:
+        return "invalid"
+
+
+jobs = [(parser, source) for source in [*VALID, *INVALID] for parser in PARSERS]
+failures = []
+with ThreadPoolExecutor(4) as pool:
+    for (parser, source), got in zip(jobs, pool.map(verdict, jobs)):
+        if got == "skipped":
+            continue
+        if source in VALID:
+            ok = got != "invalid" and got["name"] == "x" and bool(got["description"]) == bool(VALID[source])
+        else:
+            ok = got == "invalid"
+        if not ok:
+            failures.append(f"{parser}: {source[:80]!r} gave {str(got)[:120]}")
+
+# Each of these took time quadratic in its length, or recursed once per level
+start = time.monotonic()
+for source in ('d: "a\n' + "  x\n" * 30000 + '  "', "d: a" + " " * 200000 + "b", "d: a\n" + "\n" * 30000 + "e: b"):
+    if verdict(("stdlib", source)) == "invalid":
+        failures.append(f"stdlib: rejected {source[:20]!r}...")
+if time.monotonic() - start > 10:
+    failures.append("stdlib: parsing time is not linear in the frontmatter's length")
+if failures:
+    sys.exit("\n".join(["YAML parsers gave unexpected verdicts:", *failures]))
+PY
+}
+
 run_smoke_tests() {
   local py_bin="$1"
   local label="$2"
@@ -129,9 +224,100 @@ EOF
 
     # Test commit + checkpoint + history + wiring.json gitignore isolation
     "$py_bin" "$GARAGE_PY" commit "park: alpha and beta" >/dev/null
+    # Rejecting pre-commit hook must block both checkpoint and scoped commit
+    cat > "$fake_garage/.git/hooks/pre-commit" <<'HOOK'
+#!/bin/sh
+echo "blocked by pre-commit" >&2
+exit 1
+HOOK
+    chmod +x "$fake_garage/.git/hooks/pre-commit"
+    local pre_hook_head
+    pre_hook_head="$(git -C "$fake_garage" rev-parse HEAD)"
+    echo "staged shared edit" >> "$fake_garage/scripts/helper.sh"
+    git -C "$fake_garage" add scripts/helper.sh
     echo "local tweak" >> "$fake_garage/skills/alpha/SKILL.md"
+    if "$py_bin" "$GARAGE_PY" checkpoint alpha >/dev/null 2>&1; then
+      echo "Expected checkpoint to fail when pre-commit hook rejects" >&2
+      exit 1
+    fi
+    [ "$(git -C "$fake_garage" rev-parse HEAD)" = "$pre_hook_head" ]
+    if "$py_bin" "$GARAGE_PY" commit "edit: local changes to scripts" --path "scripts" >/dev/null 2>&1; then
+      echo "Expected commit --path to fail when pre-commit hook rejects" >&2
+      exit 1
+    fi
+    [ "$(git -C "$fake_garage" rev-parse HEAD)" = "$pre_hook_head" ]
+    rm "$fake_garage/.git/hooks/pre-commit"
+
+    # Pre-staged unrelated file must NOT be swept into checkpoint or commit --path/--paths
     "$py_bin" "$GARAGE_PY" checkpoint alpha >/dev/null
     "$py_bin" "$GARAGE_PY" history alpha | grep -q "edit: local changes to alpha"
+    if git -C "$fake_garage" show --name-only --pretty="" HEAD | grep -q "^scripts/helper.sh$"; then
+      echo "Expected checkpoint to exclude pre-staged unrelated scripts/helper.sh" >&2
+      exit 1
+    fi
+    # Repeatable --path preserves commas in filenames without sweeping pre-staged unrelated files
+    echo "comma notes" > "$fake_garage/skills/alpha/notes,examples.md"
+    "$py_bin" "$GARAGE_PY" commit "edit: comma filename" --path "skills/alpha/notes,examples.md" >/dev/null
+    git -C "$fake_garage" show --name-only --pretty="" HEAD | grep -qxF "skills/alpha/notes,examples.md"
+    if git -C "$fake_garage" show --name-only --pretty="" HEAD | grep -q "^scripts/helper.sh$"; then
+      echo "Expected commit --path to exclude pre-staged unrelated scripts/helper.sh" >&2
+      exit 1
+    fi
+    git -C "$fake_garage" diff --cached --name-only | grep -qxF "scripts/helper.sh"
+    rm "$fake_garage/skills/alpha/notes,examples.md"
+    "$py_bin" "$GARAGE_PY" commit "cleanup: comma filename" --path "skills/alpha/notes,examples.md" >/dev/null
+    "$py_bin" "$GARAGE_PY" commit "edit: local changes to scripts" --paths "scripts" >/dev/null
+    git -C "$fake_garage" show --name-only --pretty="" HEAD | grep -q "^scripts/helper.sh$"
+
+    # --path takes the name as written, not as a glob that also matches a sibling
+    echo "literal" > "$fake_garage/skills/alpha/n[1].md"
+    echo "sibling" > "$fake_garage/skills/alpha/n1.md"
+    "$py_bin" "$GARAGE_PY" commit "edit: bracket filename" --path "skills/alpha/n[1].md" >/dev/null
+    [ "$(git -C "$fake_garage" show --name-only --pretty="" HEAD)" = "skills/alpha/n[1].md" ]
+    rm "$fake_garage/skills/alpha/n[1].md" "$fake_garage/skills/alpha/n1.md"
+    "$py_bin" "$GARAGE_PY" commit "cleanup: bracket filename" >/dev/null
+
+    # A failed index refresh must name the commit and say how to recover
+    printf '#!/bin/sh\ngit config core.bare true\n' > "$fake_garage/.git/hooks/post-commit"
+    chmod +x "$fake_garage/.git/hooks/post-commit"
+    cp "$fake_garage/skills/alpha/SKILL.md" "$tmp_dir/alpha-before.md"
+    echo "refresh tweak" >> "$fake_garage/skills/alpha/SKILL.md"
+    local refresh_out
+    if refresh_out="$("$py_bin" "$GARAGE_PY" checkpoint alpha 2>&1)"; then
+      echo "Expected checkpoint to report the failed index refresh" >&2
+      exit 1
+    fi
+    echo "$refresh_out" | grep -q "^Committed $(git -C "$fake_garage" rev-parse --short HEAD), but"
+    rm "$fake_garage/.git/hooks/post-commit"
+    git -C "$fake_garage" config core.bare false
+    eval "${refresh_out##*then run: }"
+    [ -z "$(git -C "$fake_garage" status --porcelain)" ]
+    cp "$tmp_dir/alpha-before.md" "$fake_garage/skills/alpha/SKILL.md"
+    "$py_bin" "$GARAGE_PY" commit "cleanup: refresh tweak" >/dev/null
+
+    # A scoped commit during a merge would conclude it without the other side's changes
+    local merge_garage="$tmp_dir/merge-garage"
+    (
+      export GARAGE_HOME="$merge_garage"
+      git_m() { git -C "$merge_garage" -c user.name=t -c user.email=t@example.com "$@"; }
+      "$py_bin" "$GARAGE_PY" init >/dev/null
+      mkdir -p "$merge_garage/skills/one"
+      echo "one" > "$merge_garage/skills/one/SKILL.md"
+      "$py_bin" "$GARAGE_PY" commit "park: one" >/dev/null
+      git_m switch -qc other
+      echo "theirs" > "$merge_garage/skills/one/theirs.md"
+      "$py_bin" "$GARAGE_PY" commit "edit: theirs" >/dev/null
+      git_m switch -q -
+      git_m merge -q --no-ff --no-commit other >/dev/null 2>&1
+      echo "tweak" >> "$merge_garage/skills/one/SKILL.md"
+      merge_head="$(git_m rev-parse HEAD)"
+      if "$py_bin" "$GARAGE_PY" checkpoint one >/dev/null 2>&1; then
+        echo "Expected checkpoint to refuse during a merge" >&2
+        exit 1
+      fi
+      [ "$(git_m rev-parse HEAD)" = "$merge_head" ]
+      git_m rev-parse -q --verify MERGE_HEAD >/dev/null
+    )
 
     # Test user + project wiring with --exclude (and confirm git status stays clean!)
     "$py_bin" "$GARAGE_PY" wire alpha --scope user --harness all >/dev/null
@@ -153,7 +339,10 @@ EOF
     rm "$fake_project/.opencode/skills/alpha"
     "$py_bin" "$GARAGE_PY" wires alpha | grep -q "missing"
     "$py_bin" "$GARAGE_PY" unwire alpha --prune >/dev/null
-    ! "$py_bin" "$GARAGE_PY" wires alpha | grep -q "\.opencode/skills/alpha"
+    if "$py_bin" "$GARAGE_PY" wires alpha | grep -q "\.opencode/skills/alpha"; then
+      echo "Expected pruned opencode wire to be absent" >&2
+      exit 1
+    fi
     grep -q "project/\.opencode/skills/alpha" "$fake_garage/pruned.json"
     [ -z "$(git -C "$fake_garage" status --porcelain)" ]
     "$py_bin" "$GARAGE_PY" wire alpha --scope project --harness opencode --project "$fake_project" --exclude >/dev/null
@@ -164,6 +353,270 @@ EOF
     "$py_bin" "$GARAGE_PY" unwire alpha --path "$(cd "$fake_project" && pwd -P)/.opencode/skills/alpha" >/dev/null
     if grep -q "alpha" "$fake_garage/pruned.json"; then exit 1; fi
     "$py_bin" "$GARAGE_PY" wire alpha --scope project --harness opencode --project "$fake_project" --exclude >/dev/null
+
+    # Test same-location scope change ($HOME as git repo): exclude cleanup must survive project -> user
+    local home_git="$tmp_dir/home-git"
+    mkdir -p "$home_git"
+    git -C "$home_git" init -q
+    (
+      export HOME="$home_git"
+      "$py_bin" "$GARAGE_PY" wire alpha --scope project --harness claude --project "$home_git" --exclude >/dev/null
+      grep -q "^\.claude/skills/alpha$" "$home_git/.git/info/exclude"
+      "$py_bin" "$GARAGE_PY" wire alpha --scope user --harness claude >/dev/null
+      "$py_bin" "$GARAGE_PY" unwire alpha --path "$home_git/.claude/skills/alpha" >/dev/null
+      if grep -q "^\.claude/skills/alpha$" "$home_git/.git/info/exclude"; then
+        echo "Expected .claude/skills/alpha to be removed from .git/info/exclude after scope change" >&2
+        exit 1
+      fi
+    )
+
+    # The same move when $HOME is a symlink to the project must update the record, not add a second one
+    ln -s "$home_git" "$tmp_dir/home-link"
+    (
+      export HOME="$tmp_dir/home-link"
+      "$py_bin" "$GARAGE_PY" wire beta --scope project --harness claude --project "$home_git" --exclude >/dev/null
+      "$py_bin" "$GARAGE_PY" wire beta --scope user --harness claude >/dev/null
+      [ "$("$py_bin" "$GARAGE_PY" wires beta | grep -c .)" = "1" ]
+      "$py_bin" "$GARAGE_PY" wires beta | grep -q "user .*ok"
+      "$py_bin" "$GARAGE_PY" unwire beta --path "$home_git/.claude/skills/beta" >/dev/null
+      [ ! -L "$home_git/.claude/skills/beta" ]
+      "$py_bin" "$GARAGE_PY" wires beta | grep -q "not wired anywhere"
+      if grep -q "^\.claude/skills/beta$" "$home_git/.git/info/exclude"; then
+        echo "Expected .claude/skills/beta to be removed from .git/info/exclude" >&2
+        exit 1
+      fi
+    )
+
+    # Test validate-skill, sidecars, and skill-state
+    "$py_bin" "$GARAGE_PY" validate-skill alpha >/dev/null
+
+    # Malformed frontmatter must fail validation across PyYAML, Ruby Psych (-E -S), and no-YAML/no-Ruby fallback
+    local py_abs
+    py_abs="$(command -v "$py_bin")"
+    local bad_skill="$tmp_dir/bad-skill"
+    mkdir -p "$bad_skill"
+    expect_validate_fail() {
+      local case_label="$1"
+      if "$py_bin" "$GARAGE_PY" validate-skill "$bad_skill" >/dev/null 2>&1; then
+        echo "Expected validate-skill to fail ($case_label), but it succeeded" >&2
+        exit 1
+      fi
+      if "$py_bin" -E -S "$GARAGE_PY" validate-skill "$bad_skill" >/dev/null 2>&1; then
+        echo "Expected validate-skill (-E -S) to fail ($case_label), but it succeeded" >&2
+        exit 1
+      fi
+      if PATH="/nonexistent" "$py_abs" -E -S "$GARAGE_PY" validate-skill "$bad_skill" >/dev/null 2>&1; then
+        echo "Expected validate-skill (fallback) to fail ($case_label), but it succeeded" >&2
+        exit 1
+      fi
+    }
+    printf -- '---\nname: bad-skill\ndescription: "unterminated\n---\n' > "$bad_skill/SKILL.md"
+    expect_validate_fail "unterminated double quote"
+    printf -- "---\nname: bad-skill\ndescription: 'unterminated\n---\n" > "$bad_skill/SKILL.md"
+    expect_validate_fail "unterminated single quote"
+    printf -- '---\nname: bad-skill\ndescription: "ok"\nnot valid yaml line\n---\n' > "$bad_skill/SKILL.md"
+    expect_validate_fail "invalid top-level line"
+    printf -- '---\nname: bad-skill\nname: bad-skill\ndescription: "ok"\n---\n' > "$bad_skill/SKILL.md"
+    expect_validate_fail "duplicate key"
+    printf -- '---\nname: bad-skill\ndescription: First\n"description": Second\n---\n' > "$bad_skill/SKILL.md"
+    expect_validate_fail "duplicate decoded quoted key"
+    printf -- '---\nname: "bad-skill "\ndescription: valid\n---\n' > "$bad_skill/SKILL.md"
+    expect_validate_fail "trailing whitespace in skill name"
+    printf -- '---\nname: bad-skill\ndescription: false\n---\n' > "$bad_skill/SKILL.md"
+    expect_validate_fail "boolean description"
+    printf -- '---\nname: bad-skill\ndescription: Use when: requested\n---\n' > "$bad_skill/SKILL.md"
+    expect_validate_fail "unquoted colon in plain scalar"
+    printf -- "---\nname: bad-skill\ndescription: '' # empty with comment\n---\n" > "$bad_skill/SKILL.md"
+    expect_validate_fail "empty quoted description with comment"
+    printf -- '---\nname: bad-skill\ndescription: # placeholder\n---\n' > "$bad_skill/SKILL.md"
+    expect_validate_fail "comment-only description"
+    printf -- '---\nname: bad-skill\ndescription: [unclosed\n---\n' > "$bad_skill/SKILL.md"
+    expect_validate_fail "unclosed flow sequence"
+    printf -- '---\nname: bad-skill\ndescription: valid\nmetadata: [one,,two]\n---\n' > "$bad_skill/SKILL.md"
+    expect_validate_fail "empty item in flow sequence"
+    printf -- '---\nname: bad-skill\ndescription: valid\nmetadata:\n  a: [unclosed\n---\n' > "$bad_skill/SKILL.md"
+    expect_validate_fail "malformed nested metadata"
+    printf -- '---\nname: bad-skill\ndescription: valid\nmetadata: {a: 1: 2}\n---\n' > "$bad_skill/SKILL.md"
+    expect_validate_fail "unquoted colon in flow mapping value"
+    printf -- '---\nname: bad-skill\ndescription: [first, second]\n---\n' > "$bad_skill/SKILL.md"
+    expect_validate_fail "non-string flow sequence description"
+    printf -- '---\nname: bad-skill\ndescription:\n  - first\n  - second\n---\n' > "$bad_skill/SKILL.md"
+    expect_validate_fail "non-string block sequence description"
+    printf -- '---\nname: bad-skill\ndescription: "text\\q"\n---\n' > "$bad_skill/SKILL.md"
+    expect_validate_fail "invalid backslash escape"
+    printf -- '---\nname: bad-skill\ndescription: "text"#comment\n---\n' > "$bad_skill/SKILL.md"
+    expect_validate_fail "double-quoted comment without space"
+    printf -- "---\nname: bad-skill\ndescription: 'text'#comment\n---\n" > "$bad_skill/SKILL.md"
+    expect_validate_fail "single-quoted comment without space"
+    printf -- '---\nname: bad-skill\ndescription: valid\ndefaults: &defaults {owner: example}\nmetadata:\n  <<: *defaults\n  owner: first\n  owner: second\n---\n' > "$bad_skill/SKILL.md"
+    expect_validate_fail "duplicate explicit key alongside merge key"
+    printf -- '---\nname: bad-skill\ndescription: valid\ndefaults: &defaults {owner: a, owner: b}\nmetadata:\n  <<: *defaults\n---\n' > "$bad_skill/SKILL.md"
+    expect_validate_fail "duplicate key inside merged anchor target"
+    printf -- '---\nname: bad-skill\ndescription: valid\nk1: &k foo\n*k: 1\nfoo: 2\n---\n' > "$bad_skill/SKILL.md"
+    expect_validate_fail "duplicate key via YAML alias"
+
+    # Valid external YAML frontmatter constructs must pass across PyYAML, Ruby Psych (-E -S), and fallback (reporting partial:)
+    expect_validate_pass() {
+      "$py_bin" "$GARAGE_PY" validate-skill "$bad_skill" >/dev/null
+      "$py_bin" -E -S "$GARAGE_PY" validate-skill "$bad_skill" >/dev/null
+      local fb_out
+      fb_out="$(PATH="/nonexistent" "$py_abs" -E -S "$GARAGE_PY" validate-skill "$bad_skill" 2>/dev/null)"
+      echo "$fb_out" | grep -q "^partial:"
+    }
+    printf -- '---\nname: bad-skill # trailing comment\ndescription: valid plain value # inline comment\n---\n' > "$bad_skill/SKILL.md"
+    expect_validate_pass
+    printf -- '---\nname: bad-skill\ndescription: "ok \\"quoted\\" \\u0041" # spaced comment\n---\n' > "$bad_skill/SKILL.md"
+    expect_validate_pass
+    printf -- '---\nname: bad-skill\ndescription: "[first, second]"\nmetadata: {owner: example}\n---\n' > "$bad_skill/SKILL.md"
+    expect_validate_pass
+    printf -- '---\nname: bad-skill\ndescription: valid\nmetadata: {"owner":"example"}\n---\n' > "$bad_skill/SKILL.md"
+    expect_validate_pass
+    printf -- '---\nname: bad-skill\ndescription: valid\nmetadata: [owner: example]\n---\n' > "$bad_skill/SKILL.md"
+    expect_validate_pass
+    printf -- '---\n"name": bad-skill\ndescription:\n  text on next line\n---\n' > "$bad_skill/SKILL.md"
+    expect_validate_pass
+    printf -- '---\nname: bad-skill\ndescription: "line one\n  line two"\n---\n' > "$bad_skill/SKILL.md"
+    expect_validate_pass
+    printf -- '---\nname: bad-skill\ndescription: |\n  # Inputs\n---\n' > "$bad_skill/SKILL.md"
+    expect_validate_pass
+    printf -- '---\nname: bad-skill\ndescription: Use when inspecting\n  project logs\n---\n' > "$bad_skill/SKILL.md"
+    expect_validate_pass
+    printf -- '---\ndescription: |\n  line one\n  ---\n  line two\nname: bad-skill\n---\n' > "$bad_skill/SKILL.md"
+    expect_validate_pass
+    printf -- '---\nname: bad-skill\ndescription: &d Shared text\nother: *d\n---\n' > "$bad_skill/SKILL.md"
+    expect_validate_pass
+    printf -- '---\nname: bad-skill\ndescription: valid\ndefaults: &defaults {owner: example}\nmetadata:\n  <<: *defaults\n---\n' > "$bad_skill/SKILL.md"
+    expect_validate_pass
+    printf -- '---\nname: bad-skill\ndescription: valid\ndefaults: &defaults {owner: example}\nmetadata:\n  <<: *defaults\n  owner: override\n---\n' > "$bad_skill/SKILL.md"
+    expect_validate_pass
+
+    printf -- '---\nname: bad-skill\ndescription: "line separator\xe2\x80\xa8inside"\n---\n' > "$bad_skill/SKILL.md"
+    expect_validate_pass
+
+    # A ruby that cannot run (a version-manager shim) must not make valid frontmatter fail
+    mkdir -p "$tmp_dir/shim"
+    printf '#!/bin/sh\necho "No version is set for command ruby" >&2\nexit 126\n' > "$tmp_dir/shim/ruby"
+    chmod +x "$tmp_dir/shim/ruby"
+    PATH="$tmp_dir/shim" "$py_abs" -E -S "$GARAGE_PY" validate-skill "$bad_skill" 2>/dev/null | grep -q "^partial:"
+    # A trailing newline in the name, and a file that is not UTF-8
+    printf -- '---\nname: "bad-skill\\n"\ndescription: ok\n---\n' > "$bad_skill/SKILL.md"
+    if "$py_bin" "$GARAGE_PY" validate-skill "$bad_skill" --expect-name $'bad-skill\n' >/dev/null 2>&1; then
+      echo "Expected validate-skill to reject a name ending in a newline" >&2
+      exit 1
+    fi
+    printf -- '---\nname: bad-skill\ndescription: caf\xe9\n---\n' > "$bad_skill/SKILL.md"
+    local utf8_out
+    utf8_out="$("$py_bin" "$GARAGE_PY" validate-skill "$bad_skill" 2>&1 || true)"
+    echo "$utf8_out" | grep -q "not valid UTF-8"
+    check_yaml_parsers "$py_bin"
+
+    mkdir -p "$fake_garage/skills/alpha/agents"
+    echo "interface: {}" > "$fake_garage/skills/alpha/agents/openai.yaml"
+    "$py_bin" "$GARAGE_PY" sidecars alpha --for claude | grep -q "agents/openai.yaml.*kept"
+    "$py_bin" "$GARAGE_PY" sidecars alpha --for codex | grep -qF "kept (--for codex"
+    # Deleting Codex symlinks on disk (without unwire) must stop blocking cleanup
+    rm "$fake_home/.agents/skills/alpha" "$fake_project/.agents/skills/alpha"
+    "$py_bin" "$GARAGE_PY" sidecars alpha --for claude | grep -q "agents/openai.yaml.*removable"
+    # A relative Codex symlink resolving to the parked skill must still keep Codex sidecars
+    ln -s "../../../garage/skills/alpha" "$fake_home/.agents/skills/alpha"
+    "$py_bin" "$GARAGE_PY" sidecars alpha --for claude | grep -q "agents/openai.yaml.*kept"
+    rm "$fake_home/.agents/skills/alpha"
+    "$py_bin" "$GARAGE_PY" unwire alpha --all >/dev/null
+    # Planned Antigravity project wire shares .agents/skills with Codex and must keep agents/openai.yaml
+    "$py_bin" "$GARAGE_PY" sidecars alpha --for antigravity | grep -q "agents/openai.yaml.*removable"
+    "$py_bin" "$GARAGE_PY" sidecars alpha --for antigravity --scope project | grep -q "agents/openai.yaml.*kept"
+    # Claude-only wire inside an ancestor path containing .agents/skills must NOT count as Codex
+    local nested_proj="$tmp_dir/nested/.agents/skills/proj"
+    mkdir -p "$nested_proj"
+    "$py_bin" "$GARAGE_PY" wire alpha --scope project --harness claude --project "$nested_proj" >/dev/null
+    "$py_bin" "$GARAGE_PY" sidecars alpha --for claude | grep -q "agents/openai.yaml.*removable"
+    "$py_bin" "$GARAGE_PY" unwire alpha --all >/dev/null
+    "$py_bin" "$GARAGE_PY" sidecars alpha --for claude | grep -q "agents/openai.yaml.*removable"
+    "$py_bin" "$GARAGE_PY" sidecars alpha --for portable | grep -q "agents/openai.yaml.*kept"
+
+    local base_alpha="$tmp_dir/base-alpha"
+    cp -R "$fake_garage/skills/alpha" "$base_alpha"
+    # Removing a known sidecar and renaming frontmatter name: keep state tracked
+    rm -rf "$fake_garage/skills/alpha/agents"
+    sed 's/^name: alpha$/name: alpha-renamed/' "$fake_garage/skills/alpha/SKILL.md" > "$tmp_dir/renamed.md"
+    mv "$tmp_dir/renamed.md" "$fake_garage/skills/alpha/SKILL.md"
+    # Bare parked name must not be shadowed by a matching folder in cwd
+    mkdir -p "$fake_project/alpha"
+    echo "unrelated project file" > "$fake_project/alpha/README.md"
+    [ "$(cd "$fake_project" && "$py_bin" "$GARAGE_PY" skill-state alpha "$base_alpha")" = "tracked" ]
+    rm -rf "$fake_project/alpha"
+    # Key starting with name: (e.g. name:variant) must NOT be ignored by skill-state
+    printf -- '---\nname: alpha\nname:variant: old\ndescription: "a"\n---\n' > "$base_alpha/SKILL.md"
+    printf -- '---\nname: alpha-renamed\nname:variant: new\ndescription: "a"\n---\n' > "$fake_garage/skills/alpha/SKILL.md"
+    [ "$("$py_bin" "$GARAGE_PY" skill-state alpha "$base_alpha")" = "forked" ]
+    # Indented --- inside a block scalar must NOT end frontmatter before name:
+    printf -- '---\ndescription: |\n  keep\n  ---\nname: alpha\n---\n' > "$base_alpha/SKILL.md"
+    printf -- '---\ndescription: |\n  keep\n  ---\nname: alpha-renamed\n---\n' > "$fake_garage/skills/alpha/SKILL.md"
+    [ "$("$py_bin" "$GARAGE_PY" skill-state alpha "$base_alpha")" = "tracked" ]
+    # Frontmatter metadata line exceeding 65536 bytes must preserve name: normalization
+    "$py_bin" -c '
+import pathlib, sys
+long_val = "x" * 70000
+pathlib.Path(sys.argv[1]).write_text(f"---\nname: alpha\nlong: {long_val}\n---\nbody\n", encoding="utf-8")
+pathlib.Path(sys.argv[2]).write_text(f"---\nname: alpha-renamed\nlong: {long_val}\n---\nbody\n", encoding="utf-8")
+' "$base_alpha/SKILL.md" "$fake_garage/skills/alpha/SKILL.md"
+    [ "$("$py_bin" "$GARAGE_PY" skill-state alpha "$base_alpha")" = "tracked" ]
+    "$py_bin" -c '
+import pathlib, sys
+long_val = "x" * 70000
+pathlib.Path(sys.argv[1]).write_text(f"---\nname: alpha-renamed\nlong: {long_val}y\n---\nbody\n", encoding="utf-8")
+' "$fake_garage/skills/alpha/SKILL.md"
+    [ "$("$py_bin" "$GARAGE_PY" skill-state alpha "$base_alpha")" = "forked" ]
+    # Unreadable directory inside skill tree must fail skill-state rather than silently report tracked
+    mkdir -p "$fake_garage/skills/alpha/locked"
+    echo "secret" > "$fake_garage/skills/alpha/locked/file.md"
+    chmod 000 "$fake_garage/skills/alpha/locked"
+    if ! ls "$fake_garage/skills/alpha/locked" >/dev/null 2>&1; then
+      if "$py_bin" "$GARAGE_PY" skill-state alpha "$base_alpha" >/dev/null 2>&1; then
+        chmod 755 "$fake_garage/skills/alpha/locked"
+        echo "Expected skill-state to fail on unreadable directory" >&2
+        exit 1
+      fi
+    fi
+    chmod 755 "$fake_garage/skills/alpha/locked"
+    rm -rf "$fake_garage/skills/alpha/locked"
+    # Restore standard alpha SKILL.md for remaining checks
+    cat > "$base_alpha/SKILL.md" <<'EOF'
+---
+name: alpha
+description: "Alpha test skill."
+---
+
+Run `python3 scripts/audit.py` or `{baseDir}/../../scripts/helper.sh`.
+Also call `/beta` when needed.
+local tweak
+EOF
+    cp "$base_alpha/SKILL.md" "$fake_garage/skills/alpha/SKILL.md"
+    # Directory symlinks, dangling symlinks, and /dev/zero symlinks are compared by target without following
+    ln -s "$tmp_dir" "$fake_garage/skills/alpha/dir-link"
+    [ "$("$py_bin" "$GARAGE_PY" skill-state alpha "$base_alpha")" = "forked" ]
+    ln -s "$fake_project" "$base_alpha/dir-link"
+    [ "$("$py_bin" "$GARAGE_PY" skill-state alpha "$base_alpha")" = "forked" ]
+    ln -sfn "$tmp_dir" "$base_alpha/dir-link"
+    ln -s "/nonexistent/dangling" "$fake_garage/skills/alpha/dangling-link"
+    ln -s "/nonexistent/dangling" "$base_alpha/dangling-link"
+    ln -s "/dev/zero" "$fake_garage/skills/alpha/zero-link"
+    ln -s "/dev/zero" "$base_alpha/zero-link"
+    [ "$("$py_bin" "$GARAGE_PY" skill-state alpha "$base_alpha")" = "tracked" ]
+    rm "$fake_garage/skills/alpha/dir-link" "$fake_garage/skills/alpha/dangling-link" "$fake_garage/skills/alpha/zero-link"
+    rm "$base_alpha/dir-link" "$base_alpha/dangling-link" "$base_alpha/zero-link"
+    # Extra empty directory in skill-state (both normal and --raw) must report forked
+    mkdir -p "$fake_garage/skills/alpha/empty-extra"
+    [ "$("$py_bin" "$GARAGE_PY" skill-state alpha "$base_alpha")" = "forked" ]
+    [ "$("$py_bin" "$GARAGE_PY" skill-state --raw "$fake_garage/skills/alpha" "$base_alpha")" = "forked" ]
+    rmdir "$fake_garage/skills/alpha/empty-extra"
+    # Editing instructions flips state to forked
+    echo "instruction edit" >> "$fake_garage/skills/alpha/SKILL.md"
+    [ "$("$py_bin" "$GARAGE_PY" skill-state alpha "$base_alpha")" = "forked" ]
+    # Restore alpha SKILL.md name for rebadge test and re-wire
+    cp "$base_alpha/SKILL.md" "$fake_garage/skills/alpha/SKILL.md"
+    "$py_bin" "$GARAGE_PY" wire alpha --scope user --harness all >/dev/null
+    "$py_bin" "$GARAGE_PY" wire alpha --scope project --harness all --project "$fake_project" --exclude >/dev/null
 
     # Test multi-target wire collision and partial failure consistency, plus explicit unwire clearing pruned.json
     rm "$fake_home/.claude/skills/alpha" "$fake_home/.agents/skills/alpha"
@@ -272,7 +725,10 @@ PY
     [ ! -L "$fake_home/.config/opencode/skills/alpha-two" ]
     [ ! -L "$fake_project/.agents/skills/alpha-two" ]
     [ ! -L "$fake_project/.opencode/skills/alpha-two" ]
-    ! grep -q "alpha-two" "$fake_project/.git/info/exclude"
+    if grep -q "alpha-two" "$fake_project/.git/info/exclude"; then
+      echo "Expected alpha-two to be removed from .git/info/exclude" >&2
+      exit 1
+    fi
     "$py_bin" "$GARAGE_PY" provenance-delete alpha-two
 
     # Test the forge field: recorded, kept when left out, moved by a rebadge, cleared by null, limited to known forges
@@ -300,6 +756,95 @@ PY
   echo "  ok: smoke tests passed ($label)"
 }
 
+run_scoped_commit_tests() {
+  local py_bin="$1"
+  local label="$2"
+  local tmp_dir
+  tmp_dir="$(cd "$(mktemp -d)" && pwd -P)"
+
+  (
+    export HOME="$tmp_dir/home"
+    export GARAGE_HOME="$tmp_dir/garage"
+    mkdir -p "$HOME"
+    garage() { "$py_bin" "$GARAGE_PY" "$@"; }
+    git_g() { git -C "$GARAGE_HOME" "$@"; }
+    committed() { git_g show --name-status --format= HEAD; }
+
+    garage init >/dev/null
+    for name in alpha beta; do
+      mkdir -p "$GARAGE_HOME/skills/$name"
+      echo "$name" > "$GARAGE_HOME/skills/$name/SKILL.md"
+    done
+    echo "tracked" > "$GARAGE_HOME/skills/alpha/old.tmp.1"
+    git_g add -f skills/alpha/old.tmp.1
+    garage commit "park: alpha and beta" >/dev/null
+
+    # A file staged despite .gitignore is committed, alone or named, and others stay ignored
+    echo "draft" > "$GARAGE_HOME/skills/alpha/draft.tmp.1"
+    echo "draft" > "$GARAGE_HOME/skills/alpha/nöte.tmp.2"
+    echo "junk" > "$GARAGE_HOME/skills/alpha/junk.tmp.3"
+    echo "other" > "$GARAGE_HOME/skills/beta/other.tmp.4"
+    git_g add -f skills/alpha/draft.tmp.1 skills/beta/other.tmp.4
+    garage checkpoint alpha >/dev/null
+    [ "$(committed)" = $'A\tskills/alpha/draft.tmp.1' ]
+    git_g add -f "skills/alpha/nöte.tmp.2"
+    garage commit "edit: note" --path "skills/alpha/nöte.tmp.2" >/dev/null
+    [ "$(git_g -c core.quotePath=false show --name-only --format= HEAD)" = "skills/alpha/nöte.tmp.2" ]
+    # and one untracked with `git rm --cached` is removed, leaving the file
+    git_g rm -q --cached skills/alpha/old.tmp.1
+    garage checkpoint alpha >/dev/null
+    [ "$(committed)" = $'D\tskills/alpha/old.tmp.1' ]
+    [ -f "$GARAGE_HOME/skills/alpha/old.tmp.1" ]
+    # A staged deletion of a file that is gone commits too
+    git_g rm -q skills/alpha/draft.tmp.1
+    garage commit "edit: drop draft" --path skills/alpha/draft.tmp.1 >/dev/null
+    [ "$(committed)" = $'D\tskills/alpha/draft.tmp.1' ]
+    [ "$(git_g status --porcelain)" = "A  skills/beta/other.tmp.4" ]
+    garage checkpoint beta >/dev/null
+
+    # While a scoped commit is being built, neither another one nor a `git add` can get in between
+    echo "alpha edit" >> "$GARAGE_HOME/skills/alpha/SKILL.md"
+    echo "beta edit" >> "$GARAGE_HOME/skills/beta/SKILL.md"
+    "$py_bin" - "$GARAGE_PY" <<'PY'
+import importlib.util, subprocess, sys
+
+spec = importlib.util.spec_from_file_location("garage", sys.argv[1])
+garage = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(garage)
+
+home = garage.garage_home()
+orig_identity, rivals = garage._git_identity_args, []
+
+def rival_then_identity(directory):
+    rivals.append(subprocess.run([sys.executable, sys.argv[1], "checkpoint", "beta"], capture_output=True, text=True))
+    rivals.append(subprocess.run(["git", "-C", str(home), "add", "skills/alpha"], capture_output=True, text=True))
+    return orig_identity(directory)
+
+garage._git_identity_args = rival_then_identity
+assert garage.git_commit_scoped_paths(home, "edit: alpha", ["skills/alpha"])
+assert [r.returncode != 0 for r in rivals] == [True, True], rivals
+assert "Nothing was committed: another git process" in rivals[0].stderr, rivals[0].stderr
+PY
+    [ "$(committed)" = $'M\tskills/alpha/SKILL.md' ]
+    [ "$(git_g status --porcelain)" = " M skills/beta/SKILL.md" ]
+    garage checkpoint beta >/dev/null
+    [ "$(committed)" = $'M\tskills/beta/SKILL.md' ]
+
+    # Success, a refusal by a hook, and nothing to commit all release the lock and clean up
+    printf '#!/bin/sh\nexit 1\n' > "$GARAGE_HOME/.git/hooks/pre-commit"
+    chmod +x "$GARAGE_HOME/.git/hooks/pre-commit"
+    echo "more" >> "$GARAGE_HOME/skills/alpha/SKILL.md"
+    if garage checkpoint alpha >/dev/null 2>&1; then exit 1; fi
+    rm "$GARAGE_HOME/.git/hooks/pre-commit"
+    garage checkpoint alpha >/dev/null
+    garage commit "nothing" --path skills/alpha | grep -q "Nothing to commit"
+    [ -z "$(find "$GARAGE_HOME/.git" -maxdepth 1 \( -name 'index.lock' -o -name 'garage-index-*' \))" ]
+    [ -z "$(git_g status --porcelain)" ]
+  )
+  rm -rf "$tmp_dir"
+  echo "  ok: scoped commit tests passed ($label)"
+}
+
 run_prune_record_tests() {
   local py_bin="$1"
   local label="$2"
@@ -325,12 +870,14 @@ run_prune_record_tests() {
     garage commit "park: alpha" >/dev/null
 
     # A garage from before pruned.json ignores it from its first prune or init,
-    # and commits that so the working tree stays clean
+    # and commits that so the working tree stays clean, leaving staged work staged
     for upgrade in prune init; do
       rm -f "$fake_garage/pruned.json"
       printf 'wiring.json\n.DS_Store\n*.tmp.*\n' > "$fake_garage/.gitignore"
       git -C "$fake_garage" -c user.name=t -c user.email=t@t commit -qm "old .gitignore" -- .gitignore
       echo "pending" >> "$fake_garage/skills/alpha/SKILL.md"
+      echo "$upgrade" > "$fake_garage/skills/alpha/staged.txt"
+      git -C "$fake_garage" add skills/alpha/staged.txt
       if [ "$upgrade" = prune ]; then
         garage wire alpha --scope user --harness claude >/dev/null
         rm "$fake_home/.claude/skills/alpha"
@@ -340,9 +887,24 @@ run_prune_record_tests() {
         garage init >/dev/null
       fi
       git -C "$fake_garage" check-ignore -q pruned.json
-      [ "$(git -C "$fake_garage" status --porcelain)" = " M skills/alpha/SKILL.md" ]
+      [ "$(git -C "$fake_garage" show --name-only --format= HEAD)" = ".gitignore" ]
+      [ "$(git -C "$fake_garage" diff --name-only)" = "skills/alpha/SKILL.md" ]
+      [ "$(git -C "$fake_garage" diff --cached --name-only)" = "skills/alpha/staged.txt" ]
       garage checkpoint alpha >/dev/null
     done
+
+    # While the garage has a merge open, the prune still works and .gitignore waits for the next commit
+    printf 'wiring.json\n.DS_Store\n*.tmp.*\n' > "$fake_garage/.gitignore"
+    git -C "$fake_garage" -c user.name=t -c user.email=t@t commit -qm "old .gitignore" -- .gitignore
+    rm -f "$fake_garage/pruned.json"
+    garage wire alpha --scope user --harness claude >/dev/null
+    rm "$fake_home/.claude/skills/alpha"
+    git -C "$fake_garage" rev-parse HEAD > "$fake_garage/.git/MERGE_HEAD"
+    garage unwire alpha --prune >/dev/null 2>&1
+    rm "$fake_garage/.git/MERGE_HEAD"
+    grep -q "skills/alpha" "$fake_garage/pruned.json"
+    [ "$(git -C "$fake_garage" status --porcelain)" = " M .gitignore" ]
+    garage commit "update .gitignore" >/dev/null
 
     # init --no-git adds the entry but never commits
     printf 'wiring.json\n.DS_Store\n*.tmp.*\n' > "$fake_garage/.gitignore"
@@ -388,6 +950,48 @@ run_prune_record_tests() {
     if grep -q "alpha" "$fake_garage/pruned.json"; then exit 1; fi
     rm "$fake_home/.claude/skills/alpha"
 
+    # A record keeps matching its link when $HOME is reached through a symlink
+    ln -s "$fake_home" "$tmp_dir/home-link"
+    garage wire alpha --scope user --harness claude >/dev/null
+    rm "$fake_home/.claude/skills/alpha"
+    printf '{"alpha": ["%s"]}\n' "$fake_home/.claude/skills/alpha" > "$fake_garage/pruned.json"
+    HOME="$tmp_dir/home-link" garage unwire alpha --prune >/dev/null
+    [ "$(grep -c "skills/alpha" "$fake_garage/pruned.json")" = 1 ]
+    printf '{"alpha": ["%s"]}\n' "$fake_home/.claude/skills/alpha" > "$fake_garage/pruned.json"
+    HOME="$tmp_dir/home-link" garage wire alpha --scope user --harness claude >/dev/null
+    if grep -q "alpha" "$fake_garage/pruned.json"; then exit 1; fi
+    rm "$fake_home/.claude/skills/alpha"
+    garage unwire alpha --prune >/dev/null
+    HOME="$tmp_dir/home-link" garage unwire alpha --path "$fake_home/.claude/skills/alpha" >/dev/null
+    if grep -q "alpha" "$fake_garage/pruned.json"; then exit 1; fi
+
+    # Pruning then unwiring a link at $HOME clears the exclude entry garage added for it in either scope,
+    # and leaves one the user wrote
+    git -C "$fake_home" init -q
+    local home_exclude="$fake_home/.git/info/exclude"
+    for case in project user theirs; do
+      if [ "$case" = theirs ]; then
+        echo ".claude/skills/alpha" >> "$home_exclude"
+      else
+        garage wire alpha --scope project --harness claude --project "$fake_home" --exclude >/dev/null
+        grep -q "^\.claude/skills/alpha$" "$home_exclude"
+      fi
+      if [ "$case" != project ]; then
+        garage wire alpha --scope user --harness claude >/dev/null
+      fi
+      rm "$fake_home/.claude/skills/alpha"
+      garage unwire alpha --prune >/dev/null
+      "$py_bin" -c 'import json, sys; assert json.load(open(sys.argv[1])) == {"alpha": ["~/.claude/skills/alpha"]}' "$fake_garage/pruned.json"
+      garage unwire alpha --path "$fake_home/.claude/skills/alpha" >/dev/null
+      if grep -q "alpha" "$fake_garage/pruned.json"; then exit 1; fi
+      if [ "$case" = theirs ]; then
+        grep -q "^\.claude/skills/alpha$" "$home_exclude"
+      elif grep -q "alpha" "$home_exclude"; then
+        exit 1
+      fi
+    done
+    rm -r "$fake_home/.git"
+
     # An unwire that fails midway records what it removed, so a later prune can't claim it,
     # and keeps the link whose exclude entry it couldn't remove, so a retry clears both
     garage wire alpha --scope user --harness claude >/dev/null
@@ -431,9 +1035,11 @@ run_prune_record_tests() {
 echo "==> Running isolated smoke tests for scripts/garage.py"
 run_smoke_tests python3 "$(python3 --version)"
 run_prune_record_tests python3 "$(python3 --version)"
+run_scoped_commit_tests python3 "$(python3 --version)"
 if [ -x /usr/bin/python3 ] && [ "$(command -v python3)" != "/usr/bin/python3" ]; then
   run_smoke_tests /usr/bin/python3 "$(/usr/bin/python3 --version)"
   run_prune_record_tests /usr/bin/python3 "$(/usr/bin/python3 --version)"
+  run_scoped_commit_tests /usr/bin/python3 "$(/usr/bin/python3 --version)"
 fi
 
 echo "==> Testing the forge marker sweep documented for tune-it"
@@ -561,6 +1167,7 @@ fi
 if command -v opencode >/dev/null 2>&1; then
   echo "==> Validating OpenCode plugin loading (isolated server)"
   OC_TMP="$(mktemp -d)"
+  mkdir -p "$OC_TMP/home" "$OC_TMP/config" "$OC_TMP/data" "$OC_TMP/cache" "$OC_TMP/state"
   OC_PORT="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')"
   cat > "$OC_TMP/opencode.json" <<EOF
 {
@@ -568,7 +1175,9 @@ if command -v opencode >/dev/null 2>&1; then
   "plugins": ["$ROOT"]
 }
 EOF
-  OPENCODE_SERVER_PASSWORD=validate-test OPENCODE_CONFIG="$OC_TMP/opencode.json" \
+  HOME="$OC_TMP/home" XDG_CONFIG_HOME="$OC_TMP/config" XDG_DATA_HOME="$OC_TMP/data" \
+    XDG_CACHE_HOME="$OC_TMP/cache" XDG_STATE_HOME="$OC_TMP/state" \
+    OPENCODE_SERVER_PASSWORD=validate-test OPENCODE_CONFIG="$OC_TMP/opencode.json" \
     opencode serve --port "$OC_PORT" >"$OC_TMP/server.log" 2>&1 &
   OC_PID=$!
   cleanup_oc() {
@@ -577,11 +1186,11 @@ EOF
     rm -rf "$OC_TMP"
   }
   trap cleanup_oc EXIT
-  for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
-    curl -sf -u opencode:validate-test "http://127.0.0.1:$OC_PORT/api/plugin" >/dev/null 2>&1 && break
+  # The server answers before it has loaded its plugins, and lists none until then.
+  for _ in $(seq 1 75); do
+    curl -sf -u opencode:validate-test "http://127.0.0.1:$OC_PORT/api/plugin" 2>/dev/null | grep -q '"garage"' && break
     sleep 0.2
   done
-  sleep 0.5
   curl -sf -u opencode:validate-test "http://127.0.0.1:$OC_PORT/api/plugin" | python3 -c '
 import json, sys
 plugins = {p["id"]: p["state"]["status"] for p in json.load(sys.stdin)["data"]}

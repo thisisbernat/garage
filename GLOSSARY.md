@@ -2,6 +2,13 @@
 
 A cross-harness plugin (`garage:*`) for **Claude Code**, **Codex**, **Antigravity**, and **OpenCode** that holds skills written elsewhere in one local, git-tracked garage (`~/.garage`) and exposes them to your harnesses via symlinks so they can be tried, updated, adapted, or driven out.
 
+## Contents
+
+- [Store & wiring](#store--wiring)
+- [Parked skills & provenance](#parked-skills--provenance)
+- [Adaptation & lifecycle](#adaptation--lifecycle)
+- [Workflow mechanics](#workflow-mechanics)
+
 ## Language
 
 ### Store & wiring
@@ -35,7 +42,7 @@ The portable, git-tracked record in `$GARAGE/provenance.json` storing each parke
 _Avoid_: manifest, lockfile, metadata file
 
 **Checkpoint**:
-A git commit in the garage repository that records a workflow action (`park:`, `service:`, `tune:`, `rebadge:`, `unpark:`, `drive-out:`) or snapshots uncommitted local tweaks (`edit:`) via `garage.py checkpoint` before `service-it` or `tune-it` mutates a skill. Keeping raw upstream snapshots and local adaptations in separate commits makes diffs and reverts clean.
+A git commit in the garage repository that records a workflow action (`park:`, `service:`, `tune:`, `rebadge:`, `unpark:`, `drive-out:`) or commits uncommitted local tweaks (`edit:`) via `garage.py checkpoint` before `service-it` or `tune-it` mutates a skill. Keeping raw upstream copies and local adaptations in separate commits makes diffs and reverts clean.
 _Avoid_: backup commit, autosave, snapshot
 
 ### Parked skills & provenance
@@ -83,7 +90,7 @@ _Avoid_: command path, script path, unanchored path
 ### Adaptation & lifecycle
 
 **Foreign feature**:
-A line in a skill assuming a harness other than the target: an agent-invocation parameter, model identifier, tool name, MCP discovery pattern, misread frontmatter field, or hook/slash-command/state-path convention that the target harness rejects or acts on differently. `tune-it` checks all six kinds and tiers each substitute as `exact`, `approximate` (stating the shortfall), or `none`. Ordinary English words, an MCP server that is merely not connected, and an inert frontmatter field the target harness ignores are never foreign features.
+A line in a skill assuming a harness other than the target: an agent-invocation parameter, model identifier, tool name, MCP discovery pattern, misread frontmatter field, or hook/slash-command/state-path convention that the target harness rejects or acts on differently. `tune-it` checks all six kinds and tiers each substitute as `exact`, `approximate` (stating the shortfall), or `none`. Ordinary English words, an MCP server that is merely not connected, and an inert frontmatter field the target harness ignores are never foreign features, except a field the skill relies on for safety or isolation.
 _Avoid_: incompatibility, harness mismatch, unsupported feature
 
 **Forge assumption**:
@@ -117,8 +124,8 @@ _Avoid_: graduate, unpark, eject
 ### Workflow mechanics
 
 **Gate**:
-A question a skill puts to the user before making a write it will not make unasked, and the user's answer to it. Nothing is written until the gate is answered. When a skill such as `tune-it` is called mid-flow by `park-it` or `service-it`, the caller holds the gate so the user is asked once; when the user invokes `tune-it` directly, the invocation itself is the gate.
-_Avoid_: confirmation dialog, prompt, checkpoint, are-you-sure
+A decision point where a skill stops and asks the user before performing a write it will not make unasked (for example, `drive-it-out` confirming destination and cleanup, `unpark-it` confirming deletion, or `park-it`/`service-it` asking before applying optional `tune-it` adaptations or stale-name rewrites). That guarded write does not happen until the user approves. When `tune-it` is called mid-flow by another garage skill, the caller holds the gate so the user is asked once; when invoked directly, the invocation itself is the gate.
+_Avoid_: confirmation dialog, confirmation prompt, checkpoint, are-you-sure
 
 **Pass**:
 One inspection over a skill or set of skills — such as `tune-it --detect`, `find-mentions`, or `shell-pointers`. In `park-it` and `service-it`, only a pass that found something is put to the user at a **Gate**; a pass that came back clean is named in the report instead.
