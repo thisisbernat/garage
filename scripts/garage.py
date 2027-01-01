@@ -620,12 +620,9 @@ def cmd_commit(args: argparse.Namespace) -> None:
     print(f"committed       {sha}  {args.message}")
 
 
-def cmd_checkpoint(args: argparse.Namespace) -> None:
-    home = garage_home()
-    if not is_git_repo(home):
-        return
-
-    target = f"skills/{args.skill}"
+def checkpoint_skill(home: Path, skill: str, message: str | None = None) -> None:
+    """Commit what the garage's history lacks of a skill, naming the files git ignores."""
+    target = f"skills/{skill}"
     check_no_nested_git_metadata(home, [target])
     report_ignored_files(home, target)
     status = git_run(home, ["status", "--porcelain", "--untracked-files=all", "--", target])
@@ -634,11 +631,40 @@ def cmd_checkpoint(args: argparse.Namespace) -> None:
     if not status.stdout.strip():
         return
 
-    msg = args.message or f"edit: local changes to {args.skill}"
+    msg = message or f"edit: local changes to {skill}"
     sha = git_commit_scoped_paths(home, msg, [literal_pathspec(target)])
     if sha is None:
         return
     print(f"checkpoint      {sha}  {msg}")
+
+
+def cmd_checkpoint(args: argparse.Namespace) -> None:
+    home = garage_home()
+    if is_git_repo(home):
+        checkpoint_skill(home, args.skill, args.message)
+
+
+def cmd_remove_parked(args: argparse.Namespace) -> None:
+    home = garage_home()
+    target = f"skills/{args.skill}"
+    path = home / target
+    if not SKILL_NAME_RE.fullmatch(args.skill) or not os.path.lexists(path):
+        raise SystemExit(f"Parked skill not found: {args.skill}")
+    if is_git_repo(home):
+        # Here as well as earlier in the workflow, for edits made while the user was being asked
+        checkpoint_skill(home, args.skill)
+        agreed = {p.rstrip("/") for p in args.discard}
+        lost = [p for p in ignored_files(home, target) if p.rstrip("/") not in agreed]
+        if lost:
+            raise SystemExit(
+                f"Kept {target}: git ignores these files, so deleting it would lose them: {', '.join(lost)} "
+                "(pass --discard <path> for each one the user agrees to lose)"
+            )
+    if path.is_symlink():
+        path.unlink()
+    else:
+        shutil.rmtree(path)
+    print(f"removed         {contract_tilde(path)}")
 
 
 def cmd_history(args: argparse.Namespace) -> None:
@@ -2977,6 +3003,11 @@ def build_parser() -> argparse.ArgumentParser:
     ra.add_argument("--git-tracked", action="store_true", help="Also delete a path that a git repository tracks")
     ra.add_argument("--discard-git", action="store_true", help="Also delete a directory holding git history of its own")
     ra.set_defaults(func=cmd_remove_adopted)
+
+    rp = sub.add_parser("remove-parked", help="Checkpoint a parked skill, then delete its directory from the garage")
+    rp.add_argument("skill")
+    rp.add_argument("--discard", action="append", default=[], metavar="PATH", help="A `not saved` path that may be lost (repeatable)")
+    rp.set_defaults(func=cmd_remove_parked)
 
     ws = sub.add_parser("wires", help="List recorded symlink wiring and verify live status")
     ws.add_argument("skill", nargs="?")

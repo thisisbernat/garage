@@ -1203,6 +1203,21 @@ run_safe_removal_tests() {
     garage remove-adopted solo-two "$copy" --git-tracked >/dev/null
     [ ! -e "$copy" ] && [ -f "$parked-two/SKILL.md" ]
 
+    # remove-parked saves late edits first, and keeps the skill over an ignored file nobody agreed to lose
+    echo "late" > "$parked-two/late.md"
+    expect_refusal "skills/solo-two/notes.tmp.md" garage remove-parked solo-two
+    [ -f "$parked-two/late.md" ]
+    echo "later" > "$parked-two/late.md"
+    echo "new" > "$parked-two/new.tmp.md"
+    expect_refusal "would lose them: skills/solo-two/new.tmp.md (" garage remove-parked solo-two --discard skills/solo-two/notes.tmp.md
+    garage remove-parked solo-two --discard skills/solo-two/notes.tmp.md --discard skills/solo-two/new.tmp.md >/dev/null
+    [ ! -e "$parked-two" ]
+    [ "$(git -C "$GARAGE_HOME" show HEAD:skills/solo-two/late.md)" = "later" ]
+    for name in solo-two .. ""; do
+      expect_refusal "Parked skill not found" garage remove-parked "$name"
+    done
+    [ -d "$GARAGE_HOME/skills" ]
+
     # A garage without git compares with its working copy
     export GARAGE_HOME="$tmp_dir/plain"
     garage init --no-git >/dev/null
@@ -1215,6 +1230,8 @@ run_safe_removal_tests() {
     cp -p "$tmp_dir/SKILL.md" "$orig/SKILL.md"
     garage remove-adopted solo "$orig" >/dev/null
     [ ! -e "$orig" ]
+    garage remove-parked solo >/dev/null
+    [ ! -e "$GARAGE_HOME/skills/solo" ]
   )
   rm -rf "$tmp_dir"
   echo "  ok: safe removal tests passed ($label)"

@@ -72,17 +72,20 @@ If `--unwire-only`, stop here and jump to step 6.
 
 ## 5. Remove the garage copy and clean up unused assets
 
-1. Delete the parked bundle inside `$GARAGE`:
+1. Delete the parked bundle inside `$GARAGE`, passing `--discard` once for each `not saved` path the user agreed to lose in step 4:
    ```sh
-   rm -rf "$GARAGE/skills/<skill>"
+   python3 "$GARAGE_PY" remove-parked "<skill>" [--discard "<not-saved-path>"]
    ```
+   Use it rather than `rm`: it commits any edit made since step 4 before deleting. If it exits non-zero, the skill is still parked: report what it printed, ask about any file it names, and run it again before going on.
 2. Remove the entry from `$GARAGE/provenance.json`:
    ```sh
    python3 "$GARAGE_PY" provenance-delete "<skill>"
    ```
 3. **Prune unused license**: If the entry carried `licensePath`, check whether any remaining entry in `$GARAGE/provenance.json` still references the same `licensePath`. If none does, delete `$GARAGE/licenses/<licensePath>` and prune any empty parent directories under `$GARAGE/licenses/`.
-4. **Prune unused shared directory**: If the skill belonged to a `sharedFiles` group under its `url`, check whether any remaining parked skill with that `url` still reaches that shared directory (via `python3 "$GARAGE_PY" shared-files`). If none does, remove the shared directory `$GARAGE/<shared-dir>` and delete the shared record:
+4. **Prune unused shared directory**: If the skill belonged to a `sharedFiles` group under its `url`, check whether any remaining parked skill with that `url` still reaches that shared directory (via `python3 "$GARAGE_PY" shared-files`). If none does, save any uncommitted edits to it, then remove the shared directory `$GARAGE/<shared-dir>` and delete the shared record:
    ```sh
+   python3 "$GARAGE_PY" commit "edit: local changes to <shared-dir>" --path "<shared-dir>"
+   rm -rf "$GARAGE/<shared-dir>"
    python3 "$GARAGE_PY" provenance-delete-shared "<url>"
    ```
 5. **Git checkpoint**: Record the removal in `$GARAGE` (note: if the user ever wants it back, everything but the `not saved` files remains recoverable from `git -C "$GARAGE" log`):
