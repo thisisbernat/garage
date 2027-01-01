@@ -194,7 +194,45 @@ EOF
     if grep -q "alpha" "$fake_garage/pruned.json"; then exit 1; fi
     "$py_bin" "$GARAGE_PY" wire alpha --scope user --harness codex >/dev/null
 
-    # Test rebadge-wires
+    # Verify cmd_wire writes wiring.json before clearing pruned.json
+    rm "$fake_home/.agents/skills/alpha"
+    "$py_bin" "$GARAGE_PY" unwire alpha --prune >/dev/null
+    "$py_bin" - "$GARAGE_PY" >/dev/null <<'PY'
+import argparse, importlib.util, sys
+from pathlib import Path
+
+spec = importlib.util.spec_from_file_location("garage", sys.argv[1])
+garage = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(garage)
+
+seen_wiring_at_prune_update = []
+orig_update_pruned = garage.update_pruned
+
+def spy_update_pruned(skill, add, drop):
+    wiring = garage.read_wiring()
+    seen_wiring_at_prune_update.append([w["path"] for w in wiring.get(skill, [])])
+    return orig_update_pruned(skill, add, drop)
+
+garage.update_pruned = spy_update_pruned
+garage.cmd_wire(argparse.Namespace(skill="alpha", scope="user", harness="codex", project=str(Path.cwd()), exclude=False))
+assert seen_wiring_at_prune_update == [[w["path"] for w in garage.read_wiring().get("alpha", [])]]
+assert any(p.endswith("/.agents/skills/alpha") for p in seen_wiring_at_prune_update[0])
+assert "alpha" not in garage.read_pruned()
+PY
+
+    # Test rebadge-wires (including carrying prune records and omitting newly wired paths)
+    rm "$fake_home/.agents/skills/alpha"
+    "$py_bin" "$GARAGE_PY" unwire alpha --prune >/dev/null
+    grep -q "\.agents/skills/alpha" "$fake_garage/pruned.json"
+    "$py_bin" - "$fake_garage/pruned.json" <<'PY'
+import json, sys
+p = sys.argv[1]
+with open(p, encoding="utf-8") as f:
+    data = json.load(f)
+data["alpha-two"] = ["~/.claude/skills/alpha-two", "/tmp/stale-project/.opencode/skills/alpha-two"]
+with open(p, "w", encoding="utf-8") as f:
+    json.dump(data, f, indent=2)
+PY
     mv "$fake_garage/skills/alpha" "$fake_garage/skills/alpha-two"
     "$py_bin" "$GARAGE_PY" rebadge-wires alpha alpha-two >/dev/null
     [ ! -L "$fake_home/.claude/skills/alpha" ]
@@ -204,6 +242,25 @@ EOF
     [ -L "$fake_project/.opencode/skills/alpha-two" ]
     grep -q "^\.agents/skills/alpha-two$" "$fake_project/.git/info/exclude"
     grep -q "^\.opencode/skills/alpha-two$" "$fake_project/.git/info/exclude"
+    "$py_bin" - "$fake_garage/pruned.json" <<'PY'
+import json, sys
+with open(sys.argv[1], encoding="utf-8") as f:
+    data = json.load(f)
+assert "alpha" not in data, f"stale alpha key remained: {data}"
+assert data.get("alpha-two") == [
+    "/tmp/stale-project/.opencode/skills/alpha-two",
+    "~/.agents/skills/alpha-two",
+], f"unexpected alpha-two pruned entries: {data}"
+PY
+    "$py_bin" "$GARAGE_PY" wire alpha-two --scope user --harness codex >/dev/null
+    "$py_bin" - "$fake_garage/pruned.json" <<'PY'
+import json, sys
+with open(sys.argv[1], encoding="utf-8") as f:
+    data = json.load(f)
+assert data.get("alpha-two") == [
+    "/tmp/stale-project/.opencode/skills/alpha-two",
+], f"rewired codex entry not cleared: {data}"
+PY
 
     # Test unwire --all (including clearing pruned records) + provenance-delete
     rm "$fake_home/.claude/skills/alpha-two"

@@ -193,8 +193,10 @@ def read_pruned() -> dict[str, list[str]]:
 def update_pruned(skill: str, add: set[str], drop: set[str]) -> None:
     """Record the links a prune dropped, and forget the ones wired or unwired since.
 
-    Call it before write_wiring, so that whoever sees a link gone from
-    wiring.json can already tell from here whether it was only pruned.
+    For pruning and unwiring, call before write_wiring so that whoever sees a
+    link gone from wiring.json can already tell whether it was only pruned.
+    For wiring, call after write_wiring so a restored link is never absent from
+    both files at once.
     """
     pruned = read_pruned()
     old = {str(expand_tilde(p)) for p in pruned.get(skill, [])}
@@ -203,6 +205,33 @@ def update_pruned(skill: str, add: set[str], drop: set[str]) -> None:
         return
     pruned[skill] = sorted(contract_tilde(p) for p in new)
     atomic_write_json(pruned_path(), {k: v for k, v in pruned.items() if v})
+
+
+def rebadge_pruned(old: str, new: str, wired_new: set[str]) -> None:
+    """Move prune records across a skill rename, omitting paths now wired under new.
+
+    Call after write_wiring so any path wired under new is already recorded in
+    wiring.json before its prune record is dropped.
+    """
+    pruned = read_pruned()
+    old_entries = pruned.get(old, [])
+    existing_new_entries = pruned.get(new, [])
+    if old not in pruned and not existing_new_entries:
+        return
+
+    migrated = {str(expand_tilde(p).parent / new) for p in old_entries}
+    existing_new = {str(expand_tilde(p)) for p in existing_new_entries}
+    merged_new = (existing_new | migrated) - wired_new
+
+    updated = {k: v for k, v in pruned.items() if k != old}
+    if merged_new:
+        updated[new] = sorted(contract_tilde(p) for p in merged_new)
+    else:
+        updated.pop(new, None)
+
+    if updated == pruned:
+        return
+    atomic_write_json(pruned_path(), {k: v for k, v in updated.items() if v})
 
 
 def is_git_repo(directory: Path) -> bool:
@@ -799,8 +828,8 @@ def cmd_wire(args: argparse.Namespace) -> None:
                     print(f"excluded        {rel} (in .git/info/exclude)")
     finally:
         if wired:
-            update_pruned(args.skill, add=set(), drop=wired)
             write_wiring(all_wiring)
+            update_pruned(args.skill, add=set(), drop=wired)
 
 
 def cmd_unwire(args: argparse.Namespace) -> None:
@@ -921,6 +950,7 @@ def cmd_rebadge_wires(args: argparse.Namespace) -> None:
     if new_wires:
         all_wiring[new] = new_wires
     write_wiring(all_wiring)
+    rebadge_pruned(old, new, {str(expand_tilde(w["path"])) for w in all_wiring.get(new, [])})
 
     entry = prov.pop(old)
     prov[new] = entry
