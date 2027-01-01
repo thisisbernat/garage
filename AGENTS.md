@@ -25,7 +25,7 @@
   - Keep skill instructions harness-agnostic: reference the helper via `<this-skill-base-dir>/../../scripts/garage.py` and avoid hardcoding paths or variables specific to a single harness.
   - If adding, removing, or renaming a skill, also update the expected `garage:*` sets in `scripts/validate.sh`, `README.md`, and `docs/garage.md`.
 - **Store & terminology boundaries:**
-  - Portable skill metadata belongs in git-tracked `provenance.json`; machine-local symlinks belong in gitignored `wiring.json`.
+  - Portable skill metadata belongs in git-tracked `provenance.json`; machine-local symlinks belong in gitignored `wiring.json`, and the ones a prune dropped in gitignored `pruned.json`.
   - Follow the vocabulary in `GLOSSARY.md` (and avoid its `_Avoid_` synonyms in prose, e.g., use `wire`/`unwire`/`wiring.json` not `mount`, and `drive out` not `graduate` outside `Use when` trigger clauses).
   - Never record credentials or access tokens in `provenance.json`.
 

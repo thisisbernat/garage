@@ -6,7 +6,7 @@ description: "Wire a skill parked in ~/.garage into your harnesses and projects:
 
 # Wire it
 
-Parked skills always live inside `$GARAGE/skills/` (`~/.garage` or `$GARAGE_HOME`), and are exposed to your harnesses via symlinks recorded in `$GARAGE/wiring.json`. Because `wiring.json` is gitignored, adding, moving, or removing symlinks never dirties your garage's git history.
+Parked skills always live inside `$GARAGE/skills/` (`~/.garage` or `$GARAGE_HOME`), and are exposed to your harnesses via symlinks recorded in `$GARAGE/wiring.json`. Links dropped by a prune are listed in `$GARAGE/pruned.json` until they are wired again or unwired. Because both files are gitignored, adding, moving, or removing symlinks never dirties your garage's git history.
 
 Locate the helper script from this skill's base directory:
 
@@ -75,6 +75,7 @@ Otherwise, if the desired action, scope, or harnesses are not already specified,
     ```sh
     python3 "$GARAGE_PY" unwire "<skill>" --prune
     ```
+    A prune means "stale on this machine", and tools that sync wiring across machines may keep the link elsewhere. When the user wants the link gone for good, use `unwire --path` instead, even if it is already missing or pruned.
   - To recreate a missing/wrong-target link: re-run `wire` with the target `--scope`, `--harness`, and `--project`. Never overwrite a `not-a-symlink` path automatically; report it so the user can move it aside.
 
 ## 4. Verify and report
