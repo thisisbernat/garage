@@ -80,23 +80,50 @@ find_uv() {
   return 1
 }
 
+MACOS_NO_CLT=0
+if [ "$(uname -s)" = "Darwin" ] && ! xcode-select -p >/dev/null 2>&1; then
+  MACOS_NO_CLT=1
+fi
+
 is_usable_python3() {
   py="$1"
   resolved_py="$(resolve_path "$py")" || return 1
   # On macOS, /usr/bin/python3 is an Xcode CLT stub that opens a GUI dialog
   # if CLT is not installed; skip it unless xcode-select confirms CLT exists.
-  if [ "$resolved_py" = "/usr/bin/python3" ] && [ "$(uname -s)" = "Darwin" ]; then
-    if ! xcode-select -p >/dev/null 2>&1; then
-      return 1
-    fi
+  if [ "$MACOS_NO_CLT" -eq 1 ] && [ "$resolved_py" = "/usr/bin/python3" ]; then
+    return 1
   fi
   "$py" -B -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 9) else 1)' >/dev/null 2>&1
 }
 
+uv_has_python() {
+  if [ "$MACOS_NO_CLT" -eq 1 ]; then
+    # Restrict uv to managed Pythons so uv (including 0.4.19) cannot probe the
+    # /usr/bin/python3 CLT stub on PATH; non-stub PATH python3 still runs below.
+    (
+      unset UV_MANAGED_PYTHON
+      "$1" python find --no-config --no-project --no-cache --python-preference only-managed '>=3.9' >/dev/null 2>&1
+    )
+  else
+    "$1" python find --no-config --no-project --no-cache '>=3.9' >/dev/null 2>&1
+  fi
+}
+
+exec_uv() {
+  uv_bin="$1"
+  shift
+  if [ "$MACOS_NO_CLT" -eq 1 ]; then
+    unset UV_MANAGED_PYTHON
+    exec "$uv_bin" run --no-config --no-project --no-cache --python-preference only-managed --python '>=3.9' --script "$GARAGE_PY" "$@"
+  else
+    exec "$uv_bin" run --no-config --no-project --no-cache --python '>=3.9' --script "$GARAGE_PY" "$@"
+  fi
+}
+
 UV_BIN=""
 if UV_BIN="$(find_uv)"; then
-  if "$UV_BIN" python find --no-config --no-project --no-cache '>=3.9' >/dev/null 2>&1; then
-    exec "$UV_BIN" run --no-config --no-project --no-cache --python '>=3.9' --script "$GARAGE_PY" "$@"
+  if uv_has_python "$UV_BIN"; then
+    exec_uv "$UV_BIN" "$@"
   fi
 fi
 
@@ -105,7 +132,7 @@ if PY_BIN="$(command -v python3 2>/dev/null)" && is_usable_python3 "$PY_BIN"; th
 fi
 
 if [ -n "$UV_BIN" ]; then
-  exec "$UV_BIN" run --no-config --no-project --no-cache --python '>=3.9' --script "$GARAGE_PY" "$@"
+  exec_uv "$UV_BIN" "$@"
 fi
 
 cat >&2 <<'EOF'

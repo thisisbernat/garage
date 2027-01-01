@@ -56,11 +56,15 @@ run_smoke_tests() {
   local fake_garage="$tmp_dir/garage"
   local fake_project="$tmp_dir/project"
   mkdir -p "$fake_home" "$fake_project"
-  git -C "$fake_project" init -q
 
   (
     export HOME="$fake_home"
+    export XDG_CONFIG_HOME="$fake_home/.config"
+    export GIT_CONFIG_GLOBAL=/dev/null
+    export GIT_CONFIG_NOSYSTEM=1
     export GARAGE_HOME="$fake_garage"
+
+    git -C "$fake_project" init -q
 
     "${cmd[@]}" init >/dev/null
     [ -f "$fake_garage/provenance.json" ]
@@ -177,6 +181,46 @@ EOF
       echo "Expected multiline 'name:' value to fail check-frontmatter" >&2
       exit 1
     fi
+    mkdir -p "$tmp_dir/folded-ok" "$tmp_dir/literal-ok" "$tmp_dir/folded-mismatch" "$tmp_dir/folded-clip"
+    cat > "$tmp_dir/folded-ok/SKILL.md" <<'EOF'
+---
+name: >-
+  folded-ok
+description: "Valid folded block scalar name."
+---
+EOF
+    "${cmd[@]}" check-frontmatter "$tmp_dir/folded-ok" >/dev/null
+    cat > "$tmp_dir/literal-ok/SKILL.md" <<'EOF'
+---
+name: |-
+  literal-ok
+description: "Valid literal block scalar name."
+---
+EOF
+    "${cmd[@]}" check-frontmatter "$tmp_dir/literal-ok" >/dev/null
+    cat > "$tmp_dir/folded-mismatch/SKILL.md" <<'EOF'
+---
+name: >-
+  folded-mismatch
+  extra
+description: "Folded block scalar name that evaluates to two words."
+---
+EOF
+    if "${cmd[@]}" check-frontmatter "$tmp_dir/folded-mismatch" >/dev/null 2>&1; then
+      echo "Expected folded 'name:' evaluating to 'folded-mismatch extra' to fail check-frontmatter" >&2
+      exit 1
+    fi
+    cat > "$tmp_dir/folded-clip/SKILL.md" <<'EOF'
+---
+name: >
+  folded-clip
+description: "Clipped block scalar name retains a trailing newline."
+---
+EOF
+    if "${cmd[@]}" check-frontmatter "$tmp_dir/folded-clip" >/dev/null 2>&1; then
+      echo "Expected clipped '>' 'name:' (with trailing newline) to fail check-frontmatter" >&2
+      exit 1
+    fi
 
     # Test shell-pointers (python3 + uv run, excluding non-script commands and option values)
     sp_out="$("${cmd[@]}" shell-pointers alpha)"
@@ -188,7 +232,7 @@ EOF
     echo "$sp_out" | grep -q "scripts/res_space.py"
     echo "$sp_out" | grep -q "scripts/res_eq.py"
     echo "$sp_out" | grep -q "scripts/attached_short.py"
-    echo "$sp_out" | grep -q "scripts/rel_dir.py"
+    echo "$sp_out" | grep -q "  sub/scripts/rel_dir\.py$"
     echo "$sp_out" | grep -q "  check\.py$"
     echo "$sp_out" | grep -q "  audit$"
     echo "$sp_out" | grep -q "  tool$"
@@ -325,6 +369,8 @@ fi
 (
   export PATH="$FALLBACK_TMP/bin"
   export XDG_BIN_HOME=""
+  export GIT_CONFIG_GLOBAL=/dev/null
+  export GIT_CONFIG_NOSYSTEM=1
   run_smoke_tests "scripts/garage fallback ($(python3 --version))" "$GARAGE_BIN"
 )
 # Also verify an old uv (< 0.4.19, lacking --script) falls through to python3.
@@ -342,10 +388,73 @@ PATH="$FALLBACK_TMP/bin" HOME="$FALLBACK_TMP/home" XDG_BIN_HOME="" "$GARAGE_BIN"
 echo "  ok: scripts/garage skips old uv (< 0.4.19) and falls back to python3"
 rm -rf "$FALLBACK_TMP"
 
-# On macOS, verify symlinked /usr/bin/python3 is still skipped when xcode-select fails.
+# Verify macOS CLT guard applies to uv discovery & retry without breaking CLT-installed discovery.
+CLT_TMP="$(mktemp -d)"
+mkdir -p "$CLT_TMP/bin" "$CLT_TMP/home"
+for tool in sh dirname readlink cat; do
+  if tool_path="$(command -v "$tool" 2>/dev/null)"; then
+    ln -sf "$tool_path" "$CLT_TMP/bin/$tool"
+  fi
+done
+printf '#!/bin/sh\necho Darwin\n' > "$CLT_TMP/bin/uname"
+printf '#!/bin/sh\nexit 2\n' > "$CLT_TMP/bin/xcode-select"
+cat > "$CLT_TMP/bin/uv" <<'EOF'
+#!/bin/sh
+if [ "${1:-}" = "--version" ]; then
+  echo "uv 0.4.19"
+  exit 0
+fi
+printf '%s\n' "$*" >> "$UV_LOG"
+case "$*" in
+  *"--python-preference only-managed"*) ;;
+  *)
+    echo "missing --python-preference only-managed: $*" >&2
+    exit 91
+    ;;
+esac
+if [ "${UV_MANAGED_PYTHON:-}" != "" ]; then
+  echo "UV_MANAGED_PYTHON should be unset when passing --python-preference" >&2
+  exit 92
+fi
+if [ "${1:-}" = "python" ]; then
+  exit 1
+fi
+exit 0
+EOF
+chmod +x "$CLT_TMP/bin/uname" "$CLT_TMP/bin/xcode-select" "$CLT_TMP/bin/uv"
+PATH="$CLT_TMP/bin" HOME="$CLT_TMP/home" XDG_BIN_HOME="" UV_MANAGED_PYTHON=1 UV_LOG="$CLT_TMP/uv_noclt.log" \
+  "$GARAGE_BIN" home >/dev/null
+grep -q "^python find .*--python-preference only-managed" "$CLT_TMP/uv_noclt.log"
+grep -q "^run .*--python-preference only-managed" "$CLT_TMP/uv_noclt.log"
+# With xcode-select succeeding (CLT installed), normal uv discovery must NOT force --python-preference.
+printf '#!/bin/sh\necho /Library/Developer/CommandLineTools\nexit 0\n' > "$CLT_TMP/bin/xcode-select"
+cat > "$CLT_TMP/bin/uv" <<'EOF'
+#!/bin/sh
+if [ "${1:-}" = "--version" ]; then
+  echo "uv 0.4.19"
+  exit 0
+fi
+printf '%s\n' "$*" >> "$UV_LOG"
+case "$*" in
+  *"--python-preference"*)
+    echo "unexpected --python-preference when CLT is installed: $*" >&2
+    exit 93
+    ;;
+esac
+exit 0
+EOF
+chmod +x "$CLT_TMP/bin/xcode-select" "$CLT_TMP/bin/uv"
+PATH="$CLT_TMP/bin" HOME="$CLT_TMP/home" XDG_BIN_HOME="" UV_LOG="$CLT_TMP/uv_clt.log" \
+  "$GARAGE_BIN" home >/dev/null
+grep -q "^python find " "$CLT_TMP/uv_clt.log"
+grep -q "^run " "$CLT_TMP/uv_clt.log"
+rm -rf "$CLT_TMP"
+echo "  ok: scripts/garage restricts uv discovery when macOS CLT is absent and preserves it when CLT exists"
+
+# On macOS, verify symlinked /usr/bin/python3 is still skipped when xcode-select fails (with and without uv).
 if [ "$(uname -s)" = "Darwin" ] && [ -x /usr/bin/python3 ]; then
   STUB_TMP="$(mktemp -d)"
-  mkdir -p "$STUB_TMP/bin" "$STUB_TMP/home"
+  mkdir -p "$STUB_TMP/bin" "$STUB_TMP/home" "$STUB_TMP/no-managed"
   for tool in sh dirname readlink uname cat; do
     if tool_path="$(command -v "$tool" 2>/dev/null)"; then
       ln -sf "$tool_path" "$STUB_TMP/bin/$tool"
@@ -356,12 +465,28 @@ if [ "$(uname -s)" = "Darwin" ] && [ -x /usr/bin/python3 ]; then
   chmod +x "$STUB_TMP/bin/xcode-select"
   stub_status=0
   stub_out="$(PATH="$STUB_TMP/bin" HOME="$STUB_TMP/home" XDG_BIN_HOME="" "$GARAGE_BIN" home 2>&1)" || stub_status=$?
-  rm -rf "$STUB_TMP"
   if [ "$stub_status" -ne 127 ]; then
+    rm -rf "$STUB_TMP"
     echo "Expected symlinked /usr/bin/python3 to be skipped without CLT (exit 127); got status=$stub_status output=$stub_out" >&2
     exit 1
   fi
-  echo "  ok: scripts/garage skips symlinked /usr/bin/python3 when xcode-select fails"
+  if uv_real="$(command -v uv 2>/dev/null)"; then
+    ln -sf "$uv_real" "$STUB_TMP/bin/uv"
+    uv_stub_status=0
+    uv_stub_out="$(
+      unset VIRTUAL_ENV
+      PATH="$STUB_TMP/bin" HOME="$STUB_TMP/home" XDG_BIN_HOME="" \
+        UV_PYTHON_DOWNLOADS=never UV_PYTHON_INSTALL_DIR="$STUB_TMP/no-managed" \
+        "$GARAGE_BIN" home 2>&1
+    )" || uv_stub_status=$?
+    if [ "$uv_stub_status" -eq 0 ]; then
+      rm -rf "$STUB_TMP"
+      echo "Expected uv to skip /usr/bin/python3 without CLT when no managed Python exists; got output=$uv_stub_out" >&2
+      exit 1
+    fi
+  fi
+  rm -rf "$STUB_TMP"
+  echo "  ok: scripts/garage skips symlinked /usr/bin/python3 when xcode-select fails (with and without uv)"
 fi
 
 # Test missing-runtime error message (neither uv nor python3 available).

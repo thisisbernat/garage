@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import posixpath
 import re
 import shutil
 import subprocess
@@ -573,7 +574,12 @@ def _find_uv_run_pointers(line: str) -> tuple[list[tuple[int, str]], list[tuple[
                 _is_uv_script_path(path) or (explicit_script and path and path != "-")
             ):
                 if not (uv_dir and _ANCHOR_RE.match(uv_dir)):
-                    matches.append((m.start(), path))
+                    reported = (
+                        posixpath.normpath(posixpath.join(uv_dir, path))
+                        if uv_dir and not _ANCHOR_RE.match(path)
+                        else path
+                    )
+                    matches.append((m.start(), reported))
                 span_end = cmd_end
                 next_scan = cmd_end
             elif is_quoted:
@@ -1178,6 +1184,115 @@ _YAML_SIMPLE_ESCAPES = {
     "P": "\u2029",
 }
 _YAML_HEX_ESCAPES = {"x": 2, "u": 4, "U": 8}
+_YAML_BLOCK_HEADER_RE = re.compile(
+    r"^[ \t]*([|>])([+-]?[1-9]?|[1-9]?[+-]?)(?:[ \t]+#.*|[ \t]*)$"
+)
+
+
+def _parse_yaml_block_scalar(
+    header_raw: str, lines: list[str], start_idx: int, end_idx: int
+) -> tuple[str | None, int]:
+    """Parse a YAML 1.2 block scalar starting after `start_idx` within frontmatter."""
+    m = _YAML_BLOCK_HEADER_RE.match(header_raw)
+    if not m:
+        return None, start_idx + 1
+    style = m.group(1)
+    mods = m.group(2)
+    chomp = ""
+    explicit_indent: int | None = None
+    for ch in mods:
+        if ch in ("-", "+"):
+            chomp = ch
+        else:
+            explicit_indent = int(ch)
+
+    block_indent = explicit_indent
+    leading_blank_max = 0
+    raw_block: list[str] = []
+    idx = start_idx + 1
+    while idx < end_idx:
+        line = lines[idx]
+        if not line.strip(" "):
+            if block_indent is None:
+                leading_blank_max = max(leading_blank_max, len(line))
+            raw_block.append(line)
+            idx += 1
+            continue
+        indent = len(line) - len(line.lstrip(" "))
+        if indent == 0:
+            break
+        if line[indent] == "\t" and block_indent is None:
+            return None, idx
+        if block_indent is None:
+            if leading_blank_max > indent:
+                return None, idx
+            block_indent = indent
+        elif indent < block_indent:
+            if line[indent] == "#":
+                break
+            return None, idx
+        raw_block.append(line)
+        idx += 1
+
+    if block_indent is None:
+        return ("\n" * len(raw_block) if chomp == "+" else ""), idx
+
+    stripped: list[str] = []
+    for b_line in raw_block:
+        if not b_line.strip(" ") and len(b_line) <= block_indent:
+            stripped.append("")
+        else:
+            stripped.append(b_line[block_indent:])
+
+    trailing_empty = 0
+    while stripped and stripped[-1] == "":
+        stripped.pop()
+        trailing_empty += 1
+
+    if not stripped:
+        return ("\n" * trailing_empty if chomp == "+" else ""), idx
+
+    if style == "|":
+        body = "\n".join(stripped)
+    else:
+        parts: list[str] = []
+        i = 0
+        n = len(stripped)
+        while i < n:
+            cur = stripped[i]
+            if cur == "":
+                parts.append("\n")
+                i += 1
+                continue
+            cur_more = cur[0] in (" ", "\t")
+            parts.append(cur)
+            if i + 1 < n:
+                nxt = stripped[i + 1]
+                if nxt == "":
+                    j = i + 1
+                    while j < n and stripped[j] == "":
+                        j += 1
+                    empty_count = j - (i + 1)
+                    nxt_more = j < n and stripped[j][0] in (" ", "\t")
+                    if cur_more or nxt_more:
+                        parts.append("\n" * (1 + empty_count))
+                    else:
+                        parts.append("\n" * empty_count)
+                    i = j
+                    continue
+                nxt_more = nxt[0] in (" ", "\t")
+                if cur_more or nxt_more:
+                    parts.append("\n")
+                else:
+                    parts.append(" ")
+            i += 1
+        body = "".join(parts)
+
+    if chomp == "-":
+        return body, idx
+    if chomp == "+":
+        return body + "\n" + ("\n" * trailing_empty), idx
+    return body + "\n", idx
 
 
 def _parse_yaml_scalar(raw: str) -> str:
@@ -1265,11 +1380,20 @@ def cmd_check_frontmatter(args: argparse.Namespace) -> None:
     if end_idx is None:
         raise SystemExit(f"{skill_md}: missing closing '---' YAML frontmatter delimiter")
     fm_name = None
-    for idx in range(1, end_idx):
+    idx = 1
+    while idx < end_idx:
         line = lines[idx]
         if line.startswith("name:"):
             if fm_name is not None:
                 raise SystemExit(f"{skill_md}: duplicate 'name:' field in frontmatter")
+            raw_val = line.split(":", 1)[1]
+            if _YAML_BLOCK_HEADER_RE.match(raw_val):
+                parsed, next_idx = _parse_yaml_block_scalar(raw_val, lines, idx, end_idx)
+                if parsed is None:
+                    raise SystemExit(f"{skill_md}: invalid block scalar for 'name:' in frontmatter")
+                fm_name = parsed
+                idx = next_idx
+                continue
             for next_idx in range(idx + 1, end_idx):
                 nxt = lines[next_idx]
                 if not nxt.strip() or nxt.lstrip(" \t").startswith("#"):
@@ -1279,7 +1403,8 @@ def cmd_check_frontmatter(args: argparse.Namespace) -> None:
                         f"{skill_md}: multiline 'name:' value in frontmatter is not supported"
                     )
                 break
-            fm_name = _parse_yaml_scalar(line.split(":", 1)[1])
+            fm_name = _parse_yaml_scalar(raw_val)
+        idx += 1
     if not fm_name:
         raise SystemExit(f"{skill_md}: missing 'name:' field in frontmatter")
     dir_name = Path(os.path.abspath(skill_md)).parent.name
