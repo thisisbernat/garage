@@ -39,7 +39,7 @@ The kinds are the rule and `references/harness-features.md` is the lookup table.
 Three things are never foreign features:
 - **Ordinary English words** resembling a product name (for example, "cursor location" in a text editor).
 - **An MCP server that is merely not connected on this machine** (leave it; the skill handles missing servers).
-- **An inert frontmatter field** the target harness ignores without side effects (report as inert and leave intact so upstream metadata survives).
+- **An inert frontmatter field** the target harness ignores without side effects (report as inert and leave intact so upstream metadata survives) — unless the skill relies on that field for safety or isolation, such as `disable-model-invocation: true` or `context: fork`. Then it is a finding of kind 5, tiered by **Frontmatter fields** in the reference.
 
 **Foreign sidecars** are whole files inside the skill directory that only another harness reads (such as `agents/openai.yaml` for Codex):
 - A sidecar is foreign only when neither `--for` nor any active wiring of the skill uses the harness that reads it.
@@ -110,7 +110,7 @@ If invoked directly on a parked skill inside `$GARAGE` (not called mid-flow by a
 - For `--forge`, rewrite **vocabulary** and **reference syntax** wherever they appear, prose and the frontmatter `description` included — for those two kinds, the prose *is* the feature. Keep `description` on one line, and never change `name:`.
 - Handle `none` by failure mode, keeping the author's line intact so `service-it`'s three-way merge continues to apply upstream edits cleanly:
   - **Loud-failing harness `none` in body/commands**: leave untouched.
-  - **Misread frontmatter field** tiered `none`: add a YAML comment on the line directly above it (informs readers; note in step 7 that the field remains live because loaders ignore YAML comments):
+  - **Misread frontmatter field** tiered `none` (for one the target ignores, write "ignores `<field>`" in place of "reads … not as …"): add a YAML comment on the line directly above it (informs readers; note in step 7 that the field remains live because loaders ignore YAML comments):
     ```yaml
     # tune-it: <target> reads `<field>` as <target behavior>, not as <source behavior>. Left as written.
     <field>: <value>

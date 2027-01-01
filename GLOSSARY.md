@@ -90,7 +90,7 @@ _Avoid_: command path, script path, unanchored path
 ### Adaptation & lifecycle
 
 **Foreign feature**:
-A line in a skill assuming a harness other than the target: an agent-invocation parameter, model identifier, tool name, MCP discovery pattern, misread frontmatter field, or hook/slash-command/state-path convention that the target harness rejects or acts on differently. `tune-it` checks all six kinds and tiers each substitute as `exact`, `approximate` (stating the shortfall), or `none`. Ordinary English words, an MCP server that is merely not connected, and an inert frontmatter field the target harness ignores are never foreign features.
+A line in a skill assuming a harness other than the target: an agent-invocation parameter, model identifier, tool name, MCP discovery pattern, misread frontmatter field, or hook/slash-command/state-path convention that the target harness rejects or acts on differently. `tune-it` checks all six kinds and tiers each substitute as `exact`, `approximate` (stating the shortfall), or `none`. Ordinary English words, an MCP server that is merely not connected, and an inert frontmatter field the target harness ignores are never foreign features, except a field the skill relies on for safety or isolation.
 _Avoid_: incompatibility, harness mismatch, unsupported feature
 
 **Forge assumption**:

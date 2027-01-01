@@ -65,7 +65,7 @@ Harness-specific frontmatter behavior:
 - **Codex**: acts on `name` and `description` (plus `agents/openai.yaml`, where `policy.allow_implicit_invocation: false` is an `approximate` substitute for `disable-model-invocation: true`); ignores Claude-only execution fields (`context`, `agent`, `hooks`, `paths`, `disable-model-invocation`).
 - **Antigravity**: acts on `name` and `description`; has no implicit-invocation switch and ignores Claude-only execution fields (`context`, `agent`, `hooks`, `paths`, `disable-model-invocation`).
 
-When a skill relies on a Claude-only safety or isolation field (such as `context: fork` outside Claude Code, or `disable-model-invocation: true` on Antigravity or `portable`), tier it as `approximate` (where a substitute such as Codex's `agents/openai.yaml` exists) or `none`, and warn clearly unless reinforced in the description and body instructions.
+When a skill relies on a Claude-only safety or isolation field (such as `context: fork` outside Claude Code, or `disable-model-invocation: true` on Antigravity or `portable`), tier it as `approximate` (where a substitute such as Codex's `agents/openai.yaml` exists: add it, and keep the field as written) or `none`, and warn clearly unless reinforced in the description and body instructions.
 
 ## Hook, slash-command, and state-path conventions
 
