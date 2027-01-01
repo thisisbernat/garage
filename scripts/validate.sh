@@ -312,6 +312,21 @@ EOF
     rm -rf "$fake_garage/skills/nested-repo/.git"
     "$py_bin" "$GARAGE_PY" commit "park: nested-repo (authored)" >/dev/null
     git -C "$fake_garage" ls-tree -r --name-only HEAD -- skills/nested-repo | grep -q "^skills/nested-repo/SKILL.md$"
+
+    # Checkpoint must capture newly added files even with status.showUntrackedFiles=no
+    git -C "$fake_garage" config status.showUntrackedFiles no
+    echo "extra helper" > "$fake_garage/skills/nested-repo/notes.md"
+    "$py_bin" "$GARAGE_PY" checkpoint nested-repo >/dev/null
+    git -C "$fake_garage" ls-tree -r --name-only HEAD -- skills/nested-repo | grep -q "^skills/nested-repo/notes.md$"
+    git -C "$fake_garage" config --unset status.showUntrackedFiles
+
+    # Checkpoint must exit non-zero if git status fails (e.g. corrupt index)
+    broken_garage="$tmp_dir/broken-garage"
+    GARAGE_HOME="$broken_garage" "$py_bin" "$GARAGE_PY" init >/dev/null
+    mkdir -p "$broken_garage/skills/broken"
+    echo "draft" > "$broken_garage/skills/broken/SKILL.md"
+    printf 'not-a-valid-git-index' > "$broken_garage/.git/index"
+    ! GARAGE_HOME="$broken_garage" "$py_bin" "$GARAGE_PY" checkpoint broken 2>/dev/null
   )
   rm -rf "$tmp_dir"
   echo "  ok: smoke tests passed ($label)"

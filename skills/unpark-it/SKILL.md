@@ -63,7 +63,7 @@ If `--unwire-only`, stop here and jump to step 6.
 
 ## 5. Remove the garage copy and clean up unused assets
 
-1. **Checkpoint uncommitted edits** (so any recent manual edits to `<skill>` are preserved in `$GARAGE`'s git history before removal):
+1. **Checkpoint uncommitted edits** (so any recent manual edits to `<skill>` are preserved in `$GARAGE`'s git history before removal; stop without deleting anything if this command exits non-zero):
    ```sh
    python3 "$GARAGE_PY" checkpoint "<skill>"
    ```

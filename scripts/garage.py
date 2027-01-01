@@ -339,15 +339,21 @@ def cmd_checkpoint(args: argparse.Namespace) -> None:
 
     target = f"skills/{args.skill}"
     check_no_nested_git_metadata(home, [target])
-    status = git_run(home, ["status", "--porcelain", "--", target])
-    if status.returncode != 0 or not status.stdout.strip():
+    status = git_run(home, ["status", "--porcelain", "--untracked-files=all", "--", target])
+    if status.returncode != 0:
+        raise SystemExit(f"git status failed: {status.stderr.strip() or 'unknown error'}")
+    if not status.stdout.strip():
         return
 
     msg = args.message or f"edit: local changes to {args.skill}"
-    git_run(home, ["add", "-A", "--", target], check=True)
-    diff_res = git_run(home, ["diff", "--cached", "--quiet"])
+    add_res = git_run(home, ["add", "-A", "--", target])
+    if add_res.returncode != 0:
+        raise SystemExit(f"git add failed: {add_res.stderr.strip() or 'unknown error'}")
+    diff_res = git_run(home, ["diff", "--cached", "--quiet", "--", target])
     if diff_res.returncode == 0:
         return
+    if diff_res.returncode != 1:
+        raise SystemExit(f"git diff failed: {diff_res.stderr.strip() or 'unknown error'}")
     res = git_commit_with_fallback(home, msg)
     if res.returncode != 0:
         raise SystemExit(f"git checkpoint commit failed: {res.stderr.strip()}")
