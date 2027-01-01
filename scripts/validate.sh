@@ -249,7 +249,69 @@ import json, sys
 d = json.loads(sys.argv[1])
 c = d["candidates"][0]
 assert c["isSymlink"] and c["symlinkTarget"]
+rels = {s["harness"] + ":" + s["scope"]: s["relation"] for s in c["siblings"]}
+assert rels["claude:user"] == "symlink-target", rels
+assert rels["opencode:user"] == "identical-copy", rels
 ' "$insp_sym"
+
+    # Directory symlinks must not be silently skipped in sibling comparisons
+    mkdir -p "$tmp_dir/scripts_a" "$tmp_dir/scripts_b"
+    echo "a" > "$tmp_dir/scripts_a/run.sh"
+    echo "b" > "$tmp_dir/scripts_b/run.sh"
+    ln -s "$tmp_dir/scripts_a" "$fake_home/.claude/skills/local-one/scripts"
+    ln -s "$tmp_dir/scripts_b" "$fake_home/.config/opencode/skills/local-one/scripts"
+    insp_dirsym="$("$py_bin" "$GARAGE_PY" inspect-local "$fake_home/.claude/skills/local-one" --project "$fake_project" --json)"
+    "$py_bin" -c '
+import json, sys
+c = json.loads(sys.argv[1])["candidates"][0]
+rels = {s["harness"] + ":" + s["scope"]: s["relation"] for s in c["siblings"]}
+assert rels["opencode:user"] == "differing-copy", rels
+' "$insp_dirsym"
+    rm "$fake_home/.claude/skills/local-one/scripts" "$fake_home/.config/opencode/skills/local-one/scripts"
+
+    # Unreadable files (and dangling symlinks) must not compare equal to empty files
+    : > "$fake_home/.claude/skills/local-one/note.txt"
+    ln -s "$tmp_dir/does-not-exist" "$fake_home/.config/opencode/skills/local-one/note.txt"
+    insp_dangling="$("$py_bin" "$GARAGE_PY" inspect-local "$fake_home/.claude/skills/local-one" --project "$fake_project" --json)"
+    "$py_bin" -c '
+import json, sys
+c = json.loads(sys.argv[1])["candidates"][0]
+rels = {s["harness"] + ":" + s["scope"]: s["relation"] for s in c["siblings"]}
+assert rels["opencode:user"] == "differing-copy", rels
+' "$insp_dangling"
+    rm "$fake_home/.config/opencode/skills/local-one/note.txt"
+    if [ "$(id -u)" -ne 0 ]; then
+      echo "secret" > "$fake_home/.config/opencode/skills/local-one/note.txt"
+      chmod 000 "$fake_home/.config/opencode/skills/local-one/note.txt"
+      insp_unreadable="$("$py_bin" "$GARAGE_PY" inspect-local "$fake_home/.claude/skills/local-one" --project "$fake_project" --json)"
+      "$py_bin" -c '
+import json, sys
+c = json.loads(sys.argv[1])["candidates"][0]
+rels = {s["harness"] + ":" + s["scope"]: s["relation"] for s in c["siblings"]}
+assert rels["opencode:user"] == "differing-copy", rels
+' "$insp_unreadable"
+      chmod 600 "$fake_home/.config/opencode/skills/local-one/note.txt"
+      rm "$fake_home/.config/opencode/skills/local-one/note.txt"
+    fi
+    rm "$fake_home/.claude/skills/local-one/note.txt"
+
+    # Nested .git metadata inside skills/ must be rejected before committing
+    mkdir -p "$fake_garage/skills/nested-repo"
+    cat > "$fake_garage/skills/nested-repo/SKILL.md" <<'EOF'
+---
+name: nested-repo
+description: "Nested git repo test."
+---
+
+Body.
+EOF
+    git -C "$fake_garage/skills/nested-repo" init -q
+    git -C "$fake_garage/skills/nested-repo" -c user.name=test -c user.email=test@local add SKILL.md
+    git -C "$fake_garage/skills/nested-repo" -c user.name=test -c user.email=test@local commit -q -m "init nested"
+    ! "$py_bin" "$GARAGE_PY" commit "should fail with nested git" 2>/dev/null
+    rm -rf "$fake_garage/skills/nested-repo/.git"
+    "$py_bin" "$GARAGE_PY" commit "park: nested-repo (authored)" >/dev/null
+    git -C "$fake_garage" ls-tree -r --name-only HEAD -- skills/nested-repo | grep -q "^skills/nested-repo/SKILL.md$"
   )
   rm -rf "$tmp_dir"
   echo "  ok: smoke tests passed ($label)"
@@ -341,11 +403,13 @@ EOF
     rm -rf "$OC_TMP"
   }
   trap cleanup_oc EXIT
-  for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
-    curl -sf -u opencode:validate-test "http://127.0.0.1:$OC_PORT/api/plugin" >/dev/null 2>&1 && break
+  for _ in $(seq 1 30); do
+    oc_plugins="$(curl -sf -u opencode:validate-test "http://127.0.0.1:$OC_PORT/api/plugin" 2>/dev/null || true)"
+    if echo "$oc_plugins" | grep -q '"id":"garage"'; then
+      break
+    fi
     sleep 0.2
   done
-  sleep 0.5
   curl -sf -u opencode:validate-test "http://127.0.0.1:$OC_PORT/api/plugin" | python3 -c '
 import json, sys
 plugins = {p["id"]: p["state"]["status"] for p in json.load(sys.stdin)["data"]}

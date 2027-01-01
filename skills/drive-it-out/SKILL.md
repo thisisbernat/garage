@@ -68,8 +68,9 @@ If `<destination-dir>/<final-name>` is a garage symlink for `<skill>`, unwire th
    ```
 2. If renamed (`<final-name>` != `<skill>`), update `name:` in `<destination-dir>/<final-name>/SKILL.md` frontmatter to match `<final-name>`.
 3. **Carry the license inside the skill**:
-   - For `authored` skills without `licensePath`, skip third-party license copying and `unstated` warnings (any `LICENSE` already inside `$GARAGE/skills/<skill>/` was copied in item 1).
-   - For third-party skills: if `licensePath` exists, copy `$GARAGE/licenses/<licensePath>` into `<destination-dir>/<final-name>/` (keeping its filename, e.g., `LICENSE`), read its terms, and add a brief change notice if required (for example Apache-2.0 when modified). If `license` is `unstated`, warn clearly when the destination is a public repository or published plugin (mentioning `licenseDeclared`/`licenseDeclaredIn` if recorded).
+   - If `licensePath` is recorded (regardless of `state`), copy `$GARAGE/licenses/<licensePath>` into `<destination-dir>/<final-name>/` (keeping its filename, e.g., `LICENSE`). For third-party skills, also read its terms and add a brief change notice if required (for example Apache-2.0 when modified).
+   - Otherwise, for `authored` skills without `licensePath`, skip third-party license copying and `unstated` warnings (any `LICENSE` already inside `$GARAGE/skills/<skill>/` was copied in item 1).
+   - Otherwise (third-party skills where `license` is `unstated`), warn clearly when the destination is a public repository or published plugin (mentioning `licenseDeclared`/`licenseDeclaredIn` if recorded).
 4. **Copy shared files (do not move them)**:
    - If the skill uses a shared directory under `$GARAGE/<shared-dir>`, copy `$GARAGE/<shared-dir>` whole into `<destination-dir>/<final-name>/<shared-dir>` and update the escaping `../..` pointers inside `<destination-dir>/<final-name>/` to point to the local copy. Leave `$GARAGE/<shared-dir>` intact for any remaining group members until step 5 checks whether any remain.
 5. **Fix shell pointers**: Anchor any broken relative script invocations from `shellPointers` so they resolve reliably from the skill's base directory.
@@ -110,7 +111,7 @@ If the user cancels here, note that deleting `<destination-dir>/<final-name>` cl
      rm -rf "$GARAGE/skills/<skill>"
      python3 "$GARAGE_PY" provenance-delete "<skill>"
      ```
-   - **Prune unused license**: If no remaining entry in `$GARAGE/provenance.json` references the same `licensePath`, delete `$GARAGE/licenses/<licensePath>` and any empty parent directories.
+   - **Prune unused license**: If the driven-out entry carried `licensePath` and no remaining entry in `$GARAGE/provenance.json` (regardless of `state`) references the same `licensePath`, delete `$GARAGE/licenses/<licensePath>` and any empty parent directories.
    - **Prune unused shared directory**: If this was the last member of its `sharedFiles` group, delete `$GARAGE/<shared-dir>` and run `python3 "$GARAGE_PY" provenance-delete-shared "<url>"`.
    - **Git checkpoint**: Commit the garage cleanup:
      ```sh
@@ -121,6 +122,6 @@ If the user cancels here, note that deleting `<destination-dir>/<final-name>` cl
 
 Report four things clearly:
 1. **Where it landed**: `<destination-dir>/<final-name>`, final name, target harness(es), and adaptations/fixes applied.
-2. **License & provenance pin**: for third-party skills, where the license landed (and any change notice added), plus the original pin (`url`, `path`, `ref`, `sha`, and any `licenseDeclared`) printed cleanly so the user can paste it into their git commit message now that the garage record is gone. Omit the upstream-pin block for `authored` skills.
+2. **License & provenance pin**: where any carried license landed (and any change notice added), plus for third-party skills the original pin (`url`, `path`, `ref`, `sha`, and any `licenseDeclared`) printed cleanly so the user can paste it into their git commit message now that the garage record is gone. Omit the upstream-pin block for `authored` skills.
 3. **Garage cleanup**: symlinks removed, callers rewritten (and marked `forked`), and any pruned license or shared directory — or why the parked copy was kept.
 4. **Next step**: if driven out into a git repo or plugin, run that repo's own validation (e.g., `claude plugin validate --strict` / `agy plugin validate --strict`) and commit the new skill.

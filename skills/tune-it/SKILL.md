@@ -18,7 +18,7 @@ A skill written for one harness often carries that harness's tooling inside its 
 - **Modes**:
   - Default: adapt foreign features in place (exact & approximate tiers), follow affected prose, mark unsubstitutable misread frontmatter fields, and validate frontmatter.
   - `--detect`: report every finding and foreign sidecar without modifying any file.
-  - `--remove`: delete only foreign sidecar files that are unused by the target harness(es) and by any active wiring of the skill. Leaves foreign features untouched and leaves a parked skill `tracked`.
+  - `--remove`: delete only foreign sidecar files that are unused by the target harness(es) and by any active wiring of the skill. Leaves foreign features untouched and leaves a parked skill's `state` unchanged.
 
 `tune-it` never asks for confirmation on its own: when called by `park-it` or `service-it`, the caller holds the gate; when invoked directly by the user, the invocation is the gate.
 

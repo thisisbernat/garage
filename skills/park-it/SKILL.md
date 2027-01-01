@@ -51,7 +51,8 @@ Act on the JSON result before copying anything:
 - **Pre-delete & sibling facts to carry into step 5's gate**:
   - `isSymlink == true`: record `symlinkTarget`. Never follow or delete the symlink's target; only offer to remove/replace the symlink itself (or leave it untouched).
   - `git.tracked == true`: warn at the gate that deleting it dirties that git repo and wiring a symlink back in place will not hide a tracked deletion via `.git/info/exclude`.
-  - `siblings`: group non-garage siblings into actionable (`identical-copy` or `symlink-to-original` with `gitTracked == false`) and warning-only (`differing-copy`, `symlink-elsewhere`, or any `gitTracked == true` sibling, which must be reported and left untouched).
+  - Standalone git repo (`git.inGitRepo == true` and `git.repoRoot == resolvedPath`, or `.git` exists inside the candidate directory): warn at the gate that nested `.git` metadata is stripped on copy, so deleting the original discards its standalone commit history unless the user explicitly approves discarding it.
+  - `siblings`: group non-garage siblings into actionable (`identical-copy` or `symlink-to-original` with `gitTracked == false`) and warning-only (`differing-copy`, `symlink-target`, `symlink-elsewhere`, or any `gitTracked == true` sibling, which must be reported and left untouched).
 
 Skip step 2 and proceed to step 3 (copying the resolved bundle content into `$GARAGE/skills/<name>/`).
 
@@ -96,7 +97,7 @@ Record the repo-relative license path for step 4. If no license file exists, che
 
 ## 3. Place it flat and check shared files
 
-Place the bundle into `$GARAGE/skills/<name>/`, where `<name>` is `--as` if supplied, else the skill directory's leaf name (or the frontmatter `name:` for Branch C). Drop any upstream taxonomy buckets (for example, `skills/engineering/domain-modeling` becomes `$GARAGE/skills/domain-modeling/`). For Branch B, copy with `cp -RL` (or copy from `resolvedPath`) so the garage always stores real files rather than a symlink back to the original.
+Place the bundle into `$GARAGE/skills/<name>/`, where `<name>` is `--as` if supplied, else the skill directory's leaf name (or the frontmatter `name:` for Branch C). Drop any upstream taxonomy buckets (for example, `skills/engineering/domain-modeling` becomes `$GARAGE/skills/domain-modeling/`). For Branch B, copy dereferenced files (`cp -RL "<resolvedPath>/." "$GARAGE/skills/<name>/"`) and remove any nested `.git` metadata (`find "$GARAGE/skills/<name>" -name .git -prune -exec rm -rf {} +`) so the garage always stores and commits real skill files rather than a symlink back to the original or an embedded gitlink.
 
 If `$GARAGE/skills/<name>` already exists for a different skill, stop and ask for a new name (`^[a-z0-9][a-z0-9-]*$`). When parking under a different name than upstream's directory, update `name:` in `SKILL.md` frontmatter to match `<name>` (leaves third-party skills `tracked`).
 
@@ -143,8 +144,8 @@ Run all checks before modifying or wiring anything:
 
 Ask the user in a single concise gate (only include items that apply — skip clean passes):
 - **Adopted original cleanup (Branch B only)**:
-  - Delete the original at `<displayPath>` after committing to `$GARAGE`, or keep it? Surface any symlink warning (only the symlink would be unlinked, never its target) and any `git.tracked` warning explicitly before asking.
-  - If actionable siblings (`identical-copy` or `symlink-to-original`, not `gitTracked`) exist, offer to replace them with garage symlinks too. Always list any `differing-copy` or `gitTracked` siblings as warnings that will be left untouched.
+  - Delete the original at `<displayPath>` after committing to `$GARAGE`, or keep it? Surface any symlink warning (only the symlink would be unlinked, never its target), any standalone git repo warning (deleting discards its commit history because `.git` is not copied into `$GARAGE`; keep it unless explicitly approved), and any `git.tracked` warning explicitly before asking.
+  - If actionable siblings (`identical-copy` or `symlink-to-original`, not `gitTracked`) exist, offer to replace them with garage symlinks too. Always list any `differing-copy`, `symlink-target`, or `gitTracked` siblings as warnings that will be left untouched.
 - **Where to wire** (unless already specified via `--scope`):
   - **User-level** (specify harnesses: `claude`, `codex`, `antigravity`, `opencode`, or all detected), **project-scoped** (with optional `.git/info/exclude`), **both**, or **garage only**.
   - For Branch B: if deleting the original from a harness dir, default to re-wiring that harness/scope (plus any others requested); if keeping the original, note that its path cannot be wired with the same name unless parked with `--as <new-name>`.
@@ -195,11 +196,11 @@ If step 3 placed a new shared directory, record it with `python3 "$GARAGE_PY" pr
 - If instruction edits (`tune-it`, stale-name rewrites, or authored `shellPointers` fixes) were approved:
   - Commit the initial parked snapshot **first**, then apply the approved edits, update `provenance.json` (`state` -> `"forked"` for third-party, keep `"authored"` for authored; refresh `shellPointers` if fixed), and commit the adaptation separately (`tune: <name> for <target>` or `park: adapt <name>`).
 
-**Clean up approved local originals (Branch B only — only after the garage commit succeeds so the parked copy is safely recorded first)**:
+**Clean up approved local originals (Branch B only — only after the garage commit succeeds and, when `$GARAGE` is a git repo, `git -C "$GARAGE" ls-tree -r --name-only HEAD -- "skills/<name>"` confirms `skills/<name>/SKILL.md` is recorded in `HEAD` rather than an embedded gitlink)**:
 - If the user approved deleting the original:
   - If `isSymlink == true`, unlink only the symlink (`rm "<path>"`) — never delete `symlinkTarget`.
   - Otherwise remove the original directory (`rm -rf "<path>"`).
-- For each approved non-git-tracked `identical-copy` or `symlink-to-original` sibling, remove it (`rm` for symlink, `rm -rf` for identical copy) so `wire` can link it cleanly. Never remove a `differing-copy` or unapproved `gitTracked` path.
+- For each approved non-git-tracked `identical-copy` or `symlink-to-original` sibling, remove it (`rm` for symlink, `rm -rf` for identical copy) so `wire` can link it cleanly. Never remove a `differing-copy`, `symlink-target`, or unapproved `gitTracked` path.
 
 **Wire symlinks** (recorded in gitignored `$GARAGE/wiring.json`):
 
@@ -214,7 +215,7 @@ Clean up any temporary `/tmp/park-<sha>*` files.
 
 Summarize clearly:
 - What was parked (`$GARAGE/skills/<name>`), its state (`tracked`, `forked`, or `authored`), source (`url`/`ref`/`sha`, `origin`, or conversation draft), license (for third-party), and git checkpoint commit(s) created in `$GARAGE`.
-- For Branch B: whether the original was deleted or kept, any sibling duplicates replaced with symlinks, and any `differing-copy` or `gitTracked` paths left untouched.
+- For Branch B: whether the original was deleted or kept, any sibling duplicates replaced with symlinks, and any `differing-copy`, `symlink-target`, or `gitTracked` paths left untouched.
 - Every symlink created (and `.git/info/exclude` entries added), when harnesses pick it up (next session/reload), and that `garage:wire-it` can adjust symlinks later.
 - Passes run (naming clean ones in one line) and what changed.
 - Any shared files placed, `companionsMissing`, and remaining `shellPointers`.

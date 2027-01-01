@@ -63,20 +63,24 @@ If `--unwire-only`, stop here and jump to step 6.
 
 ## 5. Remove the garage copy and clean up unused assets
 
-1. Delete the parked bundle inside `$GARAGE`:
+1. **Checkpoint uncommitted edits** (so any recent manual edits to `<skill>` are preserved in `$GARAGE`'s git history before removal):
+   ```sh
+   python3 "$GARAGE_PY" checkpoint "<skill>"
+   ```
+2. Delete the parked bundle inside `$GARAGE`:
    ```sh
    rm -rf "$GARAGE/skills/<skill>"
    ```
-2. Remove the entry from `$GARAGE/provenance.json`:
+3. Remove the entry from `$GARAGE/provenance.json`:
    ```sh
    python3 "$GARAGE_PY" provenance-delete "<skill>"
    ```
-3. **Prune unused license**: If the entry carried `licensePath`, check whether any remaining entry in `$GARAGE/provenance.json` still references the same `licensePath`. If none does, delete `$GARAGE/licenses/<licensePath>` and prune any empty parent directories under `$GARAGE/licenses/`.
-4. **Prune unused shared directory**: If the skill belonged to a `sharedFiles` group under its `url`, check whether any remaining parked skill with that `url` still reaches that shared directory (via `python3 "$GARAGE_PY" shared-files`). If none does, remove the shared directory `$GARAGE/<shared-dir>` and delete the shared record:
+4. **Prune unused license**: If the entry carried `licensePath`, check whether any remaining entry in `$GARAGE/provenance.json` still references the same `licensePath`. If none does, delete `$GARAGE/licenses/<licensePath>` and prune any empty parent directories under `$GARAGE/licenses/`.
+5. **Prune unused shared directory**: If the skill belonged to a `sharedFiles` group under its `url`, check whether any remaining parked skill with that `url` still reaches that shared directory (via `python3 "$GARAGE_PY" shared-files`). If none does, remove the shared directory `$GARAGE/<shared-dir>` and delete the shared record:
    ```sh
    python3 "$GARAGE_PY" provenance-delete-shared "<url>"
    ```
-5. **Git checkpoint**: Record the removal in `$GARAGE` (note: if the user ever wants it back, it remains recoverable from `git -C "$GARAGE" log`):
+6. **Git checkpoint**: Record the removal in `$GARAGE` (note: if the user ever wants it back, it remains recoverable from `git -C "$GARAGE" log`):
    ```sh
    python3 "$GARAGE_PY" commit "unpark: <skill>"
    ```

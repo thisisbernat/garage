@@ -272,6 +272,37 @@ def cmd_init(args: argparse.Namespace) -> None:
     print(f"Initialized garage at {home} ({git_note})")
 
 
+def check_no_nested_git_metadata(home: Path, paths: list[str] | None = None) -> None:
+    skills_dir = home / "skills"
+    if not skills_dir.is_dir():
+        return
+    roots: list[Path] = []
+    if paths:
+        for raw in paths:
+            candidate = home / raw
+            if candidate.exists() and is_within(candidate, skills_dir):
+                roots.append(candidate)
+    else:
+        roots.append(skills_dir)
+
+    nested: list[str] = []
+    for root in roots:
+        if not root.is_dir():
+            continue
+        for dirpath, dirnames, filenames in os.walk(root):
+            if ".git" in dirnames:
+                nested.append((Path(dirpath) / ".git").relative_to(home).as_posix())
+                dirnames.remove(".git")
+            if ".git" in filenames:
+                nested.append((Path(dirpath) / ".git").relative_to(home).as_posix())
+    if nested:
+        joined = ", ".join(sorted(nested))
+        raise SystemExit(
+            f"Refusing to commit nested git metadata inside skills/: {joined}. "
+            "Remove nested .git entries before committing."
+        )
+
+
 def cmd_commit(args: argparse.Namespace) -> None:
     home = garage_home()
     if not is_git_repo(home):
@@ -281,8 +312,10 @@ def cmd_commit(args: argparse.Namespace) -> None:
     ensure_garage_gitignore(home)
     if args.paths:
         paths = [p.strip() for raw in args.paths for p in raw.split(",") if p.strip()]
+        check_no_nested_git_metadata(home, paths)
         add_res = git_run(home, ["add", "-A", "--", *paths])
     else:
+        check_no_nested_git_metadata(home)
         add_res = git_run(home, ["add", "-A"])
     if add_res.returncode != 0:
         raise SystemExit(f"git add failed: {add_res.stderr.strip()}")
@@ -305,6 +338,7 @@ def cmd_checkpoint(args: argparse.Namespace) -> None:
         return
 
     target = f"skills/{args.skill}"
+    check_no_nested_git_metadata(home, [target])
     status = git_run(home, ["status", "--porcelain", "--", target])
     if status.returncode != 0 or not status.stdout.strip():
         return
@@ -978,10 +1012,22 @@ def git_info_for(path: Path) -> dict[str, Any]:
     }
 
 
-def dir_snapshot(root: Path) -> dict[str, bytes]:
+def dir_snapshot(root: Path) -> dict[str, bytes] | None:
     snap: dict[str, bytes] = {}
-    for dirpath, dirnames, filenames in os.walk(root):
-        dirnames[:] = sorted(d for d in dirnames if d != ".git")
+    walk_failed = False
+
+    def on_error(_err: OSError) -> None:
+        nonlocal walk_failed
+        walk_failed = True
+
+    for dirpath, dirnames, filenames in os.walk(root, onerror=on_error):
+        if walk_failed:
+            return None
+        filtered = sorted(d for d in dirnames if d != ".git")
+        for d in filtered:
+            if (Path(dirpath) / d).is_symlink():
+                return None
+        dirnames[:] = filtered
         for fname in sorted(filenames):
             if fname == ".DS_Store":
                 continue
@@ -990,12 +1036,18 @@ def dir_snapshot(root: Path) -> dict[str, bytes]:
             try:
                 snap[rel] = fpath.read_bytes()
             except OSError:
-                snap[rel] = b""
-    return snap
+                return None
+    return None if walk_failed else snap
 
 
 def dirs_equal(a: Path, b: Path) -> bool:
-    return dir_snapshot(a) == dir_snapshot(b)
+    snap_a = dir_snapshot(a)
+    if snap_a is None:
+        return False
+    snap_b = dir_snapshot(b)
+    if snap_b is None:
+        return False
+    return snap_a == snap_b
 
 
 def inspect_candidate(path: Path, hdirs: list[tuple[str, str, Path]]) -> dict[str, Any]:
@@ -1075,6 +1127,8 @@ def find_siblings(primary: Path, skill_name: str, hdirs: list[tuple[str, str, Pa
                 relation = "symlink-to-original"
             else:
                 relation = "symlink-elsewhere"
+        elif primary_resolved is not None and sib_resolved == primary_resolved:
+            relation = "symlink-target"
         elif primary_resolved is not None and primary_resolved.is_dir() and sib.is_dir():
             relation = "identical-copy" if dirs_equal(primary_resolved, sib) else "differing-copy"
         else:
