@@ -120,7 +120,7 @@ If invoked directly on a parked skill inside `$GARAGE` (not mid-flow inside `par
     ```md
     <!-- tune-it: no <forge> equivalent. Do not run this step; say so instead. -->
     ```
-    HTML comments only work in Markdown. In any other file (a script, a YAML template) and inside `SKILL.md` frontmatter, write the same text as a comment of that file type (`# tune-it: no <forge> equivalent. ...`). For a script, also put the HTML marker above the instruction in the Markdown file that runs it, because the agent may never open the script.
+    HTML comments only work in Markdown. In any other file (a script, a YAML template) and inside `SKILL.md` frontmatter, write the same text as a comment of that file type (`# tune-it: no <forge> equivalent. ...`). For a script, also put the HTML marker above the instruction in the Markdown file that runs it, because the agent may never open the script. A file format without comments (JSON) gets no marker of its own: leave the file as it is and put the HTML marker above the instruction that reads or runs it.
   - **Ambiguous reference tiered `none`** (a bare `#123` or `GH-123`): the step still works once the reference is known, so use this marker in the same position:
     ```md
     <!-- tune-it: <reference> may be an issue (#) or a merge request (!) on <forge>. Ask which before using it. -->
@@ -149,7 +149,7 @@ Run both checks below as applicable; if either finds a defect, return to step 4 
    ```
    Parse the YAML frontmatter strictly with `python3` (`yaml`) or `ruby` (`-ryaml`) if available, confirm `name:` still equals the skill directory name, and for every misread frontmatter field tiered `none`, confirm `# tune-it:` sits directly above it inside frontmatter (`sed -n '1,/^---$/p' "<dir>/SKILL.md" | grep -n -B1 "^<field>:"`).
 2. **Residual grep sweep** (always run when instructions changed): re-run step 1's grep for every active axis over `<dir>`. Every surviving hit must be one of:
-   - a `none` carrying its `<!-- tune-it:` or `# tune-it:` marker, or an explicitly reported loud-failing harness `none`,
+   - a `none` carrying its `<!-- tune-it:` or `# tune-it:` marker (for JSON, on the instruction that reads or runs the file), or an explicitly reported loud-failing harness `none`,
    - one of the exclusions listed above (ordinary English, unconfigured MCP server, inert frontmatter, or GitHub-as-subject), or
    - a name or value GitLab uses too (`CODEOWNERS`, issue `#123`, the `mergeable` value of `detailed_merge_status`, `merge_commit_sha`).
 

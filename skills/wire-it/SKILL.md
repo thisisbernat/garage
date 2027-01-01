@@ -89,4 +89,5 @@ Report:
 - Every symlink created, rewired, unwired, or pruned (and any `.git/info/exclude` lines added or removed).
 - Any `not-a-symlink` path left untouched for safety.
 - When a new project link sits in a repository on GitLab (by the check under **Forge axis** in `<this-skill-base-dir>/../tune-it/SKILL.md`) and the skill's `provenance.json` entry records no `forge`: that the skill may still assume GitHub, and that `garage:tune-it <skill> --forge gitlab --detect` checks it.
+- When the entry records `"forge": "gitlab"` and a new project link sits in a repository on GitHub: that the skill is adapted to GitLab and will run `glab` there.
 - Reminder that wired harnesses pick up the new or removed symlinks on next session or reload.
