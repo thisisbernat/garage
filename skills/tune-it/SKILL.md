@@ -145,7 +145,7 @@ Run both checks below as applicable; if either finds a defect, return to step 4 
 2. **Residual grep sweep** (always run when instructions changed): re-run step 1's grep for every active axis over `<dir>`. Every surviving hit must be one of:
    - a `none` carrying its `<!-- tune-it:` or `# tune-it:` marker, or an explicitly reported loud-failing harness `none`,
    - one of the exclusions listed above (ordinary English, unconfigured MCP server, inert frontmatter, or GitHub-as-subject), or
-   - a name identical on both forges (`CODEOWNERS`, `needs:`, `@username`, issue `#123`).
+   - a name or value GitLab uses too (`CODEOWNERS`, issue `#123`, the `mergeable` value of `detailed_merge_status`, `merge_commit_sha`).
 
    Any other surviving hit is an incomplete pass — return to step 4.
 

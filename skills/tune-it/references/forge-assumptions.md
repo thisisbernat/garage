@@ -30,10 +30,12 @@ Tier definitions and the `<!-- tune-it: ... -->` stop-marker rule for `none` liv
 Use this pattern in step 1 (initial sweep) and step 6 (residual sweep):
 
 ```sh
-grep -rniE "\bgh\b|github|/repos/|\.github/|pull request|\bPRs?\b|#[0-9]+|actions/|runs-on|\buses:|continue-on-error|check-?runs?|status checks?|workflow_dispatch|CODEOWNERS|CHANGES_REQUESTED|branch protection|merge queue|Codespaces|GITHUB_[A-Z_]+" "<dir>"
+grep -rnIiE "\bgh\b|github|\brepos/|pull[-_ ]?requests?|\bPRs?\b|(^|[^&])#[0-9]{1,5}\b|\bactions/(cache|checkout|download|github-script|runs|setup|upload)|runs-on|\buses:|continue-on-error|workflow_dispatch|workflow runs?|\bsecrets\.|check[-_ ]?(runs?|suites?)|status[-_ ]?checks?|CODEOWNERS|dependabot|codespaces?|(base|head) branch|(base|head)(\.(ref|sha)|_?ref)|html_url|isDraft|mergeable|mergeStateStatus|requested_reviewers|reviewRequests|reviewDecision|state.{0,6}\bopen\b|changes[_ ]requested|request(ed|s|ing)? changes|approving reviews?|branch protection|merge[-_ ](queue|group)|(squash|rebase) and merge" "<dir>"
 ```
 
-Expect broad hits on skills that mention pull requests or issue numbers; most resolve quickly on reading. Also inspect prose for review-model or CI assumptions that carry none of these literal tokens.
+With ripgrep, pass the same pattern as `rg -ni --hidden --no-ignore -e "<pattern>" "<dir>"`: there `-E` means encoding, and the default run skips `.github/`.
+
+Expect broad hits on skills that mention pull requests or issue numbers, plus the odd three-digit hex colour; most resolve quickly on reading. Also inspect prose for assumptions that carry none of these tokens, such as "auto-merge" or "organisation", which are left out because GitLab or ordinary English uses them too.
 
 ## 1. CLI invocations
 
