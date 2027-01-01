@@ -39,6 +39,14 @@ for skill_dir in "$ROOT"/skills/*; do
   echo "  ok: skills/$dir_name"
 done
 
+# `! cmd` never trips `set -e`, so a check that something fails has to go through this
+expect_failure() {
+  if "$@" >/dev/null 2>&1; then
+    echo "Expected to fail, but passed: $*" >&2
+    return 1
+  fi
+}
+
 run_smoke_tests() {
   local py_bin="$1"
   local label="$2"
@@ -196,8 +204,8 @@ EOF
 EOF
     list_out="$("$py_bin" "$GARAGE_PY" list)"
     echo "$list_out" | grep -q "my-skill.*authored.*-.*local"
-    ! echo "$list_out" | grep -q "my-skill.*unstated"
-    ! echo "$list_out" | grep -q "my-skill.*unpinned"
+    expect_failure grep -q "my-skill.*unstated" <<<"$list_out"
+    expect_failure grep -q "my-skill.*unpinned" <<<"$list_out"
 
     # Set up local skill in user claude dir, identical copy in user opencode dir,
     # symlink-to-original in user codex dir, and differing git-tracked copy in project claude dir
@@ -308,7 +316,9 @@ EOF
     git -C "$fake_garage/skills/nested-repo" init -q
     git -C "$fake_garage/skills/nested-repo" -c user.name=test -c user.email=test@local add SKILL.md
     git -C "$fake_garage/skills/nested-repo" -c user.name=test -c user.email=test@local commit -q -m "init nested"
-    ! "$py_bin" "$GARAGE_PY" commit "should fail with nested git" 2>/dev/null
+    expect_failure "$py_bin" "$GARAGE_PY" commit "should fail with nested git"
+    expect_failure "$py_bin" "$GARAGE_PY" commit "should fail with nested git" --paths skills/nested-repo
+    expect_failure "$py_bin" "$GARAGE_PY" checkpoint nested-repo
     rm -rf "$fake_garage/skills/nested-repo/.git"
     "$py_bin" "$GARAGE_PY" commit "park: nested-repo (authored)" >/dev/null
     git -C "$fake_garage" ls-tree -r --name-only HEAD -- skills/nested-repo | grep -q "^skills/nested-repo/SKILL.md$"
@@ -326,7 +336,7 @@ EOF
     mkdir -p "$broken_garage/skills/broken"
     echo "draft" > "$broken_garage/skills/broken/SKILL.md"
     printf 'not-a-valid-git-index' > "$broken_garage/.git/index"
-    ! GARAGE_HOME="$broken_garage" "$py_bin" "$GARAGE_PY" checkpoint broken 2>/dev/null
+    expect_failure env GARAGE_HOME="$broken_garage" "$py_bin" "$GARAGE_PY" checkpoint broken
   )
   rm -rf "$tmp_dir"
   echo "  ok: smoke tests passed ($label)"
