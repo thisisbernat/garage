@@ -1106,6 +1106,42 @@ EOF
   echo "  ok: authored skill tests passed ($label)"
 }
 
+# Deleting a skill must never lose a version of a file that nothing else holds
+run_safe_removal_tests() {
+  local py_bin="$1"
+  local label="$2"
+  local tmp_dir
+  tmp_dir="$(cd "$(mktemp -d)" && pwd -P)"
+
+  (
+    export HOME="$tmp_dir/home"
+    export GARAGE_HOME="$tmp_dir/garage"
+    garage() { "$py_bin" "$GARAGE_PY" "$@"; }
+    git_t() { git -c user.name=test -c user.email=test@local "$@"; }
+    local orig="$HOME/.claude/skills/solo" copy="$HOME/.config/opencode/skills/solo"
+    mkdir -p "$orig/agents" "$HOME/.config/opencode/skills" "$HOME/.agents/skills" "$tmp_dir/lib"
+    printf -- '---\nname: solo\ndescription: "Solo."\n---\n\nBody.\n' > "$orig/SKILL.md"
+    echo 'echo run' > "$orig/run.sh"
+    echo 'name: x' > "$orig/agents/openai.yaml"
+    echo 'private' > "$orig/notes.tmp.md"
+    echo 'shared' > "$tmp_dir/lib/lib.md"
+    ln -s "$tmp_dir/lib" "$orig/lib"
+    garage init >/dev/null
+
+    # A copy that differs only in an executable bit is not a duplicate
+    cp -RL "$orig" "$copy"
+    rm "$orig/lib" && cp -R "$tmp_dir/lib" "$orig/lib"
+    relation() { garage inspect-local "$orig" --project "$tmp_dir" | grep "opencode" | awk '{print $2}'; }
+    [ "$(relation)" = "identical-copy" ]
+    chmod +x "$copy/run.sh"
+    [ "$(relation)" = "differing-copy" ]
+    chmod -x "$copy/run.sh"
+    rm -r "$orig/lib" && ln -s "$tmp_dir/lib" "$orig/lib"
+  )
+  rm -rf "$tmp_dir"
+  echo "  ok: safe removal tests passed ($label)"
+}
+
 run_scoped_commit_tests() {
   local py_bin="$1"
   local label="$2"
@@ -1387,11 +1423,13 @@ run_smoke_tests python3 "$(python3 --version)"
 run_prune_record_tests python3 "$(python3 --version)"
 run_scoped_commit_tests python3 "$(python3 --version)"
 run_authored_skill_tests python3 "$(python3 --version)"
+run_safe_removal_tests python3 "$(python3 --version)"
 if [ -x /usr/bin/python3 ] && [ "$(command -v python3)" != "/usr/bin/python3" ]; then
   run_smoke_tests /usr/bin/python3 "$(/usr/bin/python3 --version)"
   run_prune_record_tests /usr/bin/python3 "$(/usr/bin/python3 --version)"
   run_scoped_commit_tests /usr/bin/python3 "$(/usr/bin/python3 --version)"
   run_authored_skill_tests /usr/bin/python3 "$(/usr/bin/python3 --version)"
+  run_safe_removal_tests /usr/bin/python3 "$(/usr/bin/python3 --version)"
 fi
 
 echo "==> Testing the forge marker sweep documented for tune-it"

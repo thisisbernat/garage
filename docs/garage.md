@@ -66,7 +66,7 @@ When `park-it` adopts an existing local skill (by filesystem path or by bare ski
 - **Authored vs. third-party**: skills kept in harness directories, or in folders without a remote, default to `authored`. Plugin caches, clones of a single skill, and checkouts with a remote (including ones a harness directory only links to) ask whether to adopt as `authored` or pin as third-party.
 - **All or nothing**: `garage.py adopt` copies the whole skill into the garage without its `.git`, or parks nothing if any file cannot be read.
 - **Pre-delete guardrails**: never follows or deletes a symlink's target silently; warns if the original is git-tracked (since deleting dirties that repo and `.git/info/exclude` cannot hide tracked deletions); and commits the copy into `~/.garage` before removing any approved original.
-- **Sibling harness duplicates**: scans other harness skill directories for same-name copies or symlinks, offering to replace byte-identical copies and symlinks-to-original with garage symlinks while warning and leaving differing copies untouched.
+- **Sibling harness duplicates**: scans other harness skill directories for same-name copies or symlinks, offering to replace identical copies (same bytes and executable bits) and symlinks-to-original with garage symlinks while warning and leaving differing copies untouched.
 
 ## Git tracking and portable provenance
 

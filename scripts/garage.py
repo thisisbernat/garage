@@ -1364,8 +1364,9 @@ def git_info_for(path: Path) -> dict[str, Any]:
     }
 
 
-def dir_snapshot(root: Path) -> dict[str, bytes] | None:
-    snap: dict[str, bytes] = {}
+def dir_snapshot(root: Path) -> dict[str, tuple[bytes, bool]] | None:
+    """Each file's content and executable bit, or None when some of it can't be compared."""
+    snap: dict[str, tuple[bytes, bool]] = {}
     walk_failed = False
 
     def on_error(_err: OSError) -> None:
@@ -1381,12 +1382,15 @@ def dir_snapshot(root: Path) -> dict[str, bytes] | None:
                 return None
         dirnames[:] = filtered
         for fname in sorted(filenames):
-            if fname == ".DS_Store":
+            if fname in (".DS_Store", ".git"):
                 continue
             fpath = Path(dirpath) / fname
             rel = fpath.relative_to(root).as_posix()
             try:
-                snap[rel] = fpath.read_bytes()
+                mode = fpath.stat().st_mode
+                if not stat.S_ISREG(mode):
+                    return None
+                snap[rel] = (fpath.read_bytes(), bool(mode & stat.S_IXUSR))
             except OSError:
                 return None
     return None if walk_failed else snap
