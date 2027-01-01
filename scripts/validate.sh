@@ -503,7 +503,7 @@ HOOK
     mkdir -p "$fake_garage/skills/alpha/agents"
     echo "interface: {}" > "$fake_garage/skills/alpha/agents/openai.yaml"
     "$py_bin" "$GARAGE_PY" sidecars alpha --for claude | grep -q "agents/openai.yaml.*kept"
-    "$py_bin" "$GARAGE_PY" sidecars alpha --for codex | grep -q "agents/openai.yaml.*kept"
+    "$py_bin" "$GARAGE_PY" sidecars alpha --for codex | grep -qF "kept (--for codex"
     # Deleting Codex symlinks on disk (without unwire) must stop blocking cleanup
     rm "$fake_home/.agents/skills/alpha" "$fake_project/.agents/skills/alpha"
     "$py_bin" "$GARAGE_PY" sidecars alpha --for claude | grep -q "agents/openai.yaml.*removable"
