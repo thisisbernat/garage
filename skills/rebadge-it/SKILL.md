@@ -41,7 +41,7 @@ If the entry carries `origin` with no upstream `path`, note that once renamed, f
    ```sh
    python3 "$GARAGE_PY" validate-skill "<skill>" --expect-name "<new-name>"
    ```
-   If validation fails, fix the frontmatter error and re-run until it exits 0 before continuing — or if the user stops/aborts here, restore `name:` back to `<skill>` in `$GARAGE/skills/<skill>/SKILL.md` so the live wired bundle stays consistent. A repair to anything but the `name:` line is a local edit: tell the user, and once the provenance entry has moved below, set its `state` to `"forked"` before the rename commit.
+   If validation fails, fix the frontmatter error and re-run until it exits 0 before continuing — or if the user stops/aborts here, restore `name:` back to `<skill>` in `$GARAGE/skills/<skill>/SKILL.md` so the live wired bundle stays consistent, and undo any other repair made here (or, if the user wants to keep it, set the `state` of the `<skill>` entry to `"forked"`). On a run that continues, a repair to anything but the `name:` line is a local edit: tell the user, and once the provenance entry has moved below, set its `state` to `"forked"` before the rename commit.
 2. Rename the directory inside the garage:
    ```sh
    mv "$GARAGE/skills/<skill>" "$GARAGE/skills/<new-name>"
