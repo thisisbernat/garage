@@ -34,11 +34,14 @@ GARAGE_PY="$SCRIPT_DIR/garage.py"
 is_usable_uv() {
   uv_bin="$1"
   ver_out="$("$uv_bin" --version 2>/dev/null)" || return 1
-  IFS=' 	' read -r prog ver _ <<EOF
-$ver_out
-EOF
-  [ "$prog" = "uv" ] || return 1
-  ver="${ver%%[-+]*}"
+  # No here-documents in this file: some shells back them with a temp file, which
+  # fails in a read-only sandbox.
+  case "$ver_out" in
+    "uv "*) ;;
+    *) return 1 ;;
+  esac
+  ver="${ver_out#uv }"
+  ver="${ver%%[!0-9.]*}"
   case "$ver" in
     *.*.*) ;;
     *) return 1 ;;
@@ -135,9 +138,8 @@ if [ -n "$UV_BIN" ]; then
   exec_uv "$UV_BIN" "$@"
 fi
 
-cat >&2 <<'EOF'
-garage: requires uv (>= 0.4.19) or python3 (>= 3.9), neither of which was found.
-Install uv (works with any Python, no system python3 needed):
-  curl -LsSf https://astral.sh/uv/install.sh | sh
-EOF
+printf '%s\n' \
+  'garage: requires uv (>= 0.4.19) or python3 (>= 3.9), neither of which was found.' \
+  'Install uv (works with any Python, no system python3 needed):' \
+  '  curl -LsSf https://astral.sh/uv/install.sh | sh' >&2
 exit 127

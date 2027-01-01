@@ -8,6 +8,10 @@ GARAGE_PY="$ROOT/scripts/garage.py"
 echo "==> Checking scripts/garage wrapper"
 [ -x "$GARAGE_BIN" ] || { echo "Missing executable $GARAGE_BIN" >&2; exit 1; }
 sh -n "$GARAGE_BIN"
+if grep -n '<<' "$GARAGE_BIN"; then
+  echo "scripts/garage must not use here-documents: some shells need a writable temp dir for them" >&2
+  exit 1
+fi
 echo "  ok: scripts/garage is executable and valid POSIX sh"
 
 echo "==> Checking Python syntax"
