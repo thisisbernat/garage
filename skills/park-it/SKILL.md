@@ -107,7 +107,7 @@ Before wiring or editing, inspect what arrived:
    ```sh
    python3 "$GARAGE_PY" detect-harnesses
    ```
-2. **Harness compatibility & sidecars**: Read `tune-it` (`<this-skill-base-dir>/../tune-it/SKILL.md` and its `references/harness-features.md`) and run it in `--detect` mode against `$GARAGE/skills/<name>`. If target harnesses were not specified up front, default `--for` to `portable` when multiple harnesses were detected, or to the single detected/active harness. Nothing on disk changes yet.
+2. **Harness compatibility & sidecars**: Read `tune-it` (`<this-skill-base-dir>/../tune-it/SKILL.md` and its `references/harness-features.md`) and run it in `--detect` mode against `$GARAGE/skills/<name>`. If target harnesses were not specified up front, default `--for` to `portable` when multiple harnesses were detected, or to the single detected/active harness. When `--scope project` is already selected for Antigravity, pass `--scope project` to `garage.py sidecars` because project-scoped Antigravity wires share `.agents/skills` with Codex. Nothing on disk changes yet.
 3. **Stale names**: Check whether the newly parked skill (and any newly placed shared directory) references a sibling that has been rebadged in the garage:
    ```sh
    python3 "$GARAGE_PY" find-mentions --in "$GARAGE/skills/<name>"
@@ -122,7 +122,7 @@ Ask the user in a single concise prompt (using your question tool if available, 
   - **Both**, or **garage only** (park without wiring yet).
 - **Only for passes that actually found something** (skip any pass that came back clean — never ask a question whose only answer is no):
   - Adapt foreign harness features with `tune-it`? (Explain that adapting instructions marks the skill `forked`.)
-  - Remove foreign sidecar files that are unused by the wired harness(es)? (Leaves the skill `tracked`; keep `agents/openai.yaml` whenever Codex is wired or targeted.)
+  - Remove foreign sidecar files that are unused by the wired harness(es)? (Leaves the skill `tracked`; keep `agents/openai.yaml` whenever Codex is wired or targeted, or a project-scoped Antigravity wire is planned since project-scoped Antigravity shares `.agents/skills` with Codex.)
   - Rewrite stale names found by `find-mentions`? (Marks any edited skill `forked`, or marks the `sharedFiles` record `forked` if in a shared file.)
 
 Hold the approved instruction edits for step 6 so the raw upstream copy is committed before any adaptation mutates it.
@@ -168,15 +168,15 @@ If step 3 placed a new shared directory, record it with `python3 "$GARAGE_PY" pr
 (`path` is the upstream repo-relative directory whose leaf name matches `$GARAGE/<shared-dir>` — `find-mentions` reads `path` to locate shared directories.)
 
 **Commit the raw park first, then apply approved adaptations**:
-Determine the selected `--for <target>` from the user's wiring choice in step 5 (`portable` when multiple harnesses were selected, that single harness when one was selected, or the active harness if parked in the garage only). If that target differs from the one used in step 5's `--detect` pass, re-run `tune-it --detect --for "<target>"`; if the findings or removable sidecars differ from what the user already approved in step 5, show the delta and confirm before applying.
-1. If step 5 approved no instruction edits (no `tune-it` adaptation or stale-name rewrites): run `tune-it --remove --for "<target>"` on `$GARAGE/skills/<name>` if sidecar removal was approved (leaves `state: "tracked"`), then commit once:
+Determine the selected `--for <target>` from the user's wiring choice in step 5 (`portable` when multiple harnesses were selected, that single harness when one was selected, or the active harness if parked in the garage only). Whenever the planned wires include a project-scoped Antigravity wire, pass `--scope project` to `garage.py sidecars` so `agents/openai.yaml` stays preserved for Codex through `<project>/.agents/skills/<name>`. If that target or planned project scope differs from step 5's `--detect` pass, re-run `tune-it --detect --for "<target>"` (passing `--scope project` to `sidecars` when applicable); if the findings or removable sidecars differ from what the user already approved in step 5, show the delta and confirm before applying.
+1. If step 5 approved no instruction edits (no `tune-it` adaptation or stale-name rewrites): run `tune-it --remove --for "<target>"` (with `--scope project` on `sidecars` when applicable) on `$GARAGE/skills/<name>` if removal was approved and removable sidecars remain, then commit once:
    ```sh
    python3 "$GARAGE_PY" commit "park: <name> @ <short-sha>"
    ```
    (Use `park: <name> (unpinned)` when there is no `sha`.)
 2. If step 5 approved `tune-it` adaptation or stale-name rewrites:
    - Commit the unedited upstream copy **first** (`python3 "$GARAGE_PY" commit "park: <name> @ <short-sha>"`).
-   - Apply the approved edits (`tune-it --for "<target>"`, `tune-it --remove --for "<target>"` if approved, and/or piping reviewed lines to `python3 "$GARAGE_PY" rewrite-mentions`).
+   - Apply the approved edits (`tune-it --for "<target>"`, `tune-it --remove --for "<target>"` with `--scope project` on `sidecars` when applicable if approved and removable sidecars remain, and/or piping reviewed lines to `python3 "$GARAGE_PY" rewrite-mentions`).
    - Update `"state"` to `"forked"` in `provenance.json` on every edited record (the parked skill if its instructions changed, and the `sharedFiles` record if a shared file was rewritten), and commit the adaptation separately (`tune: <name> for <target>` or `park: rewrite stale names in <name>`). That keeps the exact diff between raw upstream and your adaptation in git history.
 
 Create the requested wires with `garage.py wire` (recorded in gitignored `$GARAGE/wiring.json`):

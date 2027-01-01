@@ -46,7 +46,7 @@ A **foreign sidecar** is a whole file inside the skill directory that only anoth
 
 Because `garage` supports Claude Code, Codex, Antigravity, and OpenCode together:
 - A sidecar is foreign only when neither `--for` nor any active wiring of the skill uses the harness that reads it.
-- Keep `agents/openai.yaml` whenever `--for codex`, `--for portable`, or the skill is wired into Codex (`~/.agents/skills/` or `<project>/.agents/skills/`).
+- Keep `agents/openai.yaml` whenever `--for codex`, `--for portable`, the skill is wired into Codex (`~/.agents/skills/` or `<project>/.agents/skills/`), or a project-scoped Antigravity wire is planned (project-scoped Antigravity shares `<project>/.agents/skills/` with Codex).
 - Only paths returned as `removable` by `scripts/garage.py sidecars` (aligned with `## Foreign sidecars` in [references/harness-features.md](./references/harness-features.md)) may be removed by `--remove`.
 
 ## 1. Inspect the skill
@@ -59,10 +59,10 @@ grep -rniE "subagent_type|readonly|isolation|run_in_background|generalPurpose|As
 
 Evaluate every finding against all six kinds in [references/harness-features.md](./references/harness-features.md) for the chosen `--for` target.
 
-Check for foreign sidecars (wiring-aware for parked skills; for a local non-parked directory, pass an explicit path such as `./<dir>` so a bare name is not resolved as a parked skill):
+Check for foreign sidecars (wiring-aware for parked skills; for a local non-parked directory, pass an explicit path such as `./<dir>` so a bare name is not resolved as a parked skill; pass `--scope project` when evaluating a planned project wire not yet in `wiring.json`):
 
 ```sh
-python3 "<this-skill-base-dir>/../../scripts/garage.py" sidecars "<skill-or-explicit-path>" --for "<target>"
+python3 "<this-skill-base-dir>/../../scripts/garage.py" sidecars "<skill-or-explicit-path>" --for "<target>" [--scope user|project]
 ```
 
 Treat only rows marked `removable` as removable foreign sidecars; report rows marked `kept` as in use by an active harness.
@@ -114,6 +114,7 @@ python3 "<this-skill-base-dir>/../../scripts/garage.py" validate-skill "<skill-o
 
 - In default adapt mode: if validation fails, return to step 4, fix the frontmatter issue, and re-run until it exits 0. For any misread frontmatter field marked in step 4, confirm the `# tune-it:` comment sits directly above it inside the frontmatter block.
 - In `--remove` mode: if validation fails on pre-existing frontmatter, do **not** edit `SKILL.md` (so `--remove` leaves instructions untouched and the skill `tracked`) — report the validation error to the user and continue to step 7.
+- If `validate-skill` prints `partial:` (neither PyYAML nor `ruby` is available), only basic frontmatter checks ran — note in step 7 that full YAML validation could not be completed.
 
 ## 7. Report
 

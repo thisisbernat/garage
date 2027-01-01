@@ -39,10 +39,10 @@ Before fetching or merging, commit any uncommitted manual edits to each member s
 python3 "$GARAGE_PY" checkpoint "<member>"
 ```
 
-If the group uses a shared directory under `$GARAGE/<shared-dir>`, commit any uncommitted edits in that shared directory separately before fetching or merging (using `--paths` so it stays out of the upstream merge commit):
+If the group uses a shared directory under `$GARAGE/<shared-dir>`, commit any uncommitted edits in that shared directory separately before fetching or merging (using `--path` so it stays out of the upstream merge commit and preserves commas in directory names):
 
 ```sh
-python3 "$GARAGE_PY" commit "edit: local changes to <shared-dir>" --paths "<shared-dir>"
+python3 "$GARAGE_PY" commit "edit: local changes to <shared-dir>" --path "<shared-dir>"
 ```
 
 ## 2. Resolve what upstream has now
@@ -152,15 +152,15 @@ Hold approved instruction edits until step 7 commits the clean upstream merge so
    - Refresh `$GARAGE/licenses/<licensePath>` if the license text or path changed, and call out any license change in the report.
    - If previously `unstated` and upstream now ships a license file, copy it in, set `license` and `licensePath`, and drop `licenseDeclared`/`licenseDeclaredIn`. Otherwise re-check declared licenses.
 5. Re-check `companionsMissing` and `shellPointers` (skipping `shellPointers` if conflict markers remain) and write the refreshed arrays back to the entry.
-6. **Commit the merge first, then apply approved adaptations** (always pass `--paths` scoped to the serviced skill(s), shared directory if any, updated license(s), and `provenance.json` so unrelated uncommitted edits in other parked skills stay out of the service commits):
-   - If any file carries `<<<<<<<` conflict markers, leave the merge uncommitted — tell the user to resolve the conflicts and run `python3 "$GARAGE_PY" commit "service: <name> <base-short>..<new-short>" --paths "<serviced-paths>,provenance.json"`. If step 6 also approved adaptations, sidecar removals, or stale-name rewrites for cleanly merged sharing-group members, resume and apply those deferred changes after the merge commit and commit them separately.
-   - If every file merged cleanly and step 6 approved no instruction edits (only optional sidecar removal), run `tune-it --remove` if approved, then commit once:
+6. **Commit the merge first, then apply approved adaptations** (pass one `--path` per serviced skill, shared directory if any, updated license, and `provenance.json` so unrelated uncommitted edits in other parked skills stay out of the service commits and filenames with commas stay intact):
+   - If any file carries `<<<<<<<` conflict markers, leave the merge uncommitted — tell the user to resolve the conflicts and run `python3 "$GARAGE_PY" commit "service: <name> <base-short>..<new-short>" --path "<serviced-path>" --path "provenance.json"` (repeating `--path` for each serviced path). If step 6 also approved adaptations, sidecar removals, or stale-name rewrites for cleanly merged sharing-group members, resume and apply those deferred changes after the merge commit and commit them separately.
+   - If every file merged cleanly and step 6 approved no instruction edits (only optional sidecar removal), run `tune-it --remove` if approved, then commit once (repeating `--path` for each serviced path):
      ```sh
-     python3 "$GARAGE_PY" commit "service: <name> <base-short>..<new-short>" --paths "<serviced-paths>,provenance.json"
+     python3 "$GARAGE_PY" commit "service: <name> <base-short>..<new-short>" --path "<serviced-path>" --path "provenance.json"
      ```
    - If every file merged cleanly and step 6 approved `tune-it` adaptation or stale-name rewrites:
-     - Commit the upstream merge **first** (`python3 "$GARAGE_PY" commit "service: <name> <base-short>..<new-short>" --paths "<serviced-paths>,provenance.json"`).
-     - Apply the approved edits (`tune-it`, `tune-it --remove` if approved, and/or `rewrite-mentions`), update `"state"` to `"forked"` only on members (and/or the `sharedFiles` record) whose instructions were edited — preserve step 4's `state` on members whose only change was sidecar removal — and commit the adaptation separately with `--paths "<modified-paths>,provenance.json"` (`tune: <name> for <target>` or `service: rewrite stale names in <name>`).
+     - Commit the upstream merge **first** (`python3 "$GARAGE_PY" commit "service: <name> <base-short>..<new-short>" --path "<serviced-path>" --path "provenance.json"`, repeating `--path` for each serviced path).
+     - Apply the approved edits (`tune-it`, `tune-it --remove` if approved, and/or `rewrite-mentions`), update `"state"` to `"forked"` only on members (and/or the `sharedFiles` record) whose instructions were edited — preserve step 4's `state` on members whose only change was sidecar removal — and commit the adaptation separately with one `--path` per modified path plus `--path "provenance.json"` (`tune: <name> for <target>` or `service: rewrite stale names in <name>`).
 
 Clean up temporary `/tmp/service-*` files.
 

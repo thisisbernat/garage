@@ -71,7 +71,7 @@ Sort candidate rewrites into:
 
 ## 5. Offer to rewrite mentions
 
-If step 4 found no mentions that should move, commit the rename scoped to the renamed skill and provenance (`python3 "$GARAGE_PY" commit "rebadge: <skill> -> <new-name>" --paths "skills/<skill>,skills/<new-name>,provenance.json"`) so unrelated uncommitted edits in other parked skills stay out of the rename commit, and skip straight to step 6.
+If step 4 found no mentions that should move, commit the rename scoped to the renamed skill and provenance (`python3 "$GARAGE_PY" commit "rebadge: <skill> -> <new-name>" --path "skills/<skill>" --path "skills/<new-name>" --path "provenance.json"`) so unrelated uncommitted edits in other parked skills stay out of the rename commit, and skip straight to step 6.
 
 Otherwise, present the affected files and hit counts to the user in one concise question, stating the cost clearly:
 - Rewriting mentions inside a parked skill turns that skill `forked`.
@@ -80,7 +80,7 @@ Otherwise, present the affected files and hit counts to the user in one concise 
 Commit the rename first (scoped to the rename paths so unrelated edits and instruction rewrites stay separate):
 
 ```sh
-python3 "$GARAGE_PY" commit "rebadge: <skill> -> <new-name>" --paths "skills/<skill>,skills/<new-name>,provenance.json"
+python3 "$GARAGE_PY" commit "rebadge: <skill> -> <new-name>" --path "skills/<skill>" --path "skills/<new-name>" --path "provenance.json"
 ```
 
 On yes:
@@ -89,9 +89,9 @@ On yes:
   python3 "$GARAGE_PY" rewrite-mentions --new "<new-name>"
   ```
 - Update `state` to `"forked"` in `$GARAGE/provenance.json` for every parked skill bundle modified (and on the `sharedFiles` record if a shared file was modified).
-- Commit the mention rewrites separately, scoped to the rewritten paths and `provenance.json`:
+- Commit the mention rewrites separately, passing one `--path` per rewritten path plus `provenance.json` (so commas in filenames stay intact):
   ```sh
-  python3 "$GARAGE_PY" commit "rebadge: rewrite mentions of <skill> -> <new-name>" --paths "<rewritten-paths>,provenance.json"
+  python3 "$GARAGE_PY" commit "rebadge: rewrite mentions of <skill> -> <new-name>" --path "<rewritten-path>" --path "provenance.json"
   ```
 
 On no: leave the mentions untouched as stale names and list them in the report.
