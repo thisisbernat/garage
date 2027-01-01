@@ -369,6 +369,24 @@ run_prune_record_tests() {
     if grep -q "alpha" "$fake_garage/pruned.json"; then exit 1; fi
     garage wires alpha | grep -q "ok .*\.agents/skills/alpha"
     garage unwire alpha --all >/dev/null
+
+    # A rebadge onto an occupied path changes nothing, so a later prune can't claim the moved links
+    garage wire alpha --scope user --harness claude,codex >/dev/null
+    touch "$fake_home/.agents/skills/beta"
+    cp "$fake_garage/wiring.json" "$tmp_dir/wiring.json"
+    if garage rebadge-wires alpha beta >/dev/null 2>&1; then exit 1; fi
+    [ -L "$fake_home/.claude/skills/alpha" ]
+    [ -L "$fake_home/.agents/skills/alpha" ]
+    cmp "$tmp_dir/wiring.json" "$fake_garage/wiring.json"
+    rm "$fake_home/.agents/skills/beta"
+
+    # and one that died after moving a link can be run again
+    mv "$fake_garage/skills/alpha" "$fake_garage/skills/beta"
+    rm "$fake_home/.claude/skills/alpha"
+    ln -s "$fake_garage/skills/beta" "$fake_home/.claude/skills/beta"
+    garage rebadge-wires alpha beta >/dev/null
+    [ "$(garage wires beta | grep -c " ok ")" = 2 ]
+    [ "$(garage wires alpha)" = "alpha: not wired anywhere (parked in garage only)" ]
   )
   rm -rf "$tmp_dir"
   echo "  ok: prune record tests passed ($label)"

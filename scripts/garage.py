@@ -937,6 +937,15 @@ def cmd_rebadge_wires(args: argparse.Namespace) -> None:
     new_wires = []
     proj_pat = re.compile(rf"^(.+?)/(\.(?:claude|agents|opencode)/skills)/{re.escape(old)}$")
 
+    # Refuse before moving any link: wiring.json would still list the moved ones under their old paths
+    for w in old_wires:
+        abs_old = expand_tilde(w["path"])
+        abs_new = abs_old.parent / new
+        if abs_old.is_symlink() and os.readlink(abs_old) not in (str(old_src), str(new_src)):
+            continue
+        if abs_new.exists() and not abs_new.is_symlink():
+            raise SystemExit(f"Target path exists and is not a symlink: {abs_new}")
+
     for w in old_wires:
         abs_old = expand_tilde(w["path"])
         abs_new = abs_old.parent / new
@@ -945,8 +954,6 @@ def cmd_rebadge_wires(args: argparse.Namespace) -> None:
             cur = os.readlink(abs_old)
             if cur in (str(old_src), str(new_src)):
                 abs_old.unlink()
-                if abs_new.exists() and not abs_new.is_symlink():
-                    raise SystemExit(f"Target path exists and is not a symlink: {abs_new}")
                 if abs_new.is_symlink():
                     abs_new.unlink()
                 abs_new.symlink_to(new_src)
@@ -958,6 +965,9 @@ def cmd_rebadge_wires(args: argparse.Namespace) -> None:
         else:
             print(f"missing wire    {contract_tilde(abs_old)} (creating {contract_tilde(abs_new)})")
             abs_new.parent.mkdir(parents=True, exist_ok=True)
+            # A run that died midway had already made it
+            if abs_new.is_symlink():
+                abs_new.unlink()
             abs_new.symlink_to(new_src)
 
         if w.get("scope") == "project":
