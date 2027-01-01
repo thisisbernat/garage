@@ -121,11 +121,13 @@ For every file in each member skill (and in the shared directory, if any):
 Skip this step for any skill that still has `<<<<<<<` conflict markers — report that detection was deferred until conflicts are resolved.
 
 For every member merged cleanly:
-1. Read `tune-it` (`<this-skill-base-dir>/../tune-it/SKILL.md` and its `references/harness-features.md`) and run it in `--detect` mode for the skill's active harness(es).
-2. Run `python3 "$GARAGE_PY" find-mentions --in "$GARAGE/skills/<name>"` (and the shared directory if present) to catch any newly added references to rebadged siblings.
+1. Read `tune-it` (`<this-skill-base-dir>/../tune-it/SKILL.md` and the reference for each axis it runs) and run it in `--detect` mode for the skill's active harness(es).
+2. If the entry in `provenance.json` records `"forge": "gitlab"`, if any active project wire in `wiring.json` sits in a repository on GitLab (by the check under `tune-it`'s **Forge axis**), if `$GARAGE/skills/<name>` already carries `<!-- tune-it:` forge markers, or if the user asked, also run `tune-it` with `--forge gitlab --detect`.
+3. Run `python3 "$GARAGE_PY" find-mentions --in "$GARAGE/skills/<name>"` (and the shared directory if present) to catch any newly added references to rebadged siblings.
 
-Put only the passes that found hits to the user in one concise prompt (report clean passes in step 8 without asking):
+Put only the passes that found hits to the user in one concise prompt (report clean or skipped passes in step 8 without asking):
 - Adapt new foreign harness features with `tune-it`? (Marks the skill `forked`.)
+- Adapt new GitHub forge assumptions for GitLab with `tune-it --forge gitlab`? (Separate from harness adaptation; marks the skill `forked` and records `"forge": "gitlab"` in `provenance.json`.)
 - Remove newly arrived or remaining foreign sidecars unused by wired harnesses? (Leaves the skill's state as it is.)
 - Rewrite newly arrived stale names? (Marks edited skills or the `sharedFiles` record `forked`.)
 
@@ -137,6 +139,7 @@ Hold approved instruction edits until step 7 commits the clean upstream merge so
    - `sha` and `ref` to the newly fetched commit/ref.
    - `takenAt` to today (`YYYY-MM-DD`).
    - `state` to step 4's result.
+   - Leave `forge` out to keep a recorded value (`provenance-set` replaces the rest of the entry; `"forge": null` clears it).
    - Active wiring in gitignored `wiring.json` automatically reflects the updated files in `$GARAGE/skills/<name>`.
 2. Update the `sharedFiles` record under `<url>` (if any) via `python3 "$GARAGE_PY" provenance-set-shared "<url>"`, piping:
    ```json
@@ -153,14 +156,14 @@ Hold approved instruction edits until step 7 commits the clean upstream merge so
    - If previously `unstated` and upstream now ships a license file, copy it in, set `license` and `licensePath`, and drop `licenseDeclared`/`licenseDeclaredIn`. Otherwise re-check declared licenses.
 5. Re-check `companionsMissing` and `shellPointers` (skipping `shellPointers` if conflict markers remain) and write the refreshed arrays back to the entry.
 6. **Commit the merge first, then apply approved adaptations** (pass one `--path` per serviced skill, shared directory if any, updated license, and `provenance.json` so unrelated uncommitted edits in other parked skills stay out of the service commits and filenames with commas stay intact):
-   - If any file carries `<<<<<<<` conflict markers, leave the merge uncommitted — tell the user to resolve the conflicts and run `python3 "$GARAGE_PY" commit "service: <name> <base-short>..<new-short>" --path "<serviced-path>" --path "provenance.json"` (repeating `--path` for each serviced path). If step 6 also approved adaptations, sidecar removals, or stale-name rewrites for cleanly merged sharing-group members, resume and apply those deferred changes after the merge commit, update `"state"` as in the last case below, and commit them separately.
+   - If any file carries `<<<<<<<` conflict markers, leave the merge uncommitted — tell the user to resolve the conflicts and run `python3 "$GARAGE_PY" commit "service: <name> <base-short>..<new-short>" --path "<serviced-path>" --path "provenance.json"` (repeating `--path` for each serviced path). If step 6 also approved adaptations, sidecar removals, or stale-name rewrites for cleanly merged sharing-group members, resume and apply those deferred changes after the merge commit, update `"state"` and `"forge"` as in the last case below, and commit them separately.
    - If every file merged cleanly and step 6 approved no instruction edits (only optional sidecar removal), run `tune-it --remove` if approved, then commit once (repeating `--path` for each serviced path):
      ```sh
      python3 "$GARAGE_PY" commit "service: <name> <base-short>..<new-short>" --path "<serviced-path>" --path "provenance.json"
      ```
-   - If every file merged cleanly and step 6 approved `tune-it` adaptation or stale-name rewrites:
+   - If every file merged cleanly and step 6 approved harness adaptation, forge adaptation, or stale-name rewrites:
      - Commit the upstream merge **first** (`python3 "$GARAGE_PY" commit "service: <name> <base-short>..<new-short>" --path "<serviced-path>" --path "provenance.json"`, repeating `--path` for each serviced path).
-     - Apply the approved edits (`tune-it`, `tune-it --remove` if approved, and/or `rewrite-mentions`), update `"state"` to `"forked"` only on members (and/or the `sharedFiles` record) whose instructions were edited — preserve step 4's `state` on members whose only change was sidecar removal — and commit the adaptation separately with one `--path` per modified path plus `--path "provenance.json"` (`tune: <name> for <target>` or `service: rewrite stale names in <name>`).
+     - Apply the approved edits (one `tune-it` run with `--for` and/or `--forge gitlab`, whichever were approved, `tune-it --remove` if approved, and/or `rewrite-mentions`), update `"state"` to `"forked"` only on members (and/or the `sharedFiles` record) whose instructions were edited — preserve step 4's `state` on members whose only change was sidecar removal — set `"forge": "gitlab"` on members `tune-it --forge gitlab` edited, and commit the adaptation separately with one `--path` per modified path plus `--path "provenance.json"` (`tune: <name> for <target-summary>`, such as `portable`, `gitlab`, or `codex+gitlab`, or `service: rewrite stale names in <name>`).
 
 Clean up temporary `/tmp/service-*` files.
 

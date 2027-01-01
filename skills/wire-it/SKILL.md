@@ -6,7 +6,7 @@ description: "Wires, unwires, inspects, moves, or repairs symlinks for a parked 
 
 # Wire it
 
-Wiring is recorded in gitignored `$GARAGE/wiring.json`, so adding, moving, or removing wires never dirties the garage's git history.
+Wiring is recorded in `$GARAGE/wiring.json`, and links dropped by a prune are listed in `$GARAGE/pruned.json` until they are wired again or unwired. Both files are gitignored, so adding, moving, or removing wires never dirties the garage's git history.
 
 Locate the helper script from this skill's base directory:
 
@@ -75,6 +75,7 @@ Otherwise, if the desired action, scope, or harnesses are not already specified,
     ```sh
     python3 "$GARAGE_PY" unwire "<skill>" --prune
     ```
+    A prune means "stale on this machine", and tools that sync wiring across machines may keep the link elsewhere. When the user wants the link gone for good, use `unwire --path` instead, even if it is already missing or pruned.
   - To recreate a missing/wrong-target wire: re-run `wire` with the target `--scope`, `--harness`, and `--project`. Never overwrite a `not-a-symlink` path automatically; report it so the user can move it aside.
 
 ## 4. Verify and report
@@ -88,4 +89,6 @@ python3 "$GARAGE_PY" wires "<skill>"
 Report:
 - Every wire created, rewired, unwired, or pruned (and any `.git/info/exclude` lines added or removed).
 - Any `not-a-symlink` path left untouched for safety.
+- When a new project link sits in a repository on GitLab (by the check under **Forge axis** in `<this-skill-base-dir>/../tune-it/SKILL.md`) and the skill's `provenance.json` entry records no `forge`: that the skill may still assume GitHub, and that `garage:tune-it <skill> --forge gitlab --detect` checks it.
+- When the entry records `"forge": "gitlab"` and a new project link sits in a repository on GitHub: that the skill is adapted to GitLab and will run `glab` there.
 - Reminder that wired harnesses pick up the wiring changes on next session or reload.

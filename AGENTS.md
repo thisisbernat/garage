@@ -20,7 +20,7 @@
   - Keep skill instructions harness-agnostic: reference the helper via `<this-skill-base-dir>/../../scripts/garage.py` rather than single-harness variables (such as `$CLAUDE_SKILL_DIR`), because each harness supplies its own base-directory resolution.
   - If adding, removing, or renaming a skill, update the expected `garage:*` sets in `scripts/validate.sh`, `README.md`, and `docs/garage.md`.
 - **Store & terminology boundaries:**
-  - Store portable skill metadata in git-tracked `provenance.json`; store machine-local symlinks in gitignored `wiring.json`.
+  - Store portable skill metadata in git-tracked `provenance.json`; store machine-local symlinks in gitignored `wiring.json`, and the ones a prune dropped in gitignored `pruned.json`.
   - Use the vocabulary in `GLOSSARY.md` throughout prose; its `_Avoid_` synonyms (such as `graduate`, `claudify`, `port`, `uninstall`) belong only inside `Use when` trigger clauses of skill descriptions.
   - Never record credentials or access tokens in `provenance.json`.
 

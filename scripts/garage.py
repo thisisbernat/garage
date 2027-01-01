@@ -13,7 +13,7 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterable
 
 FIELD_ORDER = {
     "url": 1,
@@ -26,14 +26,19 @@ FIELD_ORDER = {
     "licenseDeclared": 8,
     "licenseDeclaredIn": 9,
     "state": 10,
-    "takenAt": 11,
-    "companionsMissing": 12,
-    "shellPointers": 13,
+    "forge": 11,
+    "takenAt": 12,
+    "companionsMissing": 13,
+    "shellPointers": 14,
     "scope": 1,
 }
 
+# Values `tune-it --forge` accepts, and so the only ones an entry may record.
+KNOWN_FORGES = ["gitlab"]
+
 GARAGE_GITIGNORE_ENTRIES = [
     "wiring.json",
+    "pruned.json",
     ".DS_Store",
     "*.tmp.*",
 ]
@@ -190,6 +195,70 @@ def write_wiring(wiring: dict[str, list[dict[str, Any]]]) -> None:
     atomic_write_json(wiring_path(), cleaned, shared_last=False)
 
 
+def pruned_path() -> Path:
+    return garage_home() / "pruned.json"
+
+
+def read_pruned() -> dict[str, list[str]]:
+    data = read_json_object(pruned_path(), "pruned.json")
+    return {k: [p for p in v if isinstance(p, str)] for k, v in data.items() if isinstance(v, list)}
+
+
+def write_pruned(pruned: dict[str, list[str]]) -> None:
+    # A garage from before pruned.json doesn't ignore it yet
+    upgrade_garage_gitignore(garage_home())
+    atomic_write_json(pruned_path(), {k: v for k, v in pruned.items() if v})
+
+
+def by_location(paths: Iterable[str]) -> dict[tuple[str, str, str], str]:
+    return {wire_location(expand_tilde(p)): contract_tilde(expand_tilde(p)) for p in paths}
+
+
+def update_pruned(skill: str, add: set[str], drop: set[str]) -> None:
+    """Record the links a prune dropped, and forget the ones wired or unwired since.
+
+    For pruning and unwiring, call before write_wiring so that whoever sees a
+    link gone from wiring.json can already tell whether it was only pruned.
+    For wiring, call after write_wiring so a restored link is never absent from
+    both files at once.
+    """
+    pruned = read_pruned()
+    old = by_location(pruned.get(skill, []))
+    dropped = by_location(drop)
+    new = {loc: p for loc, p in old.items() if loc not in dropped}
+    new.update(by_location(add))
+    if new == old:
+        return
+    pruned[skill] = sorted(new.values())
+    write_pruned(pruned)
+
+
+def rebadge_pruned(old: str, new: str, wired_new: set[str]) -> None:
+    """Move prune records across a skill rename, omitting paths now wired under new.
+
+    Call after write_wiring so any path wired under new is already recorded in
+    wiring.json before its prune record is dropped.
+    """
+    pruned = read_pruned()
+    old_entries = pruned.get(old, [])
+    existing_new_entries = pruned.get(new, [])
+    if old not in pruned and not existing_new_entries:
+        return
+
+    merged_new = by_location(str(expand_tilde(p).parent / new) for p in old_entries)
+    merged_new.update(by_location(existing_new_entries))
+    wired = by_location(wired_new)
+
+    updated = {k: v for k, v in pruned.items() if k not in (old, new)}
+    remaining = sorted(p for loc, p in merged_new.items() if loc not in wired)
+    if remaining:
+        updated[new] = remaining
+
+    if updated == pruned:
+        return
+    write_pruned(updated)
+
+
 def is_git_repo(directory: Path) -> bool:
     return (directory / ".git").exists()
 
@@ -311,6 +380,28 @@ def ensure_garage_gitignore(home: Path) -> None:
         gi.write_text("\n".join(existing) + "\n", encoding="utf-8")
 
 
+def upgrade_garage_gitignore(home: Path, commit: bool = True) -> None:
+    """Add the entries an older garage lacks, and commit them so its working tree stays clean.
+
+    They are left for the next commit to carry when commit is False, .gitignore
+    already has uncommitted changes, or git refuses.
+    """
+    gi = home / ".gitignore"
+    existing = gi.read_text(encoding="utf-8").splitlines() if gi.is_file() else []
+    if all(entry in existing for entry in GARAGE_GITIGNORE_ENTRIES):
+        return
+    commit = commit and is_git_repo(home) and git_run(home, ["rev-parse", "--verify", "HEAD"]).returncode == 0
+    if commit:
+        status = git_run(home, ["status", "--porcelain", "--", ".gitignore"])
+        commit = status.returncode == 0 and not status.stdout.strip()
+    ensure_garage_gitignore(home)
+    if commit:
+        try:
+            git_commit_scoped_paths(home, "init: update .gitignore", [literal_pathspec(".gitignore")])
+        except SystemExit as exc:
+            print(f"Warning: while committing the updated .gitignore: {exc}", file=sys.stderr)
+
+
 def skill_roots(skill: str | None) -> list[Path]:
     skills_dir = garage_home() / "skills"
     if skill:
@@ -345,7 +436,7 @@ def cmd_init(args: argparse.Namespace) -> None:
         write_provenance({})
     if not wiring_path().is_file():
         write_wiring({})
-    ensure_garage_gitignore(home)
+    upgrade_garage_gitignore(home, commit=not args.no_git)
 
     git_note = "git disabled"
     if not args.no_git:
@@ -846,59 +937,61 @@ def cmd_wire(args: argparse.Namespace) -> None:
     project_dir = Path(args.project).resolve()
     targets = wire_targets_for(args.skill, args.scope, harnesses, project_dir)
 
+    for dest in targets:
+        if not dest.is_symlink() and dest.exists():
+            raise SystemExit(f"Path already exists and is not a symlink: {dest}")
+
     all_wiring = read_wiring()
     wires = all_wiring.setdefault(args.skill, [])
-    existing = {wire_location(expand_tilde(w["path"])) for w in wires}
+    recorded: dict[tuple[str, str, str], dict[str, Any]] = {}
+    for w in wires:
+        recorded.setdefault(wire_location(expand_tilde(w["path"])), w)
+    wired: set[str] = set()
     proj_pat = re.compile(rf"^(.+?)/(\.(?:claude|agents|opencode)/skills/{re.escape(args.skill)})$")
 
-    for dest in targets:
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        if dest.is_symlink():
-            cur = os.readlink(dest)
-            if cur == str(src):
-                print(f"already wired   {contract_tilde(dest)} -> {contract_tilde(src)}")
+    try:
+        for dest in targets:
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            if dest.is_symlink():
+                cur = os.readlink(dest)
+                if cur == str(src):
+                    print(f"already wired   {contract_tilde(dest)} -> {contract_tilde(src)}")
+                else:
+                    dest.unlink()
+                    dest.symlink_to(src)
+                    print(f"rewired         {contract_tilde(dest)} -> {contract_tilde(src)}")
+            elif dest.exists():
+                raise SystemExit(f"Path already exists and is not a symlink: {dest}")
             else:
-                dest.unlink()
                 dest.symlink_to(src)
-                print(f"rewired         {contract_tilde(dest)} -> {contract_tilde(src)}")
-        elif dest.exists():
-            raise SystemExit(f"Path already exists and is not a symlink: {dest}")
-        else:
-            dest.symlink_to(src)
-            print(f"wired           {contract_tilde(dest)} -> {contract_tilde(src)}")
+                print(f"wired           {contract_tilde(dest)} -> {contract_tilde(src)}")
 
-        excluded = False
-        if args.scope == "project" and args.exclude:
-            rel = dest.relative_to(project_dir).as_posix()
-            if add_git_exclude(project_dir, rel):
-                excluded = True
-                print(f"excluded        {rel} (in .git/info/exclude)")
+            record_path = contract_tilde(dest) if args.scope == "user" else str(dest)
+            entry = recorded.get(wire_location(dest))
+            if entry is None:
+                entry = {"scope": args.scope, "path": record_path}
+                wires.append(entry)
+                recorded[wire_location(dest)] = entry
+            else:
+                # A location that both scopes share (e.g. $HOME as the project) keeps one record. Unwiring
+                # a user-level link leaves the exclude entry alone unless the record says garage owns it.
+                if entry.get("scope") == "project" and not entry.get("excluded"):
+                    pm = proj_pat.match(str(expand_tilde(entry["path"])))
+                    if pm and has_git_exclude(Path(pm.group(1)), pm.group(2)):
+                        entry["excluded"] = True
+                entry["scope"] = args.scope
+                entry["path"] = record_path
+            wired.add(str(dest))
 
-        record_path = contract_tilde(dest) if args.scope == "user" else str(dest)
-        if wire_location(dest) not in existing:
-            entry: dict[str, Any] = {"scope": args.scope, "path": record_path}
-            if excluded:
-                entry["excluded"] = True
-            wires.append(entry)
-            existing.add(wire_location(dest))
-        else:
-            # Update existing record's scope when a shared location (e.g. $HOME project) changes scope,
-            # preserving exclude cleanup ownership across the scope change.
-            for w in wires:
-                if wire_location(expand_tilde(w["path"])) == wire_location(dest):
-                    prev_scope = w.get("scope")
-                    was_excluded = bool(w.get("excluded"))
-                    if not was_excluded and prev_scope == "project":
-                        pm = proj_pat.match(str(expand_tilde(w["path"])))
-                        if pm and has_git_exclude(Path(pm.group(1)), pm.group(2)):
-                            was_excluded = True
-                    w["scope"] = args.scope
-                    w["path"] = record_path
-                    if excluded or was_excluded:
-                        w["excluded"] = True
-                    break
-
-    write_wiring(all_wiring)
+            if args.scope == "project" and args.exclude:
+                rel = dest.relative_to(project_dir).as_posix()
+                if add_git_exclude(project_dir, rel):
+                    entry["excluded"] = True
+                    print(f"excluded        {rel} (in .git/info/exclude)")
+    finally:
+        if wired:
+            write_wiring(all_wiring)
+            update_pruned(args.skill, add=set(), drop=wired)
 
 
 def cmd_unwire(args: argparse.Namespace) -> None:
@@ -909,47 +1002,66 @@ def cmd_unwire(args: argparse.Namespace) -> None:
     wires = all_wiring.get(args.skill, [])
 
     target = wire_location(expand_tilde(args.path)) if args.path else None
-    remaining = []
+    pruned: set[str] = set()
+    unwired: set[str] = set()
     proj_pat = re.compile(rf"^(.+?)/(\.(?:claude|agents|opencode)/skills/{re.escape(args.skill)})$")
 
-    for w in wires:
-        abs_w = expand_tilde(w["path"])
-        if args.prune:
-            status, _ = wire_status(args.skill, w)
-            if status in ("missing", "dangling"):
-                if abs_w.is_symlink():
-                    abs_w.unlink()
-                print(f"pruned          {contract_tilde(abs_w)} ({status})")
+    def unexclude(link: Path) -> None:
+        pm = proj_pat.match(str(link))
+        if pm and remove_git_exclude(Path(pm.group(1)), pm.group(2)):
+            print(f"unexcluded      {pm.group(2)} (from .git/info/exclude)")
+
+    # A pruned link can be back on disk along with its project, so unwiring covers those too
+    wired = by_location(w["path"] for w in wires)
+    user_targets = by_location(str(t) for t in wire_targets_for(args.skill, "user", ["all"], Path.home()))
+    only_pruned: list[dict[str, Any]] = []
+    if not args.prune:
+        for loc, p in by_location(read_pruned().get(args.skill, [])).items():
+            if loc not in wired:
+                only_pruned.append({"scope": "user" if loc in user_targets else "project", "path": p})
+
+    try:
+        for w in wires + only_pruned:
+            abs_w = expand_tilde(w["path"])
+            location = wire_location(abs_w)
+            owns_exclude = w.get("scope") == "project" or bool(w.get("excluded"))
+            if args.prune:
+                status, _ = wire_status(args.skill, w)
+                if status in ("missing", "dangling"):
+                    # pruned.json keeps only the path, which at a user-level location can't tell a later
+                    # unwire that garage owns the exclude entry
+                    if owns_exclude and location in user_targets:
+                        unexclude(abs_w)
+                    if abs_w.is_symlink():
+                        abs_w.unlink()
+                    pruned.add(str(abs_w))
+                    print(f"pruned          {contract_tilde(abs_w)} ({status})")
                 continue
-            remaining.append(w)
-            continue
 
-        want = all_flag or wire_location(abs_w) == target
-        if not want:
-            remaining.append(w)
-            continue
-        if abs_w.is_symlink():
-            cur = os.readlink(abs_w)
-            if cur == str(src) or Path(cur).name == args.skill:
-                abs_w.unlink()
-                print(f"unwired         {contract_tilde(abs_w)}")
+            if not all_flag and location != target:
+                continue
+            # First, since it can fail: the link and its record then stay for a retry to find
+            if owns_exclude:
+                unexclude(abs_w)
+            if abs_w.is_symlink():
+                cur = os.readlink(abs_w)
+                # Since a prune, the path may hold a link of the user's to another skill of this name
+                if cur == str(src) or (location in wired and Path(cur).name == args.skill):
+                    abs_w.unlink()
+                    print(f"unwired         {contract_tilde(abs_w)}")
+                else:
+                    print(f"Skipped {abs_w} (points to {cur}, not {src})", file=sys.stderr)
+            elif abs_w.exists():
+                print(f"Skipped {abs_w} (not a symlink; left untouched)", file=sys.stderr)
             else:
-                print(f"Skipped {abs_w} (points to {cur}, not {src})", file=sys.stderr)
-        elif abs_w.exists():
-            print(f"Skipped {abs_w} (not a symlink; left untouched)", file=sys.stderr)
-        else:
-            print(f"missing         {contract_tilde(abs_w)} (dropped from record)")
-
-        if w.get("scope") == "project" or w.get("excluded"):
-            pm = proj_pat.match(str(abs_w))
-            if pm and remove_git_exclude(Path(pm.group(1)), pm.group(2)):
-                print(f"unexcluded      {pm.group(2)} (from .git/info/exclude)")
-
-    if remaining:
-        all_wiring[args.skill] = remaining
-    else:
-        all_wiring.pop(args.skill, None)
-    write_wiring(all_wiring)
+                print(f"missing         {contract_tilde(abs_w)} (dropped from record)")
+            unwired.add(str(abs_w))
+    finally:
+        # Also after a failure, or a later prune would claim the links unwired before it
+        done = by_location(pruned | unwired)
+        all_wiring[args.skill] = [w for w in wires if wire_location(expand_tilde(w["path"])) not in done]
+        update_pruned(args.skill, add=pruned, drop=unwired)
+        write_wiring(all_wiring)
 
 
 def cmd_rebadge_wires(args: argparse.Namespace) -> None:
@@ -968,6 +1080,15 @@ def cmd_rebadge_wires(args: argparse.Namespace) -> None:
     new_wires = []
     proj_pat = re.compile(rf"^(.+?)/(\.(?:claude|agents|opencode)/skills)/{re.escape(old)}$")
 
+    # Refuse before moving any link: wiring.json would still list the moved ones under their old paths
+    for w in old_wires:
+        abs_old = expand_tilde(w["path"])
+        abs_new = abs_old.parent / new
+        if abs_old.is_symlink() and os.readlink(abs_old) not in (str(old_src), str(new_src)):
+            continue
+        if abs_new.exists() and not abs_new.is_symlink():
+            raise SystemExit(f"Target path exists and is not a symlink: {abs_new}")
+
     for w in old_wires:
         abs_old = expand_tilde(w["path"])
         abs_new = abs_old.parent / new
@@ -976,8 +1097,6 @@ def cmd_rebadge_wires(args: argparse.Namespace) -> None:
             cur = os.readlink(abs_old)
             if cur in (str(old_src), str(new_src)):
                 abs_old.unlink()
-                if abs_new.exists() and not abs_new.is_symlink():
-                    raise SystemExit(f"Target path exists and is not a symlink: {abs_new}")
                 if abs_new.is_symlink():
                     abs_new.unlink()
                 abs_new.symlink_to(new_src)
@@ -989,6 +1108,9 @@ def cmd_rebadge_wires(args: argparse.Namespace) -> None:
         else:
             print(f"missing wire    {contract_tilde(abs_old)} (creating {contract_tilde(abs_new)})")
             abs_new.parent.mkdir(parents=True, exist_ok=True)
+            # A run that died midway had already made it
+            if abs_new.is_symlink():
+                abs_new.unlink()
             abs_new.symlink_to(new_src)
 
         if w.get("scope") == "project" or w.get("excluded"):
@@ -1009,6 +1131,7 @@ def cmd_rebadge_wires(args: argparse.Namespace) -> None:
     if new_wires:
         all_wiring[new] = new_wires
     write_wiring(all_wiring)
+    rebadge_pruned(old, new, {str(expand_tilde(w["path"])) for w in all_wiring.get(new, [])})
 
     entry = prov.pop(old)
     prov[new] = entry
@@ -1032,7 +1155,8 @@ def cmd_list(args: argparse.Namespace) -> None:
         sha = e.get("sha")
         ref = sha[:7] if isinstance(sha, str) and sha else "unpinned"
         wires = len(all_wiring.get(s, []))
-        print(f"{s:<28} {state:<8} {lic:<12} {ref:<10} wires={wires}")
+        forge = f" forge={e['forge']}" if e.get("forge") else ""
+        print(f"{s:<28} {state:<8} {lic:<12} {ref:<10} wires={wires}{forge}")
 
 
 def cmd_provenance_set(args: argparse.Namespace) -> None:
@@ -1040,6 +1164,17 @@ def cmd_provenance_set(args: argparse.Namespace) -> None:
     if not isinstance(obj, dict):
         raise SystemExit("Entry must be a JSON object")
     prov = read_provenance()
+    previous = prov.get(args.skill)
+    recorded = previous.get("forge") if isinstance(previous, dict) else None
+    if "forge" not in obj:
+        # Losing the field would silently stop service-it's forge checks.
+        if recorded:
+            obj["forge"] = recorded
+            print(f"kept forge={recorded} for {args.skill} (pass null to clear it)", file=sys.stderr)
+    elif obj["forge"] is None:
+        del obj["forge"]
+    elif obj["forge"] not in KNOWN_FORGES:
+        raise SystemExit(f"Unknown forge: {obj['forge']!r} (expected {' or '.join(KNOWN_FORGES)}, or null to clear it)")
     prov[args.skill] = obj
     write_provenance(prov)
 
