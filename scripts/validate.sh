@@ -86,6 +86,11 @@ description: "Alpha test skill."
 Run `python3 scripts/audit.py`, `uv run --with pyyaml scripts/check.py`, `uv run --with 'rich' scripts/quoted.py`, `uv run "--with" rich scripts/quoted_opt.py`, `uv run --with "pyyaml" "scripts/quoted_path.py"`, `uv run --resolution lowest-direct scripts/res_space.py`, `uv run --resolution=lowest-direct scripts/res_eq.py`, `uv run -p/usr/bin/python3 scripts/attached_short.py`, `uv run --directory sub scripts/rel_dir.py`, `uv run check.py`, `uv run --script audit`, `uv run -s tool`, or `{baseDir}/../../scripts/helper.sh`.
 Ignore `uv run pytest tests/test_alpha.py`, `uv run --with ./local/pkg pytest tests/test_alpha.py`, `uv run "--with=./local/pkg" pytest`, `uv run -p/usr/bin/python3 pytest tests/test_alpha.py`, `uv run --with 'rich' pytest tests/test_alpha.py`, `uv run --directory "$SKILL_DIR" scripts/anchored_dir.py`, `uv run --directory={baseDir} scripts/anchored_dir_eq.py`, `uv run https://example.com/check.py`, and `uv run --script https://example.com/remote`.
 Also call `/old-beta` when needed.
+
+uv run --with pyyaml \
+  --with rich \
+  scripts/continued.py && \
+  python3 scripts/after_continued.py
 EOF
 
     cat > "$fake_garage/skills/beta/SKILL.md" <<'EOF'
@@ -240,6 +245,8 @@ EOF
     echo "$sp_out" | grep -q "  check\.py$"
     echo "$sp_out" | grep -q "  audit$"
     echo "$sp_out" | grep -q "  tool$"
+    echo "$sp_out" | grep -q "SKILL\.md:10  scripts/continued\.py$"
+    echo "$sp_out" | grep -q "SKILL\.md:13  scripts/after_continued\.py$"
     if echo "$sp_out" | grep -q "tests/test_alpha.py"; then
       echo "Unexpected shell-pointer match for tests/test_alpha.py: $sp_out" >&2
       exit 1
@@ -552,7 +559,7 @@ if [ -x /usr/bin/python3 ] && [ "$(command -v python3)" != "/usr/bin/python3" ];
 fi
 
 # Regression check: bounded linear scanning on repeated uv run / unmatched quotes + separate commands.
-python3 - "$GARAGE_PY" <<'PY'
+python3 -B - "$GARAGE_PY" <<'PY'
 import importlib.util, sys, time
 from pathlib import Path
 
@@ -565,6 +572,22 @@ cases = [
     ("4000x unmatched quote", ('uv run --x=\\" ' * 4000) + "; uv run scripts/after.py", ["scripts/after.py"]),
     ("4000x --with", "uv run " + ("--with " * 4000) + "pytest; uv run scripts/after.py", ["scripts/after.py"]),
 ]
+cases += [
+    (line, line, expected)
+    for line, expected in [
+        ("uv -q run scripts/a.py", ["scripts/a.py"]),
+        ("uv --directory sub run scripts/a.py", ["sub/scripts/a.py"]),
+        ("uv run --directory sub python scripts/a.py", ["sub/scripts/a.py"]),
+        ('uv run --directory "$SKILL_DIR" python scripts/a.py', []),
+        ("uv run --with rich[all] scripts/a.py", ["scripts/a.py"]),
+        ("uv run --with=mcp[cli] scripts/a.py", ["scripts/a.py"]),
+        ("uv run --tls-ca-store system scripts/a.py", ["scripts/a.py"]),
+        ("Run uv run check.py.", ["check.py"]),
+        ("uv run scripts/a.py, then stop", ["scripts/a.py"]),
+        ("uv run file:///opt/a.py", []),
+        ("uv pip install ./a/b", []),
+    ]
+]
 for label, line, expected in cases:
     t0 = time.monotonic()
     matches, _ = mod._find_uv_run_pointers(line)
@@ -572,7 +595,7 @@ for label, line, expected in cases:
     got = [p for _, p in matches]
     assert got == expected, f"{label}: expected {expected}, got {got}"
     assert dt < 1.0, f"{label}: too slow ({dt:.3f}s)"
-print("  ok: uv run pointer scanner stays linear on repeated and unmatched-quote lines")
+print("  ok: uv run pointer scanner finds the expected scripts and stays linear")
 PY
 
 if command -v claude >/dev/null 2>&1; then

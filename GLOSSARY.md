@@ -77,7 +77,7 @@ A relative path in a skill body to a file the agent opens itself. The harness an
 _Avoid_: link, citation
 
 **Shell pointer**:
-A relative path a skill hands to a shell to run rather than opening itself (for example `python3 scripts/audit.py` or `./run.sh`), so the shell resolves it against the user's current working directory instead of the skill's own directory. An anchor on the skill's base directory (`$SKILL_DIR`, `{baseDir}`, `<skill-path>`) is what makes it resolve. `park-it` and `service-it` record unanchored ones in `shellPointers` and report them rather than silently repairing upstream bugs; `drive-it-out` fixes them when the skill becomes yours.
+A relative path a skill hands to a shell to run rather than opening itself (for example `python3 scripts/audit.py`, `uv run scripts/audit.py`, or `./run.sh`), so the shell resolves it against the user's current working directory instead of the skill's own directory. An anchor on the skill's base directory (`$SKILL_DIR`, `{baseDir}`, `<skill-path>`) is what makes it resolve. `park-it` and `service-it` record unanchored ones in `shellPointers` and report them rather than silently repairing upstream bugs; `drive-it-out` fixes them when the skill becomes yours.
 _Avoid_: command path, script path, unanchored path
 
 ### Adaptation & lifecycle

@@ -79,7 +79,7 @@ Each entry in `~/.garage/provenance.json` records:
 - Skills copied from unfetchable sources (gists, snippets, local directories) store `origin` in prose instead of `url`/`path`/`ref`/`sha`.
 - Credentials or access tokens in marketplace URLs are never written into `provenance.json`.
 - `companionsMissing` records sibling skills named in the body that are not parked in the garage. An empty array means checked and clean; an absent field means unchecked.
-- `shellPointers` records relative script paths passed to a shell (`python3 scripts/foo.py`, `./run.sh`) that resolve against the user's current working directory instead of the skill directory. The garage reports them rather than silently rewriting upstream bugs.
+- `shellPointers` records relative script paths passed to a shell (`python3 scripts/foo.py`, `uv run scripts/foo.py`, `./run.sh`) that resolve against the user's current working directory instead of the skill directory. The garage reports them rather than silently rewriting upstream bugs.
 
 ## Licenses travel with the copy
 

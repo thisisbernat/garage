@@ -429,13 +429,16 @@ _UV_RUN_VALUE_OPTS = frozenset(
         "--python-preference",
         "--python-fetch",
         "--allow-insecure-host",
+        "--tls-ca-store",
         "--color",
     }
 )
 _PLAIN_RUNNER_RE = re.compile(
     r"""(?<![\w./-])(?:python3|python|node|bash|sh|ruby|perl)[ \t]+([^\s`'";|&()\[\]]*/[^\s`'";|&()\[\]]*)"""
 )
-_UV_RUN_RE = re.compile(r"""(?<![\w./-])uv[ \t]+run(?=[ \t])""")
+_UV_RE = re.compile(r"(?<![\w./-])uv(?=[ \t])")
+_UV_EXTRAS_RE = re.compile(r"\[[\w.,-]*\]")
+_URL_RE = re.compile(r"^[a-z][a-z0-9+.-]*://", re.IGNORECASE)
 _UV_STOP_CHARS = frozenset("`';|&()[]\"")
 _UV_OPT_PREFIX_RE = re.compile(r"^--?[A-Za-z0-9-]+$")
 _UV_FLAG_RE = re.compile(r"^--?[A-Za-z0-9-]+(?:=.*)?$")
@@ -502,6 +505,10 @@ def _next_uv_token(
             q_text, q_end = quoted
             return f"{line[start:pos + 1]}{q_text}", start, q_end, False
         pos += 1
+        if pos < n and line[pos] == "[":
+            extras = _UV_EXTRAS_RE.match(line, pos)
+            if extras:
+                pos = extras.end()
     return line[start:pos], start, pos, False
 
 
@@ -513,43 +520,45 @@ def _is_uv_script_path(path: str) -> bool:
 
 
 def _find_uv_run_pointers(line: str) -> tuple[list[tuple[int, str]], list[tuple[int, int]]]:
+    """Return the scripts `uv run` runs on a line, and the spans already accounted for."""
     matches: list[tuple[int, str]] = []
     consumed_spans: list[tuple[int, int]] = []
     unclosed_at = {"'": len(line), '"': len(line)}
     scan_pos = 0
     while True:
-        m = _UV_RUN_RE.search(line, scan_pos)
+        m = _UV_RE.search(line, scan_pos)
         if m is None:
             break
         cur = m.end()
-        opt_end = m.end()
+        in_run = False
         is_module = False
         explicit_script = False
         uv_dir: str | None = None
         cmd_tok: tuple[str, int, int, bool] | None = None
+        # uv takes its global options on either side of `run`.
         while True:
             tok_info = _next_uv_token(line, cur, unclosed_at)
             if tok_info is None:
                 break
             tok, _, tok_end, _ = tok_info
-            if tok == "--":
-                opt_end = tok_end
+            if tok == "run" and not in_run:
+                in_run = True
+                cur = tok_end
+                continue
+            if tok == "--" and in_run:
                 cur = tok_end
                 cmd_tok = _next_uv_token(line, cur, unclosed_at)
                 break
             if tok in _UV_RUN_VALUE_OPTS:
-                opt_end = tok_end
                 cur = tok_end
                 val_info = _next_uv_token(line, cur, unclosed_at)
                 if val_info is None:
                     break
                 if tok == "--directory":
                     uv_dir = val_info[0]
-                opt_end = val_info[2]
                 cur = val_info[2]
                 continue
             if len(tok) > 2 and tok[:2] in _UV_RUN_VALUE_OPTS:
-                opt_end = tok_end
                 cur = tok_end
                 continue
             if _UV_FLAG_RE.match(tok):
@@ -559,18 +568,24 @@ def _find_uv_run_pointers(line: str) -> tuple[list[tuple[int, str]], list[tuple[
                     explicit_script = True
                 elif tok.startswith("--directory="):
                     uv_dir = tok.split("=", 1)[1]
-                opt_end = tok_end
                 cur = tok_end
                 continue
             cmd_tok = tok_info
             break
 
-        span_end = opt_end
-        next_scan = max(m.end(), opt_end)
+        scan_pos = cur
+        if not in_run:
+            continue
+        span_end = cur
         if cmd_tok is not None:
-            path, _, cmd_end, is_quoted = cmd_tok
-            is_remote = path.lower().startswith(("http://", "https://"))
-            if not is_module and not is_remote and (
+            path, cmd_start, cmd_end, is_quoted = cmd_tok
+            if not is_quoted:
+                path = path.rstrip(".,:;!?")
+            # `uv run --directory X python scripts/a.py` resolves the script from X too.
+            runner = _PLAIN_RUNNER_RE.match(line, cmd_start) if uv_dir else None
+            if runner is not None:
+                path, cmd_end = runner.group(1), runner.end()
+            if not is_module and not _URL_RE.match(path) and (
                 _is_uv_script_path(path) or (explicit_script and path and path != "-")
             ):
                 if not (uv_dir and _ANCHOR_RE.match(uv_dir)):
@@ -580,14 +595,29 @@ def _find_uv_run_pointers(line: str) -> tuple[list[tuple[int, str]], list[tuple[
                         else path
                     )
                     matches.append((m.start(), reported))
-                span_end = cmd_end
-                next_scan = cmd_end
+                span_end = scan_pos = cmd_end
             elif is_quoted:
-                next_scan = cmd_end
-        if span_end > m.end():
-            consumed_spans.append((m.start(), span_end))
-        scan_pos = next_scan
+                scan_pos = cmd_end
+        consumed_spans.append((m.start(), span_end))
     return matches, consumed_spans
+
+
+def _join_continued_lines(lines: list[str]) -> list[tuple[str, list[tuple[int, int]]]]:
+    """Join backslash-continued lines, each with (offset, line number) per source line."""
+    joined: list[tuple[str, list[tuple[int, int]]]] = []
+    parts: list[str] = []
+    starts: list[tuple[int, int]] = []
+    offset = 0
+    for lineno, line in enumerate(lines, start=1):
+        starts.append((offset, lineno))
+        continued = line.endswith("\\") and lineno < len(lines)
+        part = line[:-1] + " " if continued else line
+        parts.append(part)
+        offset += len(part)
+        if not continued:
+            joined.append(("".join(parts), starts))
+            parts, starts, offset = [], [], 0
+    return joined
 
 
 def cmd_shell_pointers(args: argparse.Namespace) -> None:
@@ -604,27 +634,33 @@ def cmd_shell_pointers(args: argparse.Namespace) -> None:
                 lines = md.read_text(encoding="utf-8", errors="replace").splitlines()
             except OSError:
                 continue
-            for lineno, line in enumerate(lines, start=1):
-                uv_matches, consumed_spans = _find_uv_run_pointers(line)
+            for command, starts in _join_continued_lines(lines):
+                uv_matches, consumed_spans = _find_uv_run_pointers(command)
                 runner_matches = list(uv_matches)
                 span_idx = 0
-                for m in _PLAIN_RUNNER_RE.finditer(line):
+                for m in _PLAIN_RUNNER_RE.finditer(command):
                     while span_idx < len(consumed_spans) and consumed_spans[span_idx][1] <= m.start():
                         span_idx += 1
                     if span_idx < len(consumed_spans) and consumed_spans[span_idx][0] <= m.start():
                         continue
                     runner_matches.append((m.start(), m.group(1)))
                 runner_matches.sort(key=lambda item: item[0])
-                for _, path in runner_matches:
-                    if not _ANCHOR_RE.match(path):
-                        print(f"{rel}:{lineno}  {path}")
-                for m in dotslash_re.finditer(line):
-                    path = m.group(1)
-                    if dotslash_anchor_re.match(path):
-                        continue
-                    before = line[: m.start()]
-                    if cmd_start_re.search(before) or cmd_op_re.search(before):
-                        print(f"{rel}:{lineno}  {path}")
+                next_match = 0
+                for idx, (_, lineno) in enumerate(starts):
+                    line_end = starts[idx + 1][0] if idx + 1 < len(starts) else len(command) + 1
+                    while next_match < len(runner_matches) and runner_matches[next_match][0] < line_end:
+                        path = runner_matches[next_match][1]
+                        next_match += 1
+                        if not _ANCHOR_RE.match(path):
+                            print(f"{rel}:{lineno}  {path}")
+                    line = lines[lineno - 1]
+                    for m in dotslash_re.finditer(line):
+                        path = m.group(1)
+                        if dotslash_anchor_re.match(path):
+                            continue
+                        before = line[: m.start()]
+                        if cmd_start_re.search(before) or cmd_op_re.search(before):
+                            print(f"{rel}:{lineno}  {path}")
 
 
 def cmd_shared_files(args: argparse.Namespace) -> None:
