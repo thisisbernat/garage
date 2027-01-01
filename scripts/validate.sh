@@ -274,6 +274,27 @@ PY
     [ ! -L "$fake_project/.opencode/skills/alpha-two" ]
     ! grep -q "alpha-two" "$fake_project/.git/info/exclude"
     "$py_bin" "$GARAGE_PY" provenance-delete alpha-two
+
+    # Test the forge field: recorded, kept when left out, moved by a rebadge, cleared by null, limited to known forges
+    echo '{"state": "forked", "forge": "gitlab"}' | "$py_bin" "$GARAGE_PY" provenance-set gamma
+    echo '{"state": "forked", "takenAt": "2026-12-09"}' | "$py_bin" "$GARAGE_PY" provenance-set gamma 2>/dev/null
+    grep -q '"forge": "gitlab"' "$fake_garage/provenance.json"
+    grep -q '"takenAt": "2026-12-09"' "$fake_garage/provenance.json"
+    "$py_bin" "$GARAGE_PY" list | grep -q "^gamma .*forge=gitlab$"
+    "$py_bin" "$GARAGE_PY" rebadge-wires gamma gamma-two
+    "$py_bin" "$GARAGE_PY" list | grep -q "^gamma-two .*forge=gitlab$"
+    for bad in '"github"' '""' '["gitlab"]'; do
+      if echo "{\"state\": \"tracked\", \"forge\": $bad}" | "$py_bin" "$GARAGE_PY" provenance-set gamma-two 2>/dev/null; then
+        echo "provenance-set accepted forge $bad" >&2
+        exit 1
+      fi
+    done
+    "$py_bin" "$GARAGE_PY" list | grep -q "^gamma-two .*forked .*forge=gitlab$"
+    echo '{"state": "forked", "forge": null}' | "$py_bin" "$GARAGE_PY" provenance-set gamma-two
+    if grep -q '"forge"' "$fake_garage/provenance.json"; then
+      echo "forge survived an explicit null" >&2
+      exit 1
+    fi
   )
   rm -rf "$tmp_dir"
   echo "  ok: smoke tests passed ($label)"
@@ -414,6 +435,69 @@ if [ -x /usr/bin/python3 ] && [ "$(command -v python3)" != "/usr/bin/python3" ];
   run_smoke_tests /usr/bin/python3 "$(/usr/bin/python3 --version)"
   run_prune_record_tests /usr/bin/python3 "$(/usr/bin/python3 --version)"
 fi
+
+echo "==> Testing the forge marker sweep documented for tune-it"
+SWEEP_TMP="$(mktemp -d)"
+# Every line of hits.md must be found, and no line of misses.md.
+cat > "$SWEEP_TMP/hits.md" <<'EOF'
+gh pr merge 12
+curl "$API/repos/acme/web/pulls/1"
+  "repos/acme/web/pulls" \
+on: pull_request
+three PRs merged
+see #123
+see #100000
+acme/web#45
+fixes GH-123
+wait for the check run
+the check-runs and status checks
+.statusCheckRollup
+--json headRefName,baseRefName
+.head.sha
+.base.ref
+the base branch
+.html_url
+.mergeable_state
+.mergeStateStatus
+.reviewDecision
+.requested_reviewers
+--state open
+state: "open"
+CHANGES_REQUESTED
+a reviewer requested changes
+runs-on: ubuntu-latest
+- uses: vendor/publish@v1
+${{ secrets.TOKEN }}
+GITHUB_SHA
+a merge queue
+squash and merge
+EOF
+cat > "$SWEEP_TMP/misses.md" <<'EOF'
+glab mr merge 12 --auto-merge=false --yes
+glab mr list --all --source-branch topic
+a merge request !12 against the target branch
+state: "opened"
+padding: #1a2b3c; background: #000000
+src/actions/login.ts
+src/transactions/index.ts
+&#8212;
+## 1. Open the merge request
+run the checks
+EOF
+sweep_cmd="$(sed -n '/^## Marker sweep pattern/,/^## 1\./p' "$ROOT/skills/tune-it/references/forge-assumptions.md" | grep '^grep ')"
+# shellcheck disable=SC2016
+sweep_cmd="${sweep_cmd//<dir>/\$SWEEP_DIR}"
+SWEEP_DIR="$SWEEP_TMP" bash -c "$sweep_cmd" > "$SWEEP_TMP.out"
+expected="$(grep -c '' "$SWEEP_TMP/hits.md")"
+found="$(grep -c '/hits\.md:' "$SWEEP_TMP.out" || true)"
+noise="$(grep '/misses\.md:' "$SWEEP_TMP.out" || true)"
+if [ "$found" != "$expected" ] || [ -n "$noise" ]; then
+  echo "Marker sweep found $found of $expected expected lines; unwanted hits: ${noise:-none}" >&2
+  cat "$SWEEP_TMP.out" >&2
+  exit 1
+fi
+rm -rf "$SWEEP_TMP" "$SWEEP_TMP.out"
+echo "  ok: sweep finds all $found sample lines and skips converted text"
 
 if command -v claude >/dev/null 2>&1; then
   echo "==> Validating Claude Code plugin & marketplace"

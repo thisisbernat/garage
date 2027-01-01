@@ -5,7 +5,7 @@
 ## Repository layout
 
 - `GLOSSARY.md` — canonical domain vocabulary and `_Avoid_` synonym lists for all garage concepts.
-- `skills/<name>/SKILL.md` — the seven `garage:*` workflow skills (plus `skills/tune-it/references/harness-features.md`).
+- `skills/<name>/SKILL.md` — the seven `garage:*` workflow skills (plus `skills/tune-it/references/harness-features.md` and `skills/tune-it/references/forge-assumptions.md`).
 - `scripts/garage.py` — helper CLI invoked by the skills.
 - `opencode/index.mjs` — OpenCode ESM plugin entrypoint that discovers `skills/*/SKILL.md` and registers `garage:*` skills and slash commands.
 - `scripts/validate.sh` — syntax checks, manifest checks, isolated smoke tests, and live harness validation.

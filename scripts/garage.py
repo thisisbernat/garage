@@ -23,11 +23,15 @@ FIELD_ORDER = {
     "licenseDeclared": 8,
     "licenseDeclaredIn": 9,
     "state": 10,
-    "takenAt": 11,
-    "companionsMissing": 12,
-    "shellPointers": 13,
+    "forge": 11,
+    "takenAt": 12,
+    "companionsMissing": 13,
+    "shellPointers": 14,
     "scope": 1,
 }
+
+# Values `tune-it --forge` accepts, and so the only ones an entry may record.
+KNOWN_FORGES = ["gitlab"]
 
 GARAGE_GITIGNORE_ENTRIES = [
     "wiring.json",
@@ -1011,7 +1015,8 @@ def cmd_list(args: argparse.Namespace) -> None:
         sha = e.get("sha")
         ref = sha[:7] if isinstance(sha, str) and sha else "unpinned"
         wires = len(all_wiring.get(s, []))
-        print(f"{s:<28} {state:<8} {lic:<12} {ref:<10} wires={wires}")
+        forge = f" forge={e['forge']}" if e.get("forge") else ""
+        print(f"{s:<28} {state:<8} {lic:<12} {ref:<10} wires={wires}{forge}")
 
 
 def cmd_provenance_set(args: argparse.Namespace) -> None:
@@ -1019,6 +1024,17 @@ def cmd_provenance_set(args: argparse.Namespace) -> None:
     if not isinstance(obj, dict):
         raise SystemExit("Entry must be a JSON object")
     prov = read_provenance()
+    previous = prov.get(args.skill)
+    recorded = previous.get("forge") if isinstance(previous, dict) else None
+    if "forge" not in obj:
+        # Losing the field would silently stop service-it's forge checks.
+        if recorded:
+            obj["forge"] = recorded
+            print(f"kept forge={recorded} for {args.skill} (pass null to clear it)", file=sys.stderr)
+    elif obj["forge"] is None:
+        del obj["forge"]
+    elif obj["forge"] not in KNOWN_FORGES:
+        raise SystemExit(f"Unknown forge: {obj['forge']!r} (expected {' or '.join(KNOWN_FORGES)}, or null to clear it)")
     prov[args.skill] = obj
     write_provenance(prov)
 

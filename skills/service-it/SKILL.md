@@ -1,7 +1,7 @@
 ---
 name: service-it
 argument-hint: "[skill | --all]"
-description: "Service one or more parked skills in ~/.garage: fetch upstream's latest commit, three-way merge upstream changes so local edits survive, update shared-file groups together, recompute tracked/forked state, and check new arrivals for foreign harness features, stale names, missing companions and broken shell pointers. Use when a parked skill should catch up with upstream, or when asked to update or service parked skills."
+description: "Service one or more parked skills in ~/.garage: fetch upstream's latest commit, three-way merge upstream changes so local edits survive, update shared-file groups together, recompute tracked/forked state, and check new arrivals for foreign harness features, forge assumptions, stale names, missing companions and broken shell pointers. Use when a parked skill should catch up with upstream, or when asked to update or service parked skills."
 ---
 
 # Service it
@@ -120,14 +120,16 @@ Skip this step for any skill that still has `<<<<<<<` conflict markers — repor
 
 For every member merged cleanly:
 1. Run `tune-it` (`<this-skill-base-dir>/../tune-it/SKILL.md`) with `--detect` for the skill's active harness(es).
-2. Run `python3 "$GARAGE_PY" find-mentions --in "$GARAGE/skills/<name>"` (and the shared directory if present) to catch any newly added references to rebadged siblings.
+2. If the entry in `provenance.json` records `"forge": "gitlab"`, if any active project wire in `wiring.json` sits in a repository on GitLab (by the check under `tune-it`'s **Forge axis**), if `$GARAGE/skills/<name>` already carries `<!-- tune-it:` forge markers, or if the user asked, also run `tune-it` with `--forge gitlab --detect`.
+3. Run `python3 "$GARAGE_PY" find-mentions --in "$GARAGE/skills/<name>"` (and the shared directory if present) to catch any newly added references to rebadged siblings.
 
-Put only the passes that found hits to the user in one concise prompt (report clean passes in step 8 without asking):
+Put only the passes that found hits to the user in one concise prompt (report clean or skipped passes in step 8 without asking):
 - Adapt new foreign harness features with `tune-it`? (Marks the skill `forked`.)
+- Adapt new GitHub forge assumptions for GitLab with `tune-it --forge gitlab`? (Separate from harness adaptation; marks the skill `forked` and records `"forge": "gitlab"` in `provenance.json`.)
 - Remove newly arrived or remaining foreign sidecars unused by wired harnesses? (Leaves the skill `tracked`.)
 - Rewrite newly arrived stale names? (Marks edited skills or the `sharedFiles` record `forked`.)
 
-Apply whichever options the user approves.
+Apply whichever options the user approves (passing both `--for` and `--forge gitlab` to `tune-it` when both are approved).
 
 ## 7. Update records and re-check invariants
 
@@ -135,6 +137,7 @@ Apply whichever options the user approves.
    - `sha` and `ref` to the newly fetched commit/ref.
    - `takenAt` to today (`YYYY-MM-DD`).
    - `state` to step 4's result — or `"forked"` if step 6 adapted instructions or rewrote stale names inside that skill.
+   - Preserve any existing `forge` field (`provenance-set` replaces the rest of the entry but keeps a recorded `forge` you leave out; pass `"forge": null` to clear it), and set `"forge": "gitlab"` if step 6 adapted forge assumptions with `tune-it --forge gitlab`.
    - Symlink wiring lives in gitignored `wiring.json` and automatically reflects the updated files in `$GARAGE/skills/<name>`.
 2. Update the `sharedFiles` record under `<url>` (if any) with the new `sha`, `ref`, and derived `state`.
 3. Re-run `python3 "$GARAGE_PY" shared-files "<name>"` on cleanly merged bodies. If upstream introduced a new escaping pointer to a shared directory not yet tracked, report it clearly.
