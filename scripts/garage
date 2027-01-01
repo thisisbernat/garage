@@ -3,6 +3,12 @@
 # falls back to python3 (>= 3.9), or prints a one-line curl install hint for uv.
 set -eu
 
+# These uv settings belong to the caller's own projects. Left set, they make
+# `uv run --script` demand a lockfile or an env file, resolve relative arguments
+# against another directory, or print warnings about options it ignores.
+unset UV_LOCKED UV_FROZEN UV_ENV_FILE UV_WORKING_DIR UV_WORKING_DIRECTORY \
+  UV_ISOLATED UV_NO_SYNC UV_DEV UV_NO_DEV
+
 resolve_path() {
   target="$1"
   depth=0
@@ -99,43 +105,55 @@ is_usable_python3() {
   "$py" -B -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 9) else 1)' >/dev/null 2>&1
 }
 
-uv_has_python() {
-  if [ "$MACOS_NO_CLT" -eq 1 ]; then
-    # Restrict uv to managed Pythons so uv (including 0.4.19) cannot probe the
-    # /usr/bin/python3 CLT stub on PATH; non-stub PATH python3 still runs below.
-    (
-      unset UV_MANAGED_PYTHON
-      "$1" python find --no-config --no-project --no-cache --python-preference only-managed '>=3.9' >/dev/null 2>&1
-    )
-  else
-    "$1" python find --no-config --no-project --no-cache '>=3.9' >/dev/null 2>&1
-  fi
+# Split on purpose: a list of fixed flags, none of which holds a space.
+UV_FLAGS="--no-config --no-project --no-cache"
+if [ "$MACOS_NO_CLT" -eq 1 ]; then
+  # Restrict uv to managed Pythons so uv (including 0.4.19) cannot probe the
+  # /usr/bin/python3 CLT stub on PATH; non-stub PATH python3 still runs below.
+  # uv rejects --python-preference next to either of these variables.
+  unset UV_MANAGED_PYTHON UV_NO_MANAGED_PYTHON
+  UV_FLAGS="$UV_FLAGS --python-preference only-managed"
+fi
+
+# --system keeps uv away from any .venv in or above the working directory: that
+# is often someone else's repository, and uv would execute its bin/python.
+find_uv_python() {
+  uv_python="$("$1" python find $UV_FLAGS --system '>=3.9' 2>/dev/null)" || return 1
+  [ -n "$uv_python" ] || return 1
+  printf '%s\n' "$uv_python"
 }
 
 exec_uv() {
   uv_bin="$1"
-  shift
-  if [ "$MACOS_NO_CLT" -eq 1 ]; then
-    unset UV_MANAGED_PYTHON
-    exec "$uv_bin" run --no-config --no-project --no-cache --python-preference only-managed --python '>=3.9' --script "$GARAGE_PY" "$@"
-  else
-    exec "$uv_bin" run --no-config --no-project --no-cache --python '>=3.9' --script "$GARAGE_PY" "$@"
-  fi
+  uv_python="$2"
+  shift 2
+  exec "$uv_bin" run $UV_FLAGS --python "$uv_python" --script "$GARAGE_PY" "$@"
 }
 
 UV_BIN=""
-if UV_BIN="$(find_uv)"; then
-  if uv_has_python "$UV_BIN"; then
-    exec_uv "$UV_BIN" "$@"
-  fi
+if UV_BIN="$(find_uv)" && UV_PY="$(find_uv_python "$UV_BIN")"; then
+  exec_uv "$UV_BIN" "$UV_PY" "$@"
 fi
 
 if PY_BIN="$(command -v python3 2>/dev/null)" && is_usable_python3 "$PY_BIN"; then
   exec "$PY_BIN" -B "$GARAGE_PY" "$@"
 fi
 
+# No usable Python yet: have uv download one. Run that step from / so it cannot
+# pick up a .venv either, then start the helper from the caller's directory.
 if [ -n "$UV_BIN" ]; then
-  exec_uv "$UV_BIN" "$@"
+  case "$UV_BIN" in
+    /*) ;;
+    *) UV_BIN="$PWD/$UV_BIN" ;;
+  esac
+  (
+    unset VIRTUAL_ENV CONDA_PREFIX
+    cd /
+    "$UV_BIN" run $UV_FLAGS --python '>=3.9' --script "$GARAGE_PY" home >/dev/null
+  ) || exit $?
+  if UV_PY="$(find_uv_python "$UV_BIN")"; then
+    exec_uv "$UV_BIN" "$UV_PY" "$@"
+  fi
 fi
 
 printf '%s\n' \

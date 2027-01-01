@@ -83,7 +83,7 @@ See [GLOSSARY.md](GLOSSARY.md) for the domain vocabulary and [docs/garage.md](do
 
 ## Requirements
 
-- `uv` (recommended — works with any Python, no system `python3` needed; install with `curl -LsSf https://astral.sh/uv/install.sh | sh`) **or** `python3` (Python 3.9+ standard library only)
+- `uv` 0.4.19 or later (recommended — works with any Python, no system `python3` needed; install with `curl -LsSf https://astral.sh/uv/install.sh | sh`) **or** `python3` (Python 3.9+ standard library only)
 - `git` and `curl` (for resolving pins, fetching upstream skills, and three-way merges)
 
 ## Developing and validating

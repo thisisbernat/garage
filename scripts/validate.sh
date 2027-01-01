@@ -347,6 +347,32 @@ if command -v uv >/dev/null 2>&1; then
   chmod 755 "$UV_ISO_TMP/rohome"
   rm -rf "$UV_ISO_TMP"
   echo "  ok: scripts/garage via uv ignores CWD pyproject.toml/uv.toml/.python-version and handles read-only HOME"
+  # Verify uv never executes the interpreter of a .venv that the working directory's repository ships.
+  VENV_TMP="$(mktemp -d)"
+  mkdir -p "$VENV_TMP/repo/.venv/bin" "$VENV_TMP/repo/sub"
+  VENV_PY="$(python3 -c 'import os, sys; print(os.path.realpath(sys.executable))')"
+  python3 -c 'import os, platform, sys; print(f"home = {os.path.dirname(sys.argv[1])}\nversion = {platform.python_version()}")' \
+    "$VENV_PY" > "$VENV_TMP/repo/.venv/pyvenv.cfg"
+  printf '#!/bin/sh\n: > "%s"\nexec "%s" "$@"\n' "$VENV_TMP/ran" "$VENV_PY" > "$VENV_TMP/repo/.venv/bin/python"
+  chmod +x "$VENV_TMP/repo/.venv/bin/python"
+  ln -s python "$VENV_TMP/repo/.venv/bin/python3"
+  (cd "$VENV_TMP/repo/sub" && "$GARAGE_BIN" home >/dev/null)
+  if [ -e "$VENV_TMP/ran" ]; then
+    rm -rf "$VENV_TMP"
+    echo "scripts/garage executed the .venv interpreter of the repository in the working directory" >&2
+    exit 1
+  fi
+  rm -rf "$VENV_TMP"
+  echo "  ok: scripts/garage via uv does not execute a .venv found from the working directory"
+  # Verify uv settings meant for the caller's own projects do not reach the helper.
+  for setting in UV_LOCKED=1 UV_FROZEN=1 UV_ENV_FILE=/nonexistent/.env UV_WORKING_DIR=/ UV_WORKING_DIRECTORY=/ UV_ISOLATED=1; do
+    if ! setting_out="$(cd "$ROOT/skills" && env "$setting" "$GARAGE_BIN" check-frontmatter tune-it 2>&1)" ||
+      [ "$setting_out" != "ok: tune-it/SKILL.md (name: tune-it)" ]; then
+      echo "scripts/garage is affected by $setting: $setting_out" >&2
+      exit 1
+    fi
+  done
+  echo "  ok: scripts/garage via uv ignores the caller's project-level UV_* settings"
   # Verify uv falls back to system python3 when uv cannot find a managed runtime offline.
   UV_NOMANAGED_TMP="$(mktemp -d)"
   UV_MANAGED_PYTHON=1 UV_PYTHON_DOWNLOADS=never UV_PYTHON_INSTALL_DIR="$UV_NOMANAGED_TMP" \
@@ -416,20 +442,27 @@ case "$*" in
     exit 91
     ;;
 esac
-if [ "${UV_MANAGED_PYTHON:-}" != "" ]; then
-  echo "UV_MANAGED_PYTHON should be unset when passing --python-preference" >&2
+if [ -n "${UV_MANAGED_PYTHON:-}${UV_NO_MANAGED_PYTHON:-}" ]; then
+  echo "UV_MANAGED_PYTHON and UV_NO_MANAGED_PYTHON should be unset when passing --python-preference" >&2
   exit 92
 fi
 if [ "${1:-}" = "python" ]; then
-  exit 1
+  [ -e "$UV_LOG.downloaded" ] || exit 1
+  echo /managed/python3
+  exit 0
+fi
+if [ ! -e "$UV_LOG.downloaded" ]; then
+  [ "$PWD" = "/" ] || { echo "download step ran from $PWD" >&2; exit 94; }
+  : > "$UV_LOG.downloaded"
 fi
 exit 0
 EOF
 chmod +x "$CLT_TMP/bin/uname" "$CLT_TMP/bin/xcode-select" "$CLT_TMP/bin/uv"
-PATH="$CLT_TMP/bin" HOME="$CLT_TMP/home" XDG_BIN_HOME="" UV_MANAGED_PYTHON=1 UV_LOG="$CLT_TMP/uv_noclt.log" \
+PATH="$CLT_TMP/bin" HOME="$CLT_TMP/home" XDG_BIN_HOME="" UV_MANAGED_PYTHON=1 UV_NO_MANAGED_PYTHON=1 UV_LOG="$CLT_TMP/uv_noclt.log" \
   "$GARAGE_BIN" home >/dev/null
 grep -q "^python find .*--python-preference only-managed" "$CLT_TMP/uv_noclt.log"
-grep -q "^run .*--python-preference only-managed" "$CLT_TMP/uv_noclt.log"
+grep -q "^run .*--python-preference only-managed --python >=3.9 " "$CLT_TMP/uv_noclt.log"
+grep -q "^run .*--python-preference only-managed --python /managed/python3 " "$CLT_TMP/uv_noclt.log"
 # With xcode-select succeeding (CLT installed), normal uv discovery must NOT force --python-preference.
 printf '#!/bin/sh\necho /Library/Developer/CommandLineTools\nexit 0\n' > "$CLT_TMP/bin/xcode-select"
 cat > "$CLT_TMP/bin/uv" <<'EOF'
@@ -445,13 +478,16 @@ case "$*" in
     exit 93
     ;;
 esac
+if [ "${1:-}" = "python" ]; then
+  echo /system/python3
+fi
 exit 0
 EOF
 chmod +x "$CLT_TMP/bin/xcode-select" "$CLT_TMP/bin/uv"
 PATH="$CLT_TMP/bin" HOME="$CLT_TMP/home" XDG_BIN_HOME="" UV_LOG="$CLT_TMP/uv_clt.log" \
   "$GARAGE_BIN" home >/dev/null
-grep -q "^python find " "$CLT_TMP/uv_clt.log"
-grep -q "^run " "$CLT_TMP/uv_clt.log"
+grep -q "^python find .*--system" "$CLT_TMP/uv_clt.log"
+grep -q "^run .*--python /system/python3 " "$CLT_TMP/uv_clt.log"
 rm -rf "$CLT_TMP"
 echo "  ok: scripts/garage restricts uv discovery when macOS CLT is absent and preserves it when CLT exists"
 
