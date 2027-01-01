@@ -1,6 +1,6 @@
 {
   "name": "garage",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "A local garage for parking, wiring, servicing, tuning, and driving out third-party agent skills across Claude Code, Codex, Antigravity, and OpenCode.",
   "author": {
     "name": "Bernat Escarrà"

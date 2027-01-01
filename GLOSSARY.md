@@ -7,7 +7,7 @@ A cross-harness plugin (`garage:*`) for **Claude Code**, **Codex**, **Antigravit
 ### Store & wiring
 
 **Garage**:
-The canonical local directory (`~/.garage` by default, or `$GARAGE_HOME` when set) holding `skills/`, `licenses/`, git-tracked `provenance.json`, gitignored `wiring.json`, and any shared directories. Initialized as a git repository by default so every park, manual edit, service, tune, rebadge, unpark, and drive-out is recorded in history.
+The canonical local directory (`~/.garage` by default, or `$GARAGE_HOME` when set) holding `skills/`, `licenses/`, git-tracked `provenance.json`, gitignored `wiring.json` and `pruned.json`, and any shared directories. Initialized as a git repository by default so every park, manual edit, service, tune, rebadge, unpark, and drive-out is recorded in history.
 _Avoid_: skill cache, local registry, plugin store
 
 **Harness**:
@@ -23,11 +23,11 @@ A symlink from a harness's user-level or project-scoped skill directory to `$GAR
 _Avoid_: mount, install, link copy
 
 **Unwire**:
-Remove one or more symlinks pointing to a parked skill (and any matching `.git/info/exclude` lines) while leaving the skill parked in `$GARAGE/skills/` and tracked in `provenance.json`. Distinct from **Unpark**, which deletes the parked skill from the garage altogether.
+Remove one or more symlinks pointing to a parked skill (and any matching `.git/info/exclude` lines) while leaving the skill parked in `$GARAGE/skills/` and tracked in `provenance.json`. Distinct from a prune (`unwire --prune`), which drops only links that are missing or dangling and records them in `pruned.json`, and from **Unpark**, which deletes the parked skill from the garage altogether.
 _Avoid_: unmount, uninstall, remove skill
 
 **Wiring**:
-The machine-local record in gitignored `$GARAGE/wiring.json` listing every symlink path and scope currently exposing each parked skill. Kept out of git so adding, moving, or pruning symlinks never dirties the garage's history or leaks host-specific paths when syncing the garage across machines.
+The machine-local record in gitignored `$GARAGE/wiring.json` listing every symlink path and scope currently exposing each parked skill. Kept out of git so adding, moving, or pruning symlinks never dirties the garage's history or leaks host-specific paths when syncing the garage across machines. Links dropped by `unwire --prune` are listed beside it in gitignored `pruned.json`, so a stale link can be told apart from an unwired one.
 _Avoid_: mounts, `mounts.json`, link table
 
 **Provenance**:
@@ -91,7 +91,7 @@ A whole file inside a skill's directory that only another harness reads, so noth
 _Avoid_: companion, foreign file, provider file, harness file
 
 **Rebadge**:
-Rename a parked skill inside the garage (`garage:rebadge-it`): move `$GARAGE/skills/<skill>` to `$GARAGE/skills/<new-name>`, update `name:` in `SKILL.md` frontmatter, move its key in `provenance.json`, and repoint all recorded symlinks (and project `.git/info/exclude` entries) in `wiring.json`. Rebadging leaves the skill `tracked`; rewriting mentions of the old name in other parked skills or shared files is offered separately and marks any edited entry `forked`.
+Rename a parked skill inside the garage (`garage:rebadge-it`): move `$GARAGE/skills/<skill>` to `$GARAGE/skills/<new-name>`, update `name:` in `SKILL.md` frontmatter, move its key in `provenance.json`, and repoint all recorded symlinks (and project `.git/info/exclude` entries) in `wiring.json`, carrying any `pruned.json` records to the new name. Rebadging leaves the skill `tracked`; rewriting mentions of the old name in other parked skills or shared files is offered separately and marks any edited entry `forked`.
 _Avoid_: move skill, alias skill
 
 **Service**:
