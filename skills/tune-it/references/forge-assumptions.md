@@ -30,7 +30,7 @@ Tier definitions and the `<!-- tune-it: ... -->` stop-marker rule for `none` liv
 Use this pattern in step 1 (initial sweep) and step 6 (residual sweep):
 
 ```sh
-grep -rniE "\bgh\b|github|/repos/|\.github/|pull request|\bPRs?\b|#[0-9]+|actions/|runs-on|check-?runs?|workflow_dispatch|CODEOWNERS|GITHUB_[A-Z_]+" "<dir>"
+grep -rniE "\bgh\b|github|/repos/|\.github/|pull request|\bPRs?\b|#[0-9]+|actions/|runs-on|\buses:|continue-on-error|check-?runs?|status checks?|workflow_dispatch|CODEOWNERS|CHANGES_REQUESTED|branch protection|merge queue|Codespaces|GITHUB_[A-Z_]+" "<dir>"
 ```
 
 Expect broad hits on skills that mention pull requests or issue numbers; most resolve quickly on reading. Also inspect prose for review-model or CI assumptions that carry none of these literal tokens.

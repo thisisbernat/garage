@@ -80,7 +80,7 @@ Read `<dir>/SKILL.md` whole. Then sweep `<dir>` for the active axis's markers so
   Filter out any sidecar whose owner harness is covered by `--for` (`--for portable` covers all four supported harnesses, including Codex) or by an active wire in `wiring.json`.
 - **Forge axis grep** (`--forge gitlab`): run the sweep command under `## Marker sweep pattern` in [references/forge-assumptions.md](./references/forge-assumptions.md), and also read for review-model or CI assumptions that use none of those literal tokens.
 
-Complete this step only once every hit file has been read whole and judged against every active kind.
+Complete this step only once `SKILL.md`, every hit file, and (when `--forge` is active) any supporting file covering review, approval, or CI have been read whole and judged against every active kind.
 
 ## 2. Tier each finding
 
