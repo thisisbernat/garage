@@ -3,14 +3,18 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import os
 import re
+import shlex
 import shutil
+import stat
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterable, Iterator
 
 FIELD_ORDER = {
     "url": 1,
@@ -23,17 +27,29 @@ FIELD_ORDER = {
     "licenseDeclared": 8,
     "licenseDeclaredIn": 9,
     "state": 10,
-    "takenAt": 11,
-    "companionsMissing": 12,
-    "shellPointers": 13,
+    "forge": 11,
+    "takenAt": 12,
+    "companionsMissing": 13,
+    "shellPointers": 14,
     "scope": 1,
 }
 
+# Values `tune-it --forge` accepts, and so the only ones an entry may record.
+KNOWN_FORGES = ["gitlab"]
+
 GARAGE_GITIGNORE_ENTRIES = [
     "wiring.json",
+    "pruned.json",
     ".DS_Store",
     "*.tmp.*",
 ]
+
+# Keep aligned with ## Foreign sidecars in skills/tune-it/references/harness-features.md.
+KNOWN_SIDECARS: list[tuple[str, str]] = [
+    ("agents/openai.yaml", "codex"),
+]
+
+SKILL_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
 
 
 def garage_home() -> Path:
@@ -180,20 +196,98 @@ def write_wiring(wiring: dict[str, list[dict[str, Any]]]) -> None:
     atomic_write_json(wiring_path(), cleaned, shared_last=False)
 
 
+def pruned_path() -> Path:
+    return garage_home() / "pruned.json"
+
+
+def read_pruned() -> dict[str, list[str]]:
+    data = read_json_object(pruned_path(), "pruned.json")
+    return {k: [p for p in v if isinstance(p, str)] for k, v in data.items() if isinstance(v, list)}
+
+
+def write_pruned(pruned: dict[str, list[str]]) -> None:
+    # A garage from before pruned.json doesn't ignore it yet
+    upgrade_garage_gitignore(garage_home())
+    atomic_write_json(pruned_path(), {k: v for k, v in pruned.items() if v})
+
+
+def by_location(paths: Iterable[str]) -> dict[tuple[str, str, str], str]:
+    return {wire_location(expand_tilde(p)): contract_tilde(expand_tilde(p)) for p in paths}
+
+
+def update_pruned(skill: str, add: set[str], drop: set[str]) -> None:
+    """Record the links a prune dropped, and forget the ones wired or unwired since.
+
+    For pruning and unwiring, call before write_wiring so that whoever sees a
+    link gone from wiring.json can already tell whether it was only pruned.
+    For wiring, call after write_wiring so a restored link is never absent from
+    both files at once.
+    """
+    pruned = read_pruned()
+    old = by_location(pruned.get(skill, []))
+    dropped = by_location(drop)
+    new = {loc: p for loc, p in old.items() if loc not in dropped}
+    new.update(by_location(add))
+    if new == old:
+        return
+    pruned[skill] = sorted(new.values())
+    write_pruned(pruned)
+
+
+def rebadge_pruned(old: str, new: str, wired_new: set[str]) -> None:
+    """Move prune records across a skill rename, omitting paths now wired under new.
+
+    Call after write_wiring so any path wired under new is already recorded in
+    wiring.json before its prune record is dropped.
+    """
+    pruned = read_pruned()
+    old_entries = pruned.get(old, [])
+    existing_new_entries = pruned.get(new, [])
+    if old not in pruned and not existing_new_entries:
+        return
+
+    merged_new = by_location(str(expand_tilde(p).parent / new) for p in old_entries)
+    merged_new.update(by_location(existing_new_entries))
+    wired = by_location(wired_new)
+
+    updated = {k: v for k, v in pruned.items() if k not in (old, new)}
+    remaining = sorted(p for loc, p in merged_new.items() if loc not in wired)
+    if remaining:
+        updated[new] = remaining
+
+    if updated == pruned:
+        return
+    write_pruned(updated)
+
+
 def is_git_repo(directory: Path) -> bool:
     return (directory / ".git").exists()
 
 
-def git_run(directory: Path, args: list[str], check: bool = False) -> subprocess.CompletedProcess[str]:
+def git_run(
+    directory: Path,
+    args: list[str],
+    check: bool = False,
+    env: dict[str, str] | None = None,
+) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         ["git", "-C", str(directory), *args],
         capture_output=True,
         text=True,
         check=check,
+        env=env,
     )
 
 
-def git_commit_with_fallback(directory: Path, message: str) -> subprocess.CompletedProcess[str]:
+def git_bytes(directory: Path, args: list[str], env: dict[str, str] | None = None, stdin: bytes = b"") -> bytes:
+    """Run a git command whose input or output holds file names, which need not be valid text."""
+    res = subprocess.run(["git", "-C", str(directory), *args], input=stdin, capture_output=True, env=env)
+    if res.returncode != 0:
+        raise SystemExit(f"git {args[0]} failed: {res.stderr.decode(errors='replace').strip()}")
+    return res.stdout
+
+
+def _git_identity_args(directory: Path) -> list[str]:
     name_res = git_run(directory, ["config", "--get", "user.name"])
     email_res = git_run(directory, ["config", "--get", "user.email"])
     extra: list[str] = []
@@ -201,7 +295,136 @@ def git_commit_with_fallback(directory: Path, message: str) -> subprocess.Comple
         extra.extend(["-c", "user.name=garage"])
     if email_res.returncode != 0 or not email_res.stdout.strip():
         extra.extend(["-c", "user.email=garage@local"])
-    return git_run(directory, [*extra, "commit", "-m", message])
+    return extra
+
+
+def git_commit_with_fallback(directory: Path, message: str) -> subprocess.CompletedProcess[str]:
+    return git_run(directory, [*_git_identity_args(directory), "commit", "-m", message])
+
+
+def literal_pathspec(path: str) -> str:
+    """Make git match a path as written, so that `n[1].md` does not also match `n1.md`."""
+    return f":(literal){path}"
+
+
+def refuse_commit_mid_operation(directory: Path) -> None:
+    """Exit if a merge, cherry-pick, or revert is unfinished.
+
+    A commit made from HEAD plus a few paths would conclude it while dropping
+    every other change it brings in.
+    """
+    for ref, operation in (("MERGE_HEAD", "merge"), ("CHERRY_PICK_HEAD", "cherry-pick"), ("REVERT_HEAD", "revert")):
+        if git_run(directory, ["rev-parse", "--quiet", "--verify", ref]).returncode == 0:
+            raise SystemExit(f"Cannot commit only some paths during a {operation}: finish or abort it in {directory} first")
+    if git_run(directory, ["ls-files", "--unmerged"]).stdout.strip():
+        raise SystemExit(f"Cannot commit only some paths with unresolved git conflicts: resolve them in {directory} first")
+
+
+@contextlib.contextmanager
+def locked_index(directory: Path) -> Iterator[Path]:
+    """Hold git's own index.lock, and yield the path of the index it protects.
+
+    `git commit -- <path>` holds it the same way: until it is released, no other
+    `git add`, `git commit`, or garage commit can change the index or build on
+    the same HEAD.
+    """
+    res = git_run(directory, ["rev-parse", "--git-path", "index"])
+    if res.returncode != 0 or not res.stdout.strip():
+        raise SystemExit(f"git rev-parse --git-path index failed: {res.stderr.strip()}")
+    index = directory / res.stdout.strip()
+    lock = Path(f"{index}.lock")
+    try:
+        os.close(os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o666))
+    except FileExistsError:
+        raise SystemExit(
+            f"Nothing was committed: another git process is using {directory}. Try again once it finishes, "
+            f"or delete {lock} if none is running"
+        )
+    except OSError as exc:
+        raise SystemExit(f"Nothing was committed: cannot lock the git index: {exc}")
+    try:
+        yield index
+    finally:
+        lock.unlink(missing_ok=True)
+
+
+def seed_staged_entries(directory: Path, paths: list[str], env: dict[str, str]) -> set[bytes]:
+    """Copy what the real index holds for `paths` into the one `env` names, and return the file names.
+
+    A file staged despite .gitignore is only tracked there, and `git add -A` would skip it.
+    """
+    entries = git_bytes(directory, ["ls-files", "--stage", "-z", "--", *paths])
+    git_bytes(directory, ["update-index", "-z", "--index-info"], env, entries)
+    return {entry.split(b"\t", 1)[1] for entry in entries.split(b"\0") if entry}
+
+
+def drop_unstaged_ignored(directory: Path, paths: list[str], staged: set[bytes], env: dict[str, str]) -> None:
+    """Drop ignored files the user has untracked with `git rm --cached` from the index `env` names."""
+    ignored = git_bytes(
+        directory, ["ls-files", "--cached", "--ignored", "--exclude-standard", "-z", "--", *paths], env
+    )
+    gone = [name for name in ignored.split(b"\0") if name and name not in staged]
+    git_bytes(directory, ["update-index", "--force-remove", "-z", "--stdin"], env, b"".join(n + b"\0" for n in gone))
+
+
+def git_commit_scoped_paths(directory: Path, message: str, paths: list[str]) -> str | None:
+    """Atomically stage and commit only `paths` using an isolated temporary index.
+
+    Commits the exact snapshot verified by `diff --cached` via `git commit` so
+    repository hooks and signing config are honored while leaving any unrelated
+    staged entries in the repository's real index untouched. Returns the short
+    commit SHA, or None if `paths` have no changes relative to HEAD.
+    """
+    with locked_index(directory) as index, tempfile.TemporaryDirectory(
+        prefix="garage-index-", dir=str(index.parent)
+    ) as tmp:
+        refuse_commit_mid_operation(directory)
+        head_res = git_run(directory, ["rev-parse", "--verify", "HEAD"])
+        has_head = head_res.returncode == 0
+        head_sha = head_res.stdout.strip() if has_head else ""
+
+        scoped_env = {**os.environ, "GIT_INDEX_FILE": str(Path(tmp) / "scoped")}
+        if has_head:
+            rt = git_run(directory, ["read-tree", head_sha], env=scoped_env)
+            if rt.returncode != 0:
+                raise SystemExit(f"git read-tree failed: {rt.stderr.strip()}")
+        staged = seed_staged_entries(directory, paths, scoped_env)
+        add_res = git_run(directory, ["add", "-A", "--", *paths], env=scoped_env)
+        if add_res.returncode != 0:
+            raise SystemExit(f"git add failed: {add_res.stderr.strip()}")
+        drop_unstaged_ignored(directory, paths, staged, scoped_env)
+        diff_args = ["diff", "--cached", "--quiet", head_sha] if has_head else ["diff", "--cached", "--quiet"]
+        diff_res = git_run(directory, diff_args, env=scoped_env)
+        if diff_res.returncode == 0:
+            return None
+        extra = _git_identity_args(directory)
+        res = git_run(directory, [*extra, "commit", "-m", message], env=scoped_env)
+        if res.returncode != 0:
+            err = (res.stderr or res.stdout).strip()
+            raise SystemExit(f"git commit failed: {err}")
+        new_sha = git_run(directory, ["rev-parse", "--short", "HEAD"]).stdout.strip()
+
+        # Refresh only the committed paths in the real index without disturbing other staged files
+        refreshed = Path(tmp) / "refreshed"
+        try:
+            if index.exists():
+                # With its timestamp, which git needs to notice files edited in the second it was written
+                shutil.copy2(index, refreshed)
+            rst = git_run(
+                directory, ["reset", "-q", "HEAD", "--", *paths], env={**os.environ, "GIT_INDEX_FILE": str(refreshed)}
+            )
+            failure = None if rst.returncode == 0 else rst.stderr.strip()
+            if failure is None:
+                os.replace(refreshed, index)
+        except OSError as exc:
+            failure = str(exc)
+        if failure is not None:
+            recovery = shlex.join(["git", "-C", str(directory), "reset", "-q", "HEAD", "--", *paths])
+            raise SystemExit(
+                f"Committed {new_sha}, but the index could not be refreshed: {failure}\n"
+                f"The index still holds the old version of those paths. Fix the cause, then run: {recovery}"
+            )
+        return new_sha
 
 
 def ensure_garage_gitignore(home: Path) -> None:
@@ -214,6 +437,28 @@ def ensure_garage_gitignore(home: Path) -> None:
             changed = True
     if changed or not gi.is_file():
         gi.write_text("\n".join(existing) + "\n", encoding="utf-8")
+
+
+def upgrade_garage_gitignore(home: Path, commit: bool = True) -> None:
+    """Add the entries an older garage lacks, and commit them so its working tree stays clean.
+
+    They are left for the next commit to carry when commit is False, .gitignore
+    already has uncommitted changes, or git refuses.
+    """
+    gi = home / ".gitignore"
+    existing = gi.read_text(encoding="utf-8").splitlines() if gi.is_file() else []
+    if all(entry in existing for entry in GARAGE_GITIGNORE_ENTRIES):
+        return
+    commit = commit and is_git_repo(home) and git_run(home, ["rev-parse", "--verify", "HEAD"]).returncode == 0
+    if commit:
+        status = git_run(home, ["status", "--porcelain", "--", ".gitignore"])
+        commit = status.returncode == 0 and not status.stdout.strip()
+    ensure_garage_gitignore(home)
+    if commit:
+        try:
+            git_commit_scoped_paths(home, "init: update .gitignore", [literal_pathspec(".gitignore")])
+        except SystemExit as exc:
+            print(f"Warning: while committing the updated .gitignore: {exc}", file=sys.stderr)
 
 
 def skill_roots(skill: str | None) -> list[Path]:
@@ -250,7 +495,7 @@ def cmd_init(args: argparse.Namespace) -> None:
         write_provenance({})
     if not wiring_path().is_file():
         write_wiring({})
-    ensure_garage_gitignore(home)
+    upgrade_garage_gitignore(home, commit=not args.no_git)
 
     git_note = "git disabled"
     if not args.no_git:
@@ -284,11 +529,12 @@ def nested_git_entries(root: Path) -> list[Path]:
 
 
 def ignored_files(home: Path, target: str) -> list[str]:
-    """Paths under target that the garage's git history will not record (.DS_Store aside)."""
-    res = git_run(home, ["status", "--porcelain", "-z", "--ignored=matching", "--untracked-files=all", "--", target])
-    if res.returncode != 0:
-        raise SystemExit(f"git status failed: {res.stderr.strip() or 'unknown error'}")
-    paths = [item[3:] for item in res.stdout.split("\0") if item.startswith("!! ")]
+    """Paths under target that the garage's git history will not record (.DS_Store aside).
+
+    A file staged despite .gitignore is not one of them: a scoped commit records it.
+    """
+    args = ["status", "--porcelain", "-z", "--ignored=matching", "--untracked-files=all", "--", literal_pathspec(target)]
+    paths = [item[3:].decode(errors="replace") for item in git_bytes(home, args).split(b"\0") if item.startswith(b"!! ")]
     return sorted(p for p in paths if Path(p).name != ".DS_Store")
 
 
@@ -297,14 +543,24 @@ def report_ignored_files(home: Path, target: str) -> None:
         print(f"not saved       {path} (ignored by git)")
 
 
-def check_no_nested_git_metadata(home: Path, paths: list[str] | None = None) -> None:
+def check_no_nested_git_metadata(
+    home: Path, paths: list[str] | None = None, pathspecs: list[str] | None = None
+) -> None:
+    """Exit if a commit of `paths` (names as written) and `pathspecs` would record a skill's own repository.
+
+    With neither given, every skill is checked.
+    """
     skills_dir = home / "skills"
     if not skills_dir.is_dir():
         return
     roots: list[Path] = []
-    if paths:
-        for raw in paths:
+    if paths or pathspecs:
+        for raw in [*(paths or []), *(pathspecs or [])]:
             candidate = home / raw
+            if not candidate.exists() and raw in (pathspecs or []):
+                # A glob or pathspec magic can match any skill
+                roots.append(skills_dir)
+                continue
             if candidate.exists() and is_within(candidate, skills_dir):
                 roots.append(candidate)
             elif is_within(skills_dir, candidate):
@@ -312,11 +568,11 @@ def check_no_nested_git_metadata(home: Path, paths: list[str] | None = None) -> 
     else:
         roots.append(skills_dir)
 
-    nested: list[str] = []
+    nested: set[str] = set()
     for root in roots:
         if not root.is_dir():
             continue
-        nested.extend(p.relative_to(home).as_posix() for p in nested_git_entries(root))
+        nested.update(p.relative_to(home).as_posix() for p in nested_git_entries(root))
     if nested:
         joined = ", ".join(sorted(nested))
         raise SystemExit(
@@ -332,13 +588,22 @@ def cmd_commit(args: argparse.Namespace) -> None:
         return
 
     ensure_garage_gitignore(home)
-    if args.paths:
-        paths = [p.strip() for raw in args.paths for p in raw.split(",") if p.strip()]
-        check_no_nested_git_metadata(home, paths)
-        add_res = git_run(home, ["add", "-A", "--", *paths])
-    else:
-        check_no_nested_git_metadata(home)
-        add_res = git_run(home, ["add", "-A"])
+    if args.exact_paths or args.paths:
+        exact = [p for p in args.exact_paths if p]
+        pathspecs = [p.strip() for raw in args.paths for p in raw.split(",") if p.strip()]
+        if not exact and not pathspecs:
+            raise SystemExit("No non-empty paths provided to --path/--paths")
+        # On the paths as given, since a literal_pathspec() names no file on disk
+        check_no_nested_git_metadata(home, exact, pathspecs)
+        sha = git_commit_scoped_paths(home, args.message, [*map(literal_pathspec, exact), *pathspecs])
+        if sha is None:
+            print("Nothing to commit in garage")
+            return
+        print(f"committed       {sha}  {args.message}")
+        return
+
+    check_no_nested_git_metadata(home)
+    add_res = git_run(home, ["add", "-A"])
     if add_res.returncode != 0:
         raise SystemExit(f"git add failed: {add_res.stderr.strip()}")
 
@@ -369,18 +634,9 @@ def cmd_checkpoint(args: argparse.Namespace) -> None:
         return
 
     msg = args.message or f"edit: local changes to {args.skill}"
-    add_res = git_run(home, ["add", "-A", "--", target])
-    if add_res.returncode != 0:
-        raise SystemExit(f"git add failed: {add_res.stderr.strip() or 'unknown error'}")
-    diff_res = git_run(home, ["diff", "--cached", "--quiet", "--", target])
-    if diff_res.returncode == 0:
+    sha = git_commit_scoped_paths(home, msg, [literal_pathspec(target)])
+    if sha is None:
         return
-    if diff_res.returncode != 1:
-        raise SystemExit(f"git diff failed: {diff_res.stderr.strip() or 'unknown error'}")
-    res = git_commit_with_fallback(home, msg)
-    if res.returncode != 0:
-        raise SystemExit(f"git checkpoint commit failed: {res.stderr.strip()}")
-    sha = git_run(home, ["rev-parse", "--short", "HEAD"]).stdout.strip()
     print(f"checkpoint      {sha}  {msg}")
 
 
@@ -659,6 +915,13 @@ def git_exclude_file(project_dir: Path) -> Path | None:
     return git_dir / "info" / "exclude"
 
 
+def has_git_exclude(project_dir: Path, rel_path: str) -> bool:
+    exclude = git_exclude_file(project_dir)
+    if exclude is None or not exclude.is_file():
+        return False
+    return rel_path in exclude.read_text(encoding="utf-8").splitlines()
+
+
 def add_git_exclude(project_dir: Path, rel_path: str) -> bool:
     exclude = git_exclude_file(project_dir)
     if exclude is None:
@@ -721,6 +984,15 @@ def wire_targets_for(skill: str, scope: str, harnesses: list[str], project_dir: 
             seen.add(dest)
             targets.append(dest)
     return targets
+
+
+def wire_location(path: Path) -> tuple[str, str, str]:
+    """Identify where a link sits, whether or not its path goes through a symlinked $HOME.
+
+    The harness directory stays in the key because one harness's skills directory
+    may link to another's, and each of them keeps its own record.
+    """
+    return os.path.realpath(path.parent), "/".join(path.parent.parts[-2:]), path.name
 
 
 def wire_status(skill: str, wire_entry: dict[str, Any]) -> tuple[str, str | None]:
@@ -796,41 +1068,61 @@ def cmd_wire(args: argparse.Namespace) -> None:
     project_dir = Path(args.project).resolve()
     targets = wire_targets_for(args.skill, args.scope, harnesses, project_dir)
 
+    for dest in targets:
+        if not dest.is_symlink() and dest.exists():
+            raise SystemExit(f"Path already exists and is not a symlink: {dest}")
+
     all_wiring = read_wiring()
     wires = all_wiring.setdefault(args.skill, [])
-    existing = {str(expand_tilde(w["path"])) for w in wires}
+    recorded: dict[tuple[str, str, str], dict[str, Any]] = {}
+    for w in wires:
+        recorded.setdefault(wire_location(expand_tilde(w["path"])), w)
+    wired: set[str] = set()
+    proj_pat = re.compile(rf"^(.+?)/(\.(?:claude|agents|opencode)/skills/{re.escape(args.skill)})$")
 
-    for dest in targets:
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        if dest.is_symlink():
-            cur = os.readlink(dest)
-            if cur == str(src):
-                print(f"already wired   {contract_tilde(dest)} -> {contract_tilde(src)}")
+    try:
+        for dest in targets:
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            if dest.is_symlink():
+                cur = os.readlink(dest)
+                if cur == str(src):
+                    print(f"already wired   {contract_tilde(dest)} -> {contract_tilde(src)}")
+                else:
+                    dest.unlink()
+                    dest.symlink_to(src)
+                    print(f"rewired         {contract_tilde(dest)} -> {contract_tilde(src)}")
+            elif dest.exists():
+                raise SystemExit(f"Path already exists and is not a symlink: {dest}")
             else:
-                dest.unlink()
                 dest.symlink_to(src)
-                print(f"rewired         {contract_tilde(dest)} -> {contract_tilde(src)}")
-        elif dest.exists():
-            raise SystemExit(f"Path already exists and is not a symlink: {dest}")
-        else:
-            dest.symlink_to(src)
-            print(f"wired           {contract_tilde(dest)} -> {contract_tilde(src)}")
+                print(f"wired           {contract_tilde(dest)} -> {contract_tilde(src)}")
 
-        if args.scope == "project" and args.exclude:
-            rel = dest.relative_to(project_dir).as_posix()
-            if add_git_exclude(project_dir, rel):
-                print(f"excluded        {rel} (in .git/info/exclude)")
+            record_path = contract_tilde(dest) if args.scope == "user" else str(dest)
+            entry = recorded.get(wire_location(dest))
+            if entry is None:
+                entry = {"scope": args.scope, "path": record_path}
+                wires.append(entry)
+                recorded[wire_location(dest)] = entry
+            else:
+                # A location that both scopes share (e.g. $HOME as the project) keeps one record. Unwiring
+                # a user-level link leaves the exclude entry alone unless the record says garage owns it.
+                if entry.get("scope") == "project" and not entry.get("excluded"):
+                    pm = proj_pat.match(str(expand_tilde(entry["path"])))
+                    if pm and has_git_exclude(Path(pm.group(1)), pm.group(2)):
+                        entry["excluded"] = True
+                entry["scope"] = args.scope
+                entry["path"] = record_path
+            wired.add(str(dest))
 
-        if str(dest) not in existing:
-            wires.append(
-                {
-                    "scope": args.scope,
-                    "path": contract_tilde(dest) if args.scope == "user" else str(dest),
-                }
-            )
-            existing.add(str(dest))
-
-    write_wiring(all_wiring)
+            if args.scope == "project" and args.exclude:
+                rel = dest.relative_to(project_dir).as_posix()
+                if add_git_exclude(project_dir, rel):
+                    entry["excluded"] = True
+                    print(f"excluded        {rel} (in .git/info/exclude)")
+    finally:
+        if wired:
+            write_wiring(all_wiring)
+            update_pruned(args.skill, add=set(), drop=wired)
 
 
 def cmd_unwire(args: argparse.Namespace) -> None:
@@ -840,48 +1132,67 @@ def cmd_unwire(args: argparse.Namespace) -> None:
     all_wiring = read_wiring()
     wires = all_wiring.get(args.skill, [])
 
-    target_abs = str(expand_tilde(args.path)) if args.path else None
-    remaining = []
+    target = wire_location(expand_tilde(args.path)) if args.path else None
+    pruned: set[str] = set()
+    unwired: set[str] = set()
     proj_pat = re.compile(rf"^(.+?)/(\.(?:claude|agents|opencode)/skills/{re.escape(args.skill)})$")
 
-    for w in wires:
-        abs_w = expand_tilde(w["path"])
-        if args.prune:
-            status, _ = wire_status(args.skill, w)
-            if status in ("missing", "dangling"):
-                if abs_w.is_symlink():
-                    abs_w.unlink()
-                print(f"pruned          {contract_tilde(abs_w)} ({status})")
+    def unexclude(link: Path) -> None:
+        pm = proj_pat.match(str(link))
+        if pm and remove_git_exclude(Path(pm.group(1)), pm.group(2)):
+            print(f"unexcluded      {pm.group(2)} (from .git/info/exclude)")
+
+    # A pruned link can be back on disk along with its project, so unwiring covers those too
+    wired = by_location(w["path"] for w in wires)
+    user_targets = by_location(str(t) for t in wire_targets_for(args.skill, "user", ["all"], Path.home()))
+    only_pruned: list[dict[str, Any]] = []
+    if not args.prune:
+        for loc, p in by_location(read_pruned().get(args.skill, [])).items():
+            if loc not in wired:
+                only_pruned.append({"scope": "user" if loc in user_targets else "project", "path": p})
+
+    try:
+        for w in wires + only_pruned:
+            abs_w = expand_tilde(w["path"])
+            location = wire_location(abs_w)
+            owns_exclude = w.get("scope") == "project" or bool(w.get("excluded"))
+            if args.prune:
+                status, _ = wire_status(args.skill, w)
+                if status in ("missing", "dangling"):
+                    # pruned.json keeps only the path, which at a user-level location can't tell a later
+                    # unwire that garage owns the exclude entry
+                    if owns_exclude and location in user_targets:
+                        unexclude(abs_w)
+                    if abs_w.is_symlink():
+                        abs_w.unlink()
+                    pruned.add(str(abs_w))
+                    print(f"pruned          {contract_tilde(abs_w)} ({status})")
                 continue
-            remaining.append(w)
-            continue
 
-        want = all_flag or (target_abs is not None and str(abs_w) == target_abs)
-        if not want:
-            remaining.append(w)
-            continue
-        if abs_w.is_symlink():
-            cur = os.readlink(abs_w)
-            if cur == str(src) or Path(cur).name == args.skill:
-                abs_w.unlink()
-                print(f"unwired         {contract_tilde(abs_w)}")
+            if not all_flag and location != target:
+                continue
+            # First, since it can fail: the link and its record then stay for a retry to find
+            if owns_exclude:
+                unexclude(abs_w)
+            if abs_w.is_symlink():
+                cur = os.readlink(abs_w)
+                # Since a prune, the path may hold a link of the user's to another skill of this name
+                if cur == str(src) or (location in wired and Path(cur).name == args.skill):
+                    abs_w.unlink()
+                    print(f"unwired         {contract_tilde(abs_w)}")
+                else:
+                    print(f"Skipped {abs_w} (points to {cur}, not {src})", file=sys.stderr)
+            elif abs_w.exists():
+                print(f"Skipped {abs_w} (not a symlink; left untouched)", file=sys.stderr)
             else:
-                print(f"Skipped {abs_w} (points to {cur}, not {src})", file=sys.stderr)
-        elif abs_w.exists():
-            print(f"Skipped {abs_w} (not a symlink; left untouched)", file=sys.stderr)
-        else:
-            print(f"missing         {contract_tilde(abs_w)} (dropped from record)")
-
-        if w.get("scope") == "project":
-            pm = proj_pat.match(str(abs_w))
-            if pm and remove_git_exclude(Path(pm.group(1)), pm.group(2)):
-                print(f"unexcluded      {pm.group(2)} (from .git/info/exclude)")
-
-    if remaining:
-        all_wiring[args.skill] = remaining
-    else:
-        all_wiring.pop(args.skill, None)
-    write_wiring(all_wiring)
+                print(f"missing         {contract_tilde(abs_w)} (dropped from record)")
+            unwired.add(str(abs_w))
+    finally:
+        # Also after a failure, or a later prune would claim the links unwired before it
+        done = by_location(pruned | unwired)
+        all_wiring[args.skill] = [w for w in wires if wire_location(expand_tilde(w["path"])) not in done]
+        update_pruned(args.skill, add=pruned, drop=unwired)
+        write_wiring(all_wiring)
 
 
 def cmd_rebadge_wires(args: argparse.Namespace) -> None:
@@ -900,6 +1211,15 @@ def cmd_rebadge_wires(args: argparse.Namespace) -> None:
     new_wires = []
     proj_pat = re.compile(rf"^(.+?)/(\.(?:claude|agents|opencode)/skills)/{re.escape(old)}$")
 
+    # Refuse before moving any link: wiring.json would still list the moved ones under their old paths
+    for w in old_wires:
+        abs_old = expand_tilde(w["path"])
+        abs_new = abs_old.parent / new
+        if abs_old.is_symlink() and os.readlink(abs_old) not in (str(old_src), str(new_src)):
+            continue
+        if abs_new.exists() and not abs_new.is_symlink():
+            raise SystemExit(f"Target path exists and is not a symlink: {abs_new}")
+
     for w in old_wires:
         abs_old = expand_tilde(w["path"])
         abs_new = abs_old.parent / new
@@ -908,8 +1228,6 @@ def cmd_rebadge_wires(args: argparse.Namespace) -> None:
             cur = os.readlink(abs_old)
             if cur in (str(old_src), str(new_src)):
                 abs_old.unlink()
-                if abs_new.exists() and not abs_new.is_symlink():
-                    raise SystemExit(f"Target path exists and is not a symlink: {abs_new}")
                 if abs_new.is_symlink():
                     abs_new.unlink()
                 abs_new.symlink_to(new_src)
@@ -921,25 +1239,30 @@ def cmd_rebadge_wires(args: argparse.Namespace) -> None:
         else:
             print(f"missing wire    {contract_tilde(abs_old)} (creating {contract_tilde(abs_new)})")
             abs_new.parent.mkdir(parents=True, exist_ok=True)
+            # A run that died midway had already made it
+            if abs_new.is_symlink():
+                abs_new.unlink()
             abs_new.symlink_to(new_src)
 
-        if w.get("scope") == "project":
+        if w.get("scope") == "project" or w.get("excluded"):
             pm = proj_pat.match(str(abs_old))
             if pm:
                 proj, rel_dir = Path(pm.group(1)), pm.group(2)
                 if remove_git_exclude(proj, f"{rel_dir}/{old}"):
                     add_git_exclude(proj, f"{rel_dir}/{new}")
 
-        new_wires.append(
-            {
-                "scope": w.get("scope"),
-                "path": contract_tilde(abs_new) if w.get("scope") == "user" else str(abs_new),
-            }
-        )
+        new_entry: dict[str, Any] = {
+            "scope": w.get("scope"),
+            "path": contract_tilde(abs_new) if w.get("scope") == "user" else str(abs_new),
+        }
+        if w.get("excluded"):
+            new_entry["excluded"] = True
+        new_wires.append(new_entry)
 
     if new_wires:
         all_wiring[new] = new_wires
     write_wiring(all_wiring)
+    rebadge_pruned(old, new, {str(expand_tilde(w["path"])) for w in all_wiring.get(new, [])})
 
     entry = prov.pop(old)
     prov[new] = entry
@@ -1091,10 +1414,10 @@ def inspect_candidate(path: Path, hdirs: list[tuple[str, str, Path]]) -> dict[st
     scope: str | None = None
     harness: str | None = None
     for sc, h_label, hdir in hdirs:
-        if abs_p.parent.resolve() == hdir.resolve():
+        # Harness directories may link to one another, and `wire` keeps a record for each of them
+        if abs_p.parent.resolve() == hdir.resolve() and scope in (None, sc):
             scope = sc
-            harness = h_label
-            break
+            harness = f"{harness},{h_label}" if harness else h_label
 
     git_info = git_info_for(abs_p)
     # For a symlink, git_info covers the link; the content may live in another repository
@@ -1136,15 +1459,16 @@ def find_siblings(primary: Path, skill_name: str, hdirs: list[tuple[str, str, Pa
     garage_skill = (garage_home() / "skills" / skill_name).resolve()
 
     siblings: list[dict[str, Any]] = []
-    seen: set[Path] = set()
+    seen: dict[Path, dict[str, Any]] = {}
     for sc, h_label, hdir in hdirs:
         sib = Path(os.path.abspath(str(hdir / skill_name)))
         sib_key = sib.parent.resolve() / sib.name
+        if sib_key in seen and seen[sib_key]["scope"] == sc:
+            seen[sib_key]["harness"] += f",{h_label}"
         if sib_key == primary_real_parent or sib_key in seen:
             continue
         if not (sib.exists() or sib.is_symlink()):
             continue
-        seen.add(sib_key)
 
         is_sym = sib.is_symlink()
         sym_target = os.readlink(sib) if is_sym else None
@@ -1152,10 +1476,11 @@ def find_siblings(primary: Path, skill_name: str, hdirs: list[tuple[str, str, Pa
         sib_resolved = sib.resolve() if sib_exists else None
 
         if is_sym:
-            if not sib_exists:
-                relation = "dangling-symlink"
-            elif sib_resolved == garage_skill:
+            if os.path.realpath(sib) == str(garage_skill):
+                # Even while it dangles: parking a skill of this name brings it back to life
                 relation = "already-garage-wire"
+            elif not sib_exists:
+                relation = "dangling-symlink"
             elif primary_resolved is not None and sib_resolved == primary_resolved:
                 relation = "symlink-to-original"
             else:
@@ -1169,7 +1494,7 @@ def find_siblings(primary: Path, skill_name: str, hdirs: list[tuple[str, str, Pa
         else:
             relation = "other"
 
-        siblings.append(
+        seen[sib_key] = (
             {
                 "scope": sc,
                 "harness": h_label,
@@ -1181,6 +1506,7 @@ def find_siblings(primary: Path, skill_name: str, hdirs: list[tuple[str, str, Pa
                 "gitTracked": git_info_for(sib)["tracked"],
             }
         )
+        siblings.append(seen[sib_key])
     return siblings
 
 
@@ -1267,7 +1593,7 @@ def cmd_adopt(args: argparse.Namespace) -> None:
     home = garage_home()
     src = Path(os.path.abspath(str(expand_tilde(args.path))))
     name = args.name
-    if not re.match(r"^[a-z0-9][a-z0-9-]*\Z", name):
+    if not SKILL_NAME_RE.fullmatch(name):
         raise SystemExit(f"Invalid skill name: {name!r} (use lowercase letters, digits, and hyphens)")
     if not (src / "SKILL.md").is_file():
         raise SystemExit(f"No SKILL.md in {src}")
@@ -1316,7 +1642,8 @@ def cmd_list(args: argparse.Namespace) -> None:
         else:
             ref = "unpinned"
         wires = len(all_wiring.get(s, []))
-        print(f"{s:<28} {state:<9} {lic:<12} {ref:<10} wires={wires}")
+        forge = f" forge={e['forge']}" if e.get("forge") else ""
+        print(f"{s:<28} {state:<9} {lic:<12} {ref:<10} wires={wires}{forge}")
 
 
 def cmd_provenance_set(args: argparse.Namespace) -> None:
@@ -1324,6 +1651,23 @@ def cmd_provenance_set(args: argparse.Namespace) -> None:
     if not isinstance(obj, dict):
         raise SystemExit("Entry must be a JSON object")
     prov = read_provenance()
+    previous = prov.get(args.skill)
+    recorded = previous.get("forge") if isinstance(previous, dict) else None
+    if "forge" not in obj:
+        # Losing the field would silently stop service-it's forge checks.
+        if recorded:
+            obj["forge"] = recorded
+            print(f"kept forge={recorded} for {args.skill} (pass null to clear it)", file=sys.stderr)
+    elif obj["forge"] is None:
+        del obj["forge"]
+    elif obj["forge"] not in KNOWN_FORGES:
+        raise SystemExit(f"Unknown forge: {obj['forge']!r} (expected {' or '.join(KNOWN_FORGES)}, or null to clear it)")
+    was_authored = isinstance(previous, dict) and previous.get("state") == "authored"
+    if was_authored and obj.get("state") != "authored" and not obj.get("url"):
+        raise SystemExit(
+            f"{args.skill} is authored and has no upstream to be {obj.get('state')!r} against: "
+            'keep "state": "authored", or record a pin (url, path, ref, sha) if it is third-party after all'
+        )
     prov[args.skill] = obj
     write_provenance(prov)
 
@@ -1356,6 +1700,1099 @@ def cmd_provenance_delete_shared(args: argparse.Namespace) -> None:
         write_provenance(prov)
 
 
+def is_explicit_path(target: str) -> bool:
+    return (
+        target in (".", "..")
+        or target.startswith(("~", "/", "./", "../"))
+        or "/" in target
+        or (os.sep != "/" and os.sep in target)
+    )
+
+
+def resolve_skill_dir(target: str) -> tuple[Path, str | None]:
+    home_skills = (garage_home() / "skills").resolve()
+    if is_explicit_path(target):
+        as_path = expand_tilde(target)
+        if not as_path.is_dir():
+            raise SystemExit(f"Skill directory not found: {target}")
+        resolved = as_path.resolve()
+        parked_name: str | None = resolved.name if resolved.parent == home_skills else None
+        return resolved, parked_name
+    parked = home_skills / target
+    if parked.is_dir():
+        return parked.resolve(), target
+    raise SystemExit(
+        f"Parked skill not found: {target} (pass an explicit path like ./{target} for a local directory)"
+    )
+
+
+def wired_harnesses_for(skill: str) -> set[str]:
+    harnesses: set[str] = set()
+    expected = (garage_home() / "skills" / skill).resolve()
+    for w in read_wiring().get(skill, []):
+        abs_w = expand_tilde(w["path"])
+        if not abs_w.is_symlink() or not abs_w.exists():
+            continue
+        try:
+            if abs_w.resolve() != expected:
+                continue
+        except OSError:
+            continue
+        parent = str(abs_w.parent).replace("\\", "/").rstrip("/")
+        scope = w.get("scope", "user")
+        if parent.endswith("/.claude/skills"):
+            harnesses.add("claude")
+        elif parent.endswith("/.agents/skills"):
+            harnesses.add("codex")
+            if scope == "project":
+                harnesses.add("antigravity")
+        elif parent.endswith("/.gemini/config/skills"):
+            harnesses.add("antigravity")
+        elif parent.endswith("/.config/opencode/skills") or parent.endswith("/.opencode/skills"):
+            harnesses.add("opencode")
+    return harnesses
+
+
+def cmd_sidecars(args: argparse.Namespace) -> None:
+    target_dir, parked_name = resolve_skill_dir(args.target)
+    if args.for_target == "portable":
+        for_harnesses = {"claude", "codex", "antigravity", "opencode"}
+    elif args.for_target:
+        for_harnesses = {args.for_target}
+        # Project-scoped Antigravity wires share <project>/.agents/skills/ with Codex.
+        if args.scope == "project" and args.for_target == "antigravity":
+            for_harnesses.add("codex")
+    else:
+        for_harnesses = set()
+    wired = wired_harnesses_for(parked_name) if parked_name else set()
+
+    results: list[dict[str, Any]] = []
+    for rel_path, owner in KNOWN_SIDECARS:
+        if not (target_dir / rel_path).exists():
+            continue
+        used_by: list[str] = []
+        if owner in for_harnesses:
+            if args.for_target == "antigravity" and args.scope == "project" and owner == "codex":
+                used_by.append("--for antigravity --scope project (.agents/skills)")
+            else:
+                used_by.append(f"--for {args.for_target}")
+        if owner in wired:
+            used_by.append("active wiring")
+        removable = not used_by
+        if args.removable_only and not removable:
+            continue
+        results.append(
+            {
+                "path": rel_path,
+                "owner": owner,
+                "removable": removable,
+                "usedBy": used_by,
+            }
+        )
+
+    if args.json:
+        print(json.dumps(results, indent=2))
+        return
+    for item in results:
+        status = "removable" if item["removable"] else f"kept ({', '.join(item['usedBy'])})"
+        print(f"{item['path']}\t{item['owner']}\t{status}")
+
+
+STREAM_CHUNK_SIZE = 65536
+
+
+def _consume_line_is_delim(fh: Any) -> bool | None:
+    """Read one line in bounded chunks and report whether it matches ^---[ \\t]*\\r?\\n?$.
+
+    Returns None at EOF, True if the line is a '---' delimiter, or False otherwise.
+    """
+    chunk = fh.readline(STREAM_CHUNK_SIZE)
+    if not chunk:
+        return None
+    if not chunk.startswith(b"---"):
+        while not chunk.endswith(b"\n"):
+            chunk = fh.readline(STREAM_CHUNK_SIZE)
+            if not chunk:
+                break
+        return False
+
+    rest = chunk[3:]
+    valid = True
+    while True:
+        if chunk.endswith(b"\n"):
+            body = rest[:-1]
+            if body.endswith(b"\r"):
+                body = body[:-1]
+            if valid and body.strip(b" \t"):
+                valid = False
+            return valid
+        if valid and rest.strip(b" \t"):
+            valid = False
+        nxt = fh.readline(STREAM_CHUNK_SIZE)
+        if not nxt:
+            # Final line without trailing newline may still end with '\r'
+            if valid and rest.rstrip(b"\r").strip(b" \t"):
+                valid = False
+            return valid
+        chunk = nxt
+        rest = nxt
+
+
+def find_frontmatter_end(fh: Any) -> int | None:
+    """Return byte offset immediately after closing '---' frontmatter, or None.
+
+    Streams in fixed-size chunks so arbitrarily long frontmatter lines or blocks
+    do not exhaust memory or lose name: normalization. Leaves fh rewound to 0.
+    """
+    fh.seek(0)
+    first = _consume_line_is_delim(fh)
+    if first is not True:
+        fh.seek(0)
+        return None
+    while True:
+        res = _consume_line_is_delim(fh)
+        if res is None:
+            fh.seek(0)
+            return None
+        if res is True:
+            end_offset = fh.tell()
+            fh.seek(0)
+            return end_offset
+
+
+def iter_frontmatter_without_name(fh: Any, end_offset: int) -> Any:
+    """Yield bytes of frontmatter [0, end_offset) omitting any top-level name: line."""
+    fh.seek(0)
+    while fh.tell() < end_offset:
+        limit = min(STREAM_CHUNK_SIZE, end_offset - fh.tell())
+        chunk = fh.readline(limit)
+        if not chunk:
+            break
+        skip_line = bool(re.match(rb"^name:(?:[ \t]|$|\r|\n)", chunk))
+        if not skip_line:
+            yield chunk
+        while not chunk.endswith(b"\n") and fh.tell() < end_offset:
+            limit = min(STREAM_CHUNK_SIZE, end_offset - fh.tell())
+            chunk = fh.readline(limit)
+            if not chunk:
+                break
+            if not skip_line:
+                yield chunk
+
+
+def chunk_streams_equal(gen1: Any, gen2: Any) -> bool:
+    b1 = b""
+    b2 = b""
+    done1 = False
+    done2 = False
+    while True:
+        while not b1 and not done1:
+            try:
+                b1 = next(gen1)
+            except StopIteration:
+                done1 = True
+        while not b2 and not done2:
+            try:
+                b2 = next(gen2)
+            except StopIteration:
+                done2 = True
+        if not b1 and not b2:
+            return True
+        if not b1 or not b2:
+            return False
+        n = min(len(b1), len(b2))
+        if b1[:n] != b2[:n]:
+            return False
+        b1 = b1[n:]
+        b2 = b2[n:]
+
+
+def streams_equal(fh1: Any, fh2: Any) -> bool:
+    while True:
+        c1 = fh1.read(STREAM_CHUNK_SIZE)
+        c2 = fh2.read(STREAM_CHUNK_SIZE)
+        if c1 != c2:
+            return False
+        if not c1:
+            return True
+
+
+def entries_equal(local_path: Path, base_path: Path, ignore_frontmatter_name: bool) -> bool:
+    ls = os.lstat(local_path)
+    bs = os.lstat(base_path)
+    l_is_link = stat.S_ISLNK(ls.st_mode)
+    b_is_link = stat.S_ISLNK(bs.st_mode)
+    if l_is_link or b_is_link:
+        return l_is_link and b_is_link and os.readlink(local_path) == os.readlink(base_path)
+
+    if not stat.S_ISREG(ls.st_mode) or not stat.S_ISREG(bs.st_mode):
+        return stat.S_IFMT(ls.st_mode) == stat.S_IFMT(bs.st_mode) and ls.st_rdev == bs.st_rdev
+
+    if not ignore_frontmatter_name and ls.st_size != bs.st_size:
+        return False
+
+    with open(local_path, "rb") as f1, open(base_path, "rb") as f2:
+        if ignore_frontmatter_name:
+            end1 = find_frontmatter_end(f1)
+            end2 = find_frontmatter_end(f2)
+            if end1 is not None and end2 is not None:
+                if (ls.st_size - end1) != (bs.st_size - end2):
+                    return False
+                if not chunk_streams_equal(
+                    iter_frontmatter_without_name(f1, end1),
+                    iter_frontmatter_without_name(f2, end2),
+                ):
+                    return False
+                f1.seek(end1)
+                f2.seek(end2)
+                return streams_equal(f1, f2)
+            if ls.st_size != bs.st_size:
+                return False
+        return streams_equal(f1, f2)
+
+
+def tree_entries(root: Path) -> tuple[dict[str, Path], set[str]]:
+    files: dict[str, Path] = {}
+    dirs: set[str] = set()
+
+    def on_walk_error(exc: OSError) -> None:
+        raise SystemExit(f"Cannot scan directory {exc.filename or root}: {exc.strerror or exc}")
+
+    for dirpath, dirnames, filenames in os.walk(root, followlinks=False, onerror=on_walk_error):
+        kept_dirs: list[str] = []
+        for d in sorted(dirnames):
+            if d == ".git":
+                continue
+            dpath = Path(dirpath) / d
+            rel = dpath.relative_to(root).as_posix()
+            if dpath.is_symlink():
+                files[rel] = dpath
+            else:
+                dirs.add(rel)
+                kept_dirs.append(d)
+        dirnames[:] = kept_dirs
+        for fname in sorted(filenames):
+            fpath = Path(dirpath) / fname
+            rel = fpath.relative_to(root).as_posix()
+            files[rel] = fpath
+    return files, dirs
+
+
+def sidecar_parent_dirs() -> set[str]:
+    parents: set[str] = set()
+    for rel_path, _ in KNOWN_SIDECARS:
+        p = Path(rel_path).parent
+        while str(p) not in ("", "."):
+            parents.add(p.as_posix())
+            p = p.parent
+    return parents
+
+
+def cmd_skill_state(args: argparse.Namespace) -> None:
+    if args.raw:
+        local_dir = expand_tilde(args.target).resolve()
+        if not local_dir.is_dir():
+            raise SystemExit(f"Directory not found: {local_dir}")
+    else:
+        local_dir, parked_name = resolve_skill_dir(args.target)
+        entry = read_provenance().get(parked_name) if parked_name else None
+        if isinstance(entry, dict) and entry.get("state") == "authored":
+            # No upstream to differ from, so no comparison may turn it tracked or forked
+            print("authored")
+            return
+
+    base_dir = expand_tilde(args.base_dir).resolve()
+    if not base_dir.is_dir():
+        raise SystemExit(f"Base directory not found: {base_dir}")
+
+    local_files, local_dirs = tree_entries(local_dir)
+    base_files, base_dirs = tree_entries(base_dir)
+    sidecar_paths = {p for p, _ in KNOWN_SIDECARS}
+    sidecar_parents = sidecar_parent_dirs()
+
+    diffs: list[str] = []
+    for rel in sorted(set(local_files) | set(base_files)):
+        in_local = rel in local_files
+        in_base = rel in base_files
+        if in_base and not in_local:
+            if not args.raw and rel in sidecar_paths:
+                continue
+            diffs.append(f"deleted: {rel}")
+        elif in_local and not in_base:
+            diffs.append(f"added: {rel}")
+        else:
+            ignore_name = not args.raw and rel == "SKILL.md"
+            if not entries_equal(local_files[rel], base_files[rel], ignore_name):
+                diffs.append(f"modified: {rel}")
+
+    for rel_dir in sorted(local_dirs | base_dirs):
+        if rel_dir in base_dirs and rel_dir not in local_dirs:
+            if not args.raw and rel_dir in sidecar_parents:
+                # Ignore empty parent dir pruned alongside a removed known sidecar
+                prefix = rel_dir + "/"
+                if any(sp.startswith(prefix) and sp in base_files and sp not in local_files for sp in sidecar_paths):
+                    continue
+            diffs.append(f"deleted dir: {rel_dir}")
+        elif rel_dir in local_dirs and rel_dir not in base_dirs:
+            diffs.append(f"added dir: {rel_dir}")
+
+    print("forked" if diffs else "tracked")
+    if args.verbose and diffs:
+        for d in diffs:
+            print(f"  {d}", file=sys.stderr)
+
+
+def check_quoted_trailing(rest: str, skill_md: Path, lineno: int) -> None:
+    if not rest:
+        return
+    if rest[0] not in (" ", "\t"):
+        raise SystemExit(
+            f"{skill_md}:{lineno}: unexpected trailing content after quoted string (comments require leading whitespace)"
+        )
+    stripped = rest.strip()
+    if stripped and not stripped.startswith("#"):
+        raise SystemExit(f"{skill_md}:{lineno}: unexpected trailing content after quoted string")
+
+
+def check_quoted_comment_spacing(fm_lines: list[str], skill_md: Path) -> None:
+    """Enforce YAML 1.2 whitespace before '#' after single-line quoted values."""
+    for offset, line in enumerate(fm_lines, start=2):
+        if not line.strip() or line.startswith((" ", "\t", "#")):
+            continue
+        m = re.match(r"^(?:[a-zA-Z0-9_-]+|\"[^\"]*\"|'[^']*'):\s+(.*)$", line)
+        if not m:
+            continue
+        val = m.group(1).strip()
+        if not val or val[0] not in ('"', "'"):
+            continue
+        quote = val[0]
+        i = 1
+        while i < len(val):
+            ch = val[i]
+            if quote == '"' and ch == "\\":
+                i += 2
+                continue
+            if ch == quote:
+                if quote == "'" and i + 1 < len(val) and val[i + 1] == "'":
+                    i += 2
+                    continue
+                check_quoted_trailing(val[i + 1 :], skill_md, offset)
+                break
+            i += 1
+
+
+RUBY_YAML_EVENTS = r"""
+require "psych"
+require "json"
+
+class Events < Psych::Handler
+  attr_reader :events
+  def initialize; @events = []; end
+  def start_document(*) ; @events << ["doc"]; end
+  def scalar(value, anchor, tag, plain, quoted, style)
+    @events << ["scalar", anchor, tag, style == Psych::Nodes::Scalar::PLAIN, value]
+  end
+  def alias(anchor); @events << ["alias", anchor]; end
+  def start_mapping(anchor, *) ; @events << ["map", anchor]; end
+  def start_sequence(anchor, *) ; @events << ["seq", anchor]; end
+  def end_mapping; @events << ["end"]; end
+  def end_sequence; @events << ["end"]; end
+end
+
+handler = Events.new
+begin
+  Psych::Parser.new(handler).parse(STDIN.binmode.read.force_encoding("UTF-8"))
+  result = {"events" => handler.events}
+rescue Psych::SyntaxError => e
+  result = {"error" => "#{[e.problem, e.context].compact.join(" ")} (line #{e.line})"}
+end
+puts JSON.generate(result, ascii_only: true)
+"""
+
+
+class FrontmatterError(Exception):
+    """Frontmatter that is not valid YAML."""
+
+
+def _pyyaml_events(text: str) -> Any:
+    """Yield parse events from PyYAML, or return None when it is not installed."""
+    try:
+        import yaml  # type: ignore
+
+        stream = yaml.parse(text, Loader=yaml.SafeLoader)
+    except (ImportError, AttributeError):
+        return None
+
+    def events() -> Any:
+        try:
+            for ev in stream:
+                if isinstance(ev, yaml.DocumentStartEvent):
+                    yield ["doc"]
+                elif isinstance(ev, yaml.ScalarEvent):
+                    yield ["scalar", ev.anchor, ev.tag, not ev.style, ev.value]
+                elif isinstance(ev, yaml.AliasEvent):
+                    yield ["alias", ev.anchor]
+                elif isinstance(ev, yaml.MappingStartEvent):
+                    yield ["map", ev.anchor]
+                elif isinstance(ev, yaml.SequenceStartEvent):
+                    yield ["seq", ev.anchor]
+                elif isinstance(ev, yaml.CollectionEndEvent):
+                    yield ["end"]
+        except (yaml.YAMLError, ValueError, OverflowError) as exc:
+            raise FrontmatterError(str(exc)) from exc
+
+    return events()
+
+
+def _ruby_events(text: str) -> Any:
+    """Return parse events from Ruby Psych (libyaml), or None when Ruby is missing or cannot run."""
+    ruby_bin = shutil.which("ruby")
+    if not ruby_bin:
+        return None
+    try:
+        res = subprocess.run(
+            [ruby_bin, "-e", RUBY_YAML_EVENTS],
+            input=text.encode("utf-8"),
+            capture_output=True,
+            check=False,
+        )
+        result = json.loads(res.stdout.decode("utf-8"))
+    except (OSError, ValueError):
+        # A version-manager shim with no Ruby selected says nothing about the YAML
+        return None
+    if "error" in result:
+        raise FrontmatterError(result["error"])
+    return result["events"]
+
+
+_YAML_SIMPLE_ESCAPES: dict[str, str] = {
+    "0": "\x00",
+    "a": "\x07",
+    "b": "\x08",
+    "t": "\t",
+    "\t": "\t",
+    "n": "\n",
+    "v": "\x0b",
+    "f": "\x0c",
+    "r": "\r",
+    "e": "\x1b",
+    " ": " ",
+    '"': '"',
+    "/": "/",
+    "\\": "\\",
+    "N": "\x85",
+    "_": "\xa0",
+    "L": "\u2028",
+    "P": "\u2029",
+}
+_YAML_HEX_ESCAPES = {"x": 2, "u": 4, "U": 8}
+_YAML_MAX_DEPTH = 100
+_YAML_NON_PRINTABLE_RE = re.compile("[^\t\n\r\x20-\x7e\x85\xa0-\ud7ff\ue000-\ufffd\U00010000-\U0010ffff]")
+_YAML_BLOCK_HEADER_RE = re.compile(r"[|>](?:[+-]([1-9])?|([1-9])[+-]?)?(?=[ \t\n]|\Z)")
+_YAML_BLOCK_PLAIN_END_RE = re.compile(r":(?=[ \t\n]|\Z)|[ \t]#|\n|\Z")
+_YAML_FLOW_PLAIN_END_RE = re.compile(r"[,\[\]{}]|:(?=[ \t\n,\[\]{}]|\Z)|[ \t\n]#|\Z")
+_YAML_PROPERTY_RE = re.compile(r"[&!][^ \t\n,\[\]{}]*")
+_YAML_ALIAS_RE = re.compile(r"\*[^ \t\n,\[\]{}:]+")
+
+
+class BasicYamlParser:
+    """Stdlib parser for the YAML found in frontmatter, emitting the same events as PyYAML and Ruby.
+
+    Scalar values are folded approximately (every line break becomes one space),
+    which is enough to check names, duplicate keys, and empty descriptions.
+    """
+
+    def __init__(self, text: str) -> None:
+        self.text = text
+        self.size = len(text)
+        self.pos = 0
+        self.line_start = 0
+        self.depth = 0
+        self.events: list[list[Any]] = []
+
+    def fail(self, message: str, pos: int | None = None) -> None:
+        line = self.text.count("\n", 0, self.pos if pos is None else pos) + 1
+        raise FrontmatterError(f"{message} (line {line})")
+
+    def parse(self) -> list[list[Any]]:
+        bad = _YAML_NON_PRINTABLE_RE.search(self.text)
+        if bad:
+            self.fail("control characters are not allowed", bad.start())
+        self.events.append(["doc"])
+        self.skip_to_content()
+        if self.pos < self.size:
+            self.node(-1, True)
+            self.skip_to_content()
+            if self.pos < self.size:
+                self.fail("unexpected content or indentation")
+        return self.events
+
+    def peek(self, offset: int = 0) -> str:
+        """Return the character at the cursor, with a newline standing in for the end of the text."""
+        i = self.pos + offset
+        return self.text[i] if i < self.size else "\n"
+
+    def column(self) -> int:
+        return self.pos - self.line_start
+
+    def move_to(self, pos: int) -> bool:
+        """Move the cursor forward and report whether it crossed a line break."""
+        newline = self.text.rfind("\n", self.pos, pos)
+        self.pos = pos
+        if newline == -1:
+            return False
+        self.line_start = newline + 1
+        return True
+
+    def skip_to_content(self, in_flow: bool = False) -> bool:
+        """Skip blanks, comments, and line breaks. Report whether a line break was crossed."""
+        crossed = False
+        indentation = self.pos == self.line_start
+        tab = False
+        while self.pos < self.size:
+            ch = self.text[self.pos]
+            if ch == "\n":
+                self.pos += 1
+                self.line_start = self.pos
+                crossed = indentation = True
+                tab = False
+            elif ch in " \t":
+                tab = tab or (ch == "\t" and indentation)
+                self.pos += 1
+            elif ch == "#" and (self.pos == self.line_start or self.text[self.pos - 1] in " \t"):
+                end = self.text.find("\n", self.pos)
+                self.pos = self.size if end == -1 else end
+            else:
+                break
+        if tab and not in_flow and self.pos < self.size:
+            self.fail("tabs are not allowed in indentation")
+        return crossed
+
+    def expect_line_end(self, strict_comment: bool = True) -> None:
+        """Fail unless only blanks or a comment are left on the line."""
+        end = self.pos
+        while end < self.size and self.text[end] in " \t":
+            end += 1
+        if end < self.size and self.text[end] != "\n":
+            if self.text[end] != "#" or (strict_comment and end == self.pos):
+                self.fail("unexpected content after value")
+            newline = self.text.find("\n", end)
+            end = self.size if newline == -1 else newline
+        self.pos = end
+
+    def open(self, event: list[Any], index: int | None = None) -> None:
+        self.events.insert(len(self.events) if index is None else index, event)
+        self.depth += 1
+        if self.depth > _YAML_MAX_DEPTH:
+            self.fail("nested too deeply")
+
+    def close(self) -> None:
+        self.events.append(["end"])
+        self.depth -= 1
+
+    def emit_empty(self, anchor: str | None = None, tag: str | None = None) -> None:
+        self.events.append(["scalar", anchor, tag, True, ""])
+
+    def at_indicator(self, indicator: str) -> bool:
+        return self.peek() == indicator and self.peek(1) in " \t\n"
+
+    def properties(self) -> tuple[str | None, str | None]:
+        """Read an anchor and a tag, leaving the cursor after the blanks that follow them."""
+        anchor: str | None = None
+        tag: str | None = None
+        while self.peek() in "&!":
+            m = _YAML_PROPERTY_RE.match(self.text, self.pos)
+            assert m is not None
+            word = m.group(0)
+            if word[0] == "&":
+                if anchor is not None or len(word) == 1:
+                    self.fail("invalid anchor")
+                anchor = word[1:]
+            else:
+                if tag is not None:
+                    self.fail("a value cannot have two tags")
+                tag = f"tag:yaml.org,2002:{word[2:]}" if word.startswith("!!") else word
+            self.pos = m.end()
+            if self.peek() not in " \t\n,[]{}":
+                self.fail("invalid anchor or tag")
+            while self.pos < self.size and self.peek() in " \t":
+                self.pos += 1
+        return anchor, tag
+
+    # Block collections
+
+    def value(self, indent: int, same_indent_seq: bool = False, compact: bool = False) -> None:
+        """Parse the value after a ':', '-', or '?' that belongs to a collection at column `indent`."""
+        crossed = self.skip_to_content()
+        if crossed and not self.in_block(indent, same_indent_seq) or self.pos >= self.size:
+            self.emit_empty()
+            return
+        self.node(indent, crossed or compact, same_indent_seq)
+
+    def in_block(self, indent: int, same_indent_seq: bool) -> bool:
+        if self.pos >= self.size:
+            return False
+        col = self.column()
+        return col > indent or (same_indent_seq and col == indent and self.at_indicator("-"))
+
+    def node(
+        self,
+        indent: int,
+        block_ok: bool,
+        same_indent_seq: bool = False,
+        outer: tuple[str | None, str | None] = (None, None),
+    ) -> None:
+        """Parse one node. `block_ok` says whether a block collection may start here."""
+        col = self.column()
+        first_event = len(self.events)
+        props = self.properties()
+        if props != (None, None) and self.peek() in "\n#":
+            if outer != (None, None):
+                self.fail("a value cannot have two anchors or tags")
+            self.skip_to_content()
+            if self.in_block(indent, same_indent_seq):
+                self.node(indent, True, same_indent_seq, props)
+            else:
+                self.emit_empty(*props)
+            return
+        if block_ok and self.at_indicator("-"):
+            if props != (None, None):
+                self.fail("a sequence cannot start on the line of its anchor or tag")
+            self.block_seq(col, outer[0])
+            return
+        if block_ok and self.at_indicator("?"):
+            self.open(["map", outer[0]])
+            self.block_map(col, False)
+            return
+        crossed = self.atom(indent, *props)
+        if self.at_key_colon():
+            if crossed or not block_ok:
+                self.fail("unexpected ':' (quote a value that contains ': ')")
+            self.open(["map", outer[0]], first_event)
+            self.block_map(col, True)
+            return
+        if outer != (None, None):
+            event = self.events[first_event]
+            if event[0] == "alias" or props != (None, None):
+                self.fail("a value cannot have two anchors or tags")
+            event[1] = outer[0]
+            if event[0] == "scalar":
+                event[2] = outer[1]
+        self.expect_line_end(strict_comment=self.events[-1][0] != "end")
+
+    def at_key_colon(self) -> bool:
+        pos = self.pos
+        while self.pos < self.size and self.peek() in " \t":
+            self.pos += 1
+        if self.at_indicator(":"):
+            return True
+        self.pos = pos
+        return False
+
+    def block_seq(self, col: int, anchor: str | None) -> None:
+        self.open(["seq", anchor])
+        while True:
+            self.pos += 1
+            self.value(col, compact=True)
+            self.skip_to_content()
+            if self.pos >= self.size or self.column() != col or not self.at_indicator("-"):
+                break
+        if self.pos < self.size and self.column() > col:
+            self.fail("unexpected indentation in sequence")
+        self.close()
+
+    def block_map(self, col: int, at_colon: bool) -> None:
+        while True:
+            if not at_colon and self.at_indicator("?"):
+                self.pos += 1
+                self.value(col, same_indent_seq=True, compact=True)
+                self.skip_to_content()
+                at_colon = self.pos < self.size and self.column() == col and self.at_indicator(":")
+                if not at_colon:
+                    self.emit_empty()
+            elif not at_colon:
+                if col == 0 and self.text[self.pos : self.pos + 3] in ("---", "...") and self.peek(3) in " \t\n":
+                    self.fail("only one YAML document is allowed")
+                props = self.properties()
+                if self.peek() == "\n":
+                    self.fail("expected a key")
+                if self.atom(col, *props) or not self.at_key_colon():
+                    self.fail("expected 'key: value'")
+                at_colon = True
+            if at_colon:
+                self.pos += 1
+                self.value(col, same_indent_seq=True)
+            at_colon = False
+            self.skip_to_content()
+            if self.pos >= self.size or self.column() < col:
+                break
+            if self.column() > col:
+                self.fail("unexpected indentation in mapping")
+        self.close()
+
+    # Scalars and flow collections
+
+    def atom(self, indent: int, anchor: str | None, tag: str | None) -> bool:
+        """Parse an alias, scalar, or flow collection. Report whether it spans lines."""
+        ch = self.peek()
+        if ch in "[{":
+            return self.flow(anchor)
+        if ch in "|>":
+            self.block_scalar(indent, anchor, tag)
+            return True
+        if ch in "*\"'":
+            return self.alias_or_quoted(anchor, tag)
+        self.check_plain_start("-?:")
+        parts: list[str] = []
+        crossed = False
+        while True:
+            m = _YAML_BLOCK_PLAIN_END_RE.search(self.text, self.pos)
+            assert m is not None
+            parts.append(self.text[self.pos : m.start()].strip(" \t"))
+            self.pos = m.start()
+            if self.peek() != "\n":
+                break
+            here, start = self.pos, self.line_start
+            self.skip_to_content_line()
+            if self.pos >= self.size or self.column() <= indent or self.peek() == "#":
+                self.pos, self.line_start = here, start
+                break
+            crossed = True
+        self.events.append(["scalar", anchor, tag, True, " ".join(p for p in parts if p)])
+        return crossed
+
+    def skip_to_content_line(self) -> None:
+        """Move to the first nonblank character of the next nonblank line."""
+        while self.pos < self.size and self.text[self.pos] in " \t\n":
+            self.pos += 1
+            if self.text[self.pos - 1] == "\n":
+                self.line_start = self.pos
+        # Stop at a tab in the indentation, which then counts as no deeper than it
+        tab = self.text.find("\t", self.line_start, self.pos) if self.pos < self.size else -1
+        if tab != -1:
+            self.pos = tab
+
+    def check_plain_start(self, blank_sensitive: str) -> None:
+        ch = self.peek()
+        if ch in "\n,[]{}#&*!|>'\"%@`" or (ch in blank_sensitive and self.peek(1) in " \t\n"):
+            self.fail(f"an unquoted value cannot start with {ch!r}")
+
+    def alias_or_quoted(self, anchor: str | None, tag: str | None) -> bool:
+        if self.peek() == "*":
+            m = _YAML_ALIAS_RE.match(self.text, self.pos)
+            if m is None or anchor is not None or tag is not None:
+                self.fail("invalid alias")
+            assert m is not None
+            self.events.append(["alias", m.group(0)[1:]])
+            self.pos = m.end()
+            return False
+        quote = self.peek()
+        out: list[str] = []
+        start = i = self.pos + 1
+        while True:
+            end = self.text.find(quote, i)
+            if end == -1:
+                self.fail("unterminated quoted string")
+            if quote == "'":
+                out.append(self.text[i:end])
+                i = end + 1
+                if self.text[i : i + 1] != "'":
+                    break
+                out.append("'")
+                i += 1
+                continue
+            slash = self.text.find("\\", i, end)
+            if slash == -1:
+                out.append(self.text[i:end])
+                i = end + 1
+                break
+            out.append(self.text[i:slash])
+            i = self.unescape(slash + 1, out)
+        crossed = self.move_to(i)
+        value = "".join(out)
+        if crossed:
+            value = " ".join(line.strip(" \t") for line in value.split("\n"))
+        self.events.append(["scalar", anchor, tag, False, value])
+        return crossed
+
+    def unescape(self, i: int, out: list[str]) -> int:
+        """Decode the escape whose letter is at `i`, and return the index after it."""
+        esc = self.text[i]
+        if esc == "\n":
+            return i + 1
+        if esc in _YAML_SIMPLE_ESCAPES:
+            out.append(_YAML_SIMPLE_ESCAPES[esc])
+            return i + 1
+        width = _YAML_HEX_ESCAPES.get(esc, 0)
+        digits = self.text[i + 1 : i + 1 + width]
+        if not width or not re.fullmatch(f"[0-9a-fA-F]{{{width}}}", digits) or int(digits, 16) > 0x10FFFF:
+            self.fail(f"invalid escape '\\{esc}' in double-quoted string", i)
+        out.append(chr(int(digits, 16)))
+        return i + 1 + width
+
+    def block_scalar(self, indent: int, anchor: str | None, tag: str | None) -> None:
+        header = _YAML_BLOCK_HEADER_RE.match(self.text, self.pos)
+        if header is None:
+            self.fail("invalid block scalar header")
+        assert header is not None
+        self.pos = header.end()
+        self.expect_line_end()
+        explicit = header.group(1) or header.group(2)
+        width = max(indent, 0) + int(explicit) if explicit else 0
+        leading = 0
+        lines: list[str] = []
+        next_line = self.text.find("\n", self.pos)
+        while next_line != -1 and next_line + 1 < self.size:
+            start = next_line + 1
+            next_line = self.text.find("\n", start)
+            end = self.size if next_line == -1 else next_line
+            line = self.text[start:end]
+            spaces = len(line) - len(line.lstrip(" "))
+            if spaces < len(line):
+                width = width or max(leading, spaces, indent + 1)
+                if spaces < width:
+                    break
+            else:
+                leading = max(leading, spaces)
+            lines.append(line[width:])
+            self.pos = end
+            self.line_start = start
+        self.events.append(["scalar", anchor, tag, False, "\n".join(lines)])
+
+    def flow(self, anchor: str | None) -> bool:
+        """Parse a flow collection with an explicit stack. Report whether it spans lines."""
+        first_line = self.line_start
+        # Each frame: closing bracket, phase, event index of the current item, whether the
+        # item is a 'key: value' pair inside a sequence, whether its key may have ':' attached
+        stack: list[list[Any]] = []
+
+        def finish_item(frame: list[Any]) -> None:
+            if frame[1] == "value" or (frame[1] == "after" and frame[0] == "}"):
+                self.emit_empty()
+            if frame[3]:
+                self.close()
+            frame[3] = False
+
+        def node_done(attached_colon: bool) -> None:
+            stack[-1][1] = "after" if stack[-1][1] == "item" else "done"
+            stack[-1][4] = attached_colon
+
+        def push(node_anchor: str | None) -> None:
+            is_map = self.peek() == "{"
+            self.open(["map" if is_map else "seq", node_anchor])
+            stack.append(["}" if is_map else "]", "item", 0, False, False])
+            self.pos += 1
+
+        push(anchor)
+        while True:
+            self.skip_to_content(in_flow=True)
+            if self.pos >= self.size:
+                self.fail("unclosed '[' or '{'")
+            ch = self.peek()
+            frame = stack[-1]
+            if ch in "]}":
+                if ch != frame[0]:
+                    self.fail(f"mismatched {ch!r}")
+                finish_item(frame)
+                self.close()
+                stack.pop()
+                self.pos += 1
+                if not stack:
+                    return self.line_start != first_line
+                node_done(True)
+            elif ch == ",":
+                if frame[1] == "item":
+                    self.fail("empty item in flow collection")
+                finish_item(frame)
+                frame[1] = "item"
+                self.pos += 1
+            elif ch == ":" and (self.peek(1) in " \t\n,[]{}" or (frame[1] == "after" and frame[4])):
+                if frame[1] != "after":
+                    self.fail("unexpected ':' in flow collection")
+                if frame[0] == "]":
+                    self.open(["map", None], frame[2])
+                    frame[3] = True
+                frame[1] = "value"
+                self.pos += 1
+            elif frame[1] not in ("item", "value"):
+                self.fail("expected ',' in flow collection")
+            elif frame[1] == "item" and self.at_indicator("?"):
+                self.pos += 1
+            else:
+                if frame[1] == "item":
+                    frame[2] = len(self.events)
+                node_anchor, tag = self.properties()
+                self.skip_to_content(in_flow=True)
+                ch = self.peek()
+                if (node_anchor is not None or tag is not None) and ch in ",]}":
+                    self.emit_empty(node_anchor, tag)
+                    node_done(False)
+                elif ch in "[{":
+                    push(node_anchor)
+                elif ch in "*\"'":
+                    self.alias_or_quoted(node_anchor, tag)
+                    node_done(ch != "*")
+                else:
+                    self.check_plain_start("-")
+                    m = _YAML_FLOW_PLAIN_END_RE.search(self.text, self.pos)
+                    assert m is not None
+                    words = self.text[self.pos : m.start()].split()
+                    self.move_to(m.start())
+                    self.events.append(["scalar", node_anchor, tag, True, " ".join(words)])
+                    node_done(False)
+
+
+# Unquoted scalars that YAML 1.1 or 1.2 parsers load as something other than a string
+_YAML_NON_STRING_RE = re.compile(
+    r"""~?|null|Null|NULL
+    |yes|Yes|YES|no|No|NO|on|On|ON|off|Off|OFF|true|True|TRUE|false|False|FALSE
+    |[-+]?0b[01_]+|[-+]?0o[0-7_]+|[-+]?0x[0-9a-fA-F_]+
+    |[-+]?[0-9][0-9_]*(?::[0-5]?[0-9])+(?:\.[0-9_]*)?
+    |[-+]?(?:\.[0-9][0-9_]*|[0-9][0-9_]*(?:\.[0-9_]*)?)(?:[eE][-+]?[0-9]+)?
+    |[-+]?\.(?:inf|Inf|INF)|\.(?:nan|NaN|NAN)
+    |[0-9]{4}-[0-9]{1,2}-[0-9]{1,2}
+     (?:(?:[Tt]|[ \t]+)[0-9]{1,2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]*)?[ \t]*(?:Z|[-+][0-9]{1,2}(?::?[0-9]{2})?)?)?
+    """,
+    re.VERBOSE,
+)
+
+
+def _scalar_identity(tag: str | None, plain: bool, value: str) -> tuple[str, str]:
+    """Return ('str', value) for a string, or a pair naming its tag for any other scalar."""
+    if tag in ("!", "tag:yaml.org,2002:str") or (tag is None and not plain):
+        return "str", value
+    if tag is not None:
+        return tag, value
+    if value == "<<":
+        return "merge", value
+    return ("other", value) if _YAML_NON_STRING_RE.fullmatch(value) else ("str", value)
+
+
+def frontmatter_fields(events: Any) -> dict[str, str | None]:
+    """Check the events of a frontmatter document and return its top-level `name` and `description`.
+
+    Every parser goes through these checks, so which one is installed does not
+    change what counts as a duplicate key or a string. Non-string values come
+    back as None.
+    """
+    fields: dict[str, str | None] = {}
+    anchors: dict[str, tuple[str, str] | None] = {}
+    # Each frame: keys seen (None for a sequence), whether a key comes next, the last key
+    stack: list[list[Any]] = []
+    documents = 0
+    for event in events:
+        kind = event[0]
+        if kind == "doc":
+            documents += 1
+            if documents > 1:
+                raise FrontmatterError("only one YAML document is allowed")
+            continue
+        if kind == "end":
+            stack.pop()
+            continue
+
+        identity: tuple[str, str] | None = None
+        if kind == "alias":
+            if event[1] not in anchors:
+                raise FrontmatterError(f"unknown alias '*{event[1]}'")
+            identity = anchors[event[1]]
+        else:
+            if kind == "scalar":
+                identity = _scalar_identity(*event[2:5])
+            if event[1] is not None:
+                anchors[event[1]] = identity
+
+        if not stack:
+            if kind != "map":
+                raise FrontmatterError("frontmatter must be a mapping")
+        elif stack[-1][0] is not None:
+            frame = stack[-1]
+            if frame[1]:
+                if identity is not None:
+                    if identity in frame[0]:
+                        raise FrontmatterError(f"duplicate key {identity[1]!r}")
+                    frame[0].add(identity)
+                frame[2] = identity
+            elif len(stack) == 1 and frame[2] in (("str", "name"), ("str", "description")):
+                fields[frame[2][1]] = identity[1] if identity and identity[0] == "str" else None
+            frame[1] = not frame[1]
+
+        if kind in ("map", "seq"):
+            stack.append([set() if kind == "map" else None, True, None])
+            if len(stack) > _YAML_MAX_DEPTH:
+                raise FrontmatterError("nested too deeply")
+    if not documents:
+        raise FrontmatterError("frontmatter must be a mapping")
+    return fields
+
+
+def parse_yaml_frontmatter(fm_lines: list[str], skill_md: Path) -> tuple[dict[str, str | None], bool]:
+    """Parse YAML frontmatter with PyYAML or Ruby Psych, or with the stdlib parser without them.
+
+    Returns (fields, is_full_validation), which is False for the stdlib parser.
+    """
+    # The first line stands in for the opening '---', so that line numbers match the file
+    text = "\n" + "\n".join(fm_lines)
+    try:
+        events = _pyyaml_events(text)
+        if events is None:
+            events = _ruby_events(text)
+        if events is not None:
+            return frontmatter_fields(events), True
+        print(
+            f"Warning: neither PyYAML nor ruby is available; full YAML validation could not be completed on {skill_md} (basic checks only)",
+            file=sys.stderr,
+        )
+        return frontmatter_fields(BasicYamlParser(text).parse()), False
+    except FrontmatterError as exc:
+        raise SystemExit(f"{skill_md}: invalid YAML frontmatter: {exc}")
+
+
+def cmd_validate_skill(args: argparse.Namespace) -> None:
+    target_dir, _ = resolve_skill_dir(args.target)
+    skill_md = target_dir / "SKILL.md"
+    if not skill_md.is_file():
+        raise SystemExit(f"Missing SKILL.md in {target_dir}")
+
+    try:
+        # Not splitlines(), which also breaks lines at characters that YAML allows inside one
+        lines = skill_md.read_text(encoding="utf-8").split("\n")
+    except UnicodeDecodeError as exc:
+        raise SystemExit(f"{skill_md}: not valid UTF-8: {exc}")
+    if not re.match(r"^---[ \t]*$", lines[0]):
+        raise SystemExit(f"{skill_md}: missing opening '---' YAML frontmatter delimiter")
+    end_idx: int | None = None
+    for idx, line in enumerate(lines[1:], start=1):
+        if re.match(r"^---[ \t]*$", line):
+            end_idx = idx
+            break
+    if end_idx is None:
+        raise SystemExit(f"{skill_md}: missing closing '---' YAML frontmatter delimiter")
+
+    fm_lines = lines[1:end_idx]
+    check_quoted_comment_spacing(fm_lines, skill_md)
+    parsed, is_full = parse_yaml_frontmatter(fm_lines, skill_md)
+
+    raw_name = parsed.get("name")
+    raw_desc = parsed.get("description")
+    if not isinstance(raw_name, str) or not raw_name:
+        raise SystemExit(f"{skill_md}: missing string 'name:' in frontmatter")
+    if not SKILL_NAME_RE.fullmatch(raw_name):
+        raise SystemExit(f"{skill_md}: invalid skill name '{raw_name}' (expected ^[a-z0-9][a-z0-9-]*$)")
+    expected = args.expect_name or target_dir.name
+    if raw_name != expected:
+        raise SystemExit(f"{skill_md}: frontmatter name '{raw_name}' does not match expected '{expected}'")
+    if not isinstance(raw_desc, str) or not raw_desc.strip():
+        raise SystemExit(f"{skill_md}: missing non-empty string 'description:' in frontmatter")
+
+    if is_full:
+        print(f"ok: {contract_tilde(target_dir)} (name={raw_name})")
+    else:
+        print(
+            f"partial: {contract_tilde(target_dir)} (name={raw_name}; basic checks passed, install PyYAML or ruby for full YAML validation)"
+        )
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="garage.py", description="garage helper CLI")
     sub = p.add_subparsers(dest="command", required=True)
@@ -1368,7 +2805,19 @@ def build_parser() -> argparse.ArgumentParser:
 
     cm = sub.add_parser("commit", help="Create a git checkpoint commit in the garage repository")
     cm.add_argument("message")
-    cm.add_argument("--paths", action="append", default=[])
+    cm.add_argument(
+        "--path",
+        dest="exact_paths",
+        action="append",
+        default=[],
+        help="Repeatable verbatim pathspec to stage and commit (preserves commas in filenames)",
+    )
+    cm.add_argument(
+        "--paths",
+        action="append",
+        default=[],
+        help="Comma-separated pathspecs to stage and commit (legacy; prefer repeatable --path)",
+    )
     cm.set_defaults(func=cmd_commit)
 
     cp = sub.add_parser("checkpoint", help="Commit pending manual edits to a parked skill before mutating it")
@@ -1460,6 +2909,30 @@ def build_parser() -> argparse.ArgumentParser:
     pds = sub.add_parser("provenance-delete-shared", help="Remove a sharedFiles entry")
     pds.add_argument("url")
     pds.set_defaults(func=cmd_provenance_delete_shared)
+
+    sc = sub.add_parser("sidecars", help="List known foreign sidecars and whether they are removable")
+    sc.add_argument("target", help="Parked skill name or directory path")
+    sc.add_argument("--for", dest="for_target", choices=["claude", "codex", "antigravity", "opencode", "portable"])
+    sc.add_argument(
+        "--scope",
+        choices=["user", "project"],
+        help="Planned wire scope (project-scoped Antigravity shares .agents/skills with Codex)",
+    )
+    sc.add_argument("--removable-only", action="store_true")
+    sc.add_argument("--json", action="store_true")
+    sc.set_defaults(func=cmd_sidecars)
+
+    ss = sub.add_parser("skill-state", help="Compare a skill (or --raw directory) against a base tree: tracked or forked (authored skills stay authored)")
+    ss.add_argument("target", help="Parked skill name or directory path")
+    ss.add_argument("base_dir", help="Upstream base directory to compare against")
+    ss.add_argument("--raw", action="store_true", help="Compare verbatim without ignoring frontmatter name: or removed sidecars")
+    ss.add_argument("--verbose", action="store_true", help="Print differing paths to stderr")
+    ss.set_defaults(func=cmd_skill_state)
+
+    vs = sub.add_parser("validate-skill", help="Verify SKILL.md frontmatter delimiters, YAML syntax, name, and description")
+    vs.add_argument("target", help="Parked skill name or directory path")
+    vs.add_argument("--expect-name", help="Expected name: value (defaults to directory basename)")
+    vs.set_defaults(func=cmd_validate_skill)
 
     return p
 

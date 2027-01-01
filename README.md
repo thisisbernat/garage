@@ -63,12 +63,12 @@ OpenCode registers all seven workflows under `garage:*` as both skills and slash
 
 | Skill | What it does |
 | --- | --- |
-| `garage:park-it` | Park a third-party skill at a pinned commit (with its license), adopt an existing local skill from a path or harness directory (with pre-delete guardrails and sibling duplicate checks), or package a skill drafted in chat; check for shared files, foreign features, stale names, missing companions and broken shell pointers, commit a git checkpoint, and symlink it into Claude Code, Codex, Antigravity, or OpenCode (user-level or project-scoped). |
+| `garage:park-it` | Park a third-party skill whole at a pinned commit with its license, adopt a local skill from a path or harness directory (without losing the original or its duplicates), or package a skill drafted in chat; check for shared files, foreign features, stale names, missing companions and broken shell pointers (and for forge assumptions when the skill is headed for a GitLab project or you ask), commit a git checkpoint, and symlink it into Claude Code, Codex, Antigravity, or OpenCode (user-level or project-scoped). |
 | `garage:wire-it` | Inspect active symlinks (and spot broken ones), wire an already-parked skill into other projects or harnesses, remove specific symlinks without unparking, move links between user and project scope, or prune/repair stale links. |
 | `garage:service-it` | Catch up one parked skill (or `--all`) with upstream using three-way `git merge-file` so local edits survive, checkpointing pending local tweaks first, servicing shared-file groups together, and recomputing `tracked`/`forked` state. |
 | `garage:rebadge-it` | Rename a parked skill inside `~/.garage`, update its `name:` frontmatter, repoint all user and project symlinks, and offer to rewrite mentions in other parked skills. |
 | `garage:unpark-it` | Unwire a parked skill from a single harness/project or remove it completely from `~/.garage`, safely unlinking symlinks and pruning unused licenses and shared directories. |
-| `garage:tune-it` | Detect and adapt harness-specific features (agent parameters, models, tools, MCP conventions, frontmatter fields, state paths) for `claude`, `codex`, `antigravity`, `opencode`, or `portable` use, or remove unused foreign sidecars. |
+| `garage:tune-it` | Detect and adapt harness-specific features (agent parameters, models, tools, MCP conventions, frontmatter fields, state paths) for `claude`, `codex`, `antigravity`, `opencode`, or `portable` use; adapt GitHub forge assumptions for GitLab (`--forge gitlab`); or remove unused foreign sidecars (`--remove`). |
 | `garage:drive-it-out` | Drive a settled parked skill out of `~/.garage` into a permanent plugin, project skills folder, or user skills folder — bundling its license and shared files, fixing shell pointers, and cleaning up the garage. |
 
 ## How it works
