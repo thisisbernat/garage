@@ -868,58 +868,57 @@ def cmd_unwire(args: argparse.Namespace) -> None:
     wires = all_wiring.get(args.skill, [])
 
     target_abs = str(expand_tilde(args.path)) if args.path else None
-    remaining = []
     pruned: set[str] = set()
     unwired: set[str] = set()
     proj_pat = re.compile(rf"^(.+?)/(\.(?:claude|agents|opencode)/skills/{re.escape(args.skill)})$")
 
-    for w in wires:
-        abs_w = expand_tilde(w["path"])
-        if args.prune:
-            status, _ = wire_status(args.skill, w)
-            if status in ("missing", "dangling"):
-                if abs_w.is_symlink():
-                    abs_w.unlink()
-                pruned.add(str(abs_w))
-                print(f"pruned          {contract_tilde(abs_w)} ({status})")
-                continue
-            remaining.append(w)
-            continue
-
-        want = all_flag or (target_abs is not None and str(abs_w) == target_abs)
-        if not want:
-            remaining.append(w)
-            continue
-        unwired.add(str(abs_w))
-        if abs_w.is_symlink():
-            cur = os.readlink(abs_w)
-            if cur == str(src) or Path(cur).name == args.skill:
-                abs_w.unlink()
-                print(f"unwired         {contract_tilde(abs_w)}")
-            else:
-                print(f"Skipped {abs_w} (points to {cur}, not {src})", file=sys.stderr)
-        elif abs_w.exists():
-            print(f"Skipped {abs_w} (not a symlink; left untouched)", file=sys.stderr)
-        else:
-            print(f"missing         {contract_tilde(abs_w)} (dropped from record)")
-
-        if w.get("scope") == "project":
-            pm = proj_pat.match(str(abs_w))
-            if pm and remove_git_exclude(Path(pm.group(1)), pm.group(2)):
-                print(f"unexcluded      {pm.group(2)} (from .git/info/exclude)")
-
+    # A pruned link can be back on disk along with its project, so unwiring covers those too
+    wired = {str(expand_tilde(w["path"])) for w in wires}
+    only_pruned: list[dict[str, Any]] = []
     if not args.prune:
-        if all_flag:
-            unwired.update(str(expand_tilde(p)) for p in read_pruned().get(args.skill, []))
-        elif target_abs is not None:
-            unwired.add(target_abs)
+        user_targets = wire_targets_for(args.skill, "user", ["all"], Path.home())
+        for p in read_pruned().get(args.skill, []):
+            if str(expand_tilde(p)) not in wired:
+                scope = "user" if expand_tilde(p) in user_targets else "project"
+                only_pruned.append({"scope": scope, "path": p})
 
-    if remaining:
-        all_wiring[args.skill] = remaining
-    else:
-        all_wiring.pop(args.skill, None)
-    update_pruned(args.skill, add=pruned, drop=unwired)
-    write_wiring(all_wiring)
+    try:
+        for w in wires + only_pruned:
+            abs_w = expand_tilde(w["path"])
+            if args.prune:
+                status, _ = wire_status(args.skill, w)
+                if status in ("missing", "dangling"):
+                    if abs_w.is_symlink():
+                        abs_w.unlink()
+                    pruned.add(str(abs_w))
+                    print(f"pruned          {contract_tilde(abs_w)} ({status})")
+                continue
+
+            if not all_flag and str(abs_w) != target_abs:
+                continue
+            if abs_w.is_symlink():
+                cur = os.readlink(abs_w)
+                # Since a prune, the path may hold a link of the user's to another skill of this name
+                if cur == str(src) or (str(abs_w) in wired and Path(cur).name == args.skill):
+                    abs_w.unlink()
+                    print(f"unwired         {contract_tilde(abs_w)}")
+                else:
+                    print(f"Skipped {abs_w} (points to {cur}, not {src})", file=sys.stderr)
+            elif abs_w.exists():
+                print(f"Skipped {abs_w} (not a symlink; left untouched)", file=sys.stderr)
+            else:
+                print(f"missing         {contract_tilde(abs_w)} (dropped from record)")
+            unwired.add(str(abs_w))
+
+            if w.get("scope") == "project":
+                pm = proj_pat.match(str(abs_w))
+                if pm and remove_git_exclude(Path(pm.group(1)), pm.group(2)):
+                    print(f"unexcluded      {pm.group(2)} (from .git/info/exclude)")
+    finally:
+        # Also after a failure, or a later prune would claim the links unwired before it
+        all_wiring[args.skill] = [w for w in wires if str(expand_tilde(w["path"])) not in pruned | unwired]
+        update_pruned(args.skill, add=pruned, drop=unwired)
+        write_wiring(all_wiring)
 
 
 def cmd_rebadge_wires(args: argparse.Namespace) -> None:

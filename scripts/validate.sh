@@ -329,6 +329,46 @@ run_prune_record_tests() {
     grep -q "^pruned.json$" "$fake_garage/.gitignore"
     [ "$(git -C "$fake_garage" status --porcelain)" = " M .gitignore" ]
     garage commit "edit: .gitignore" >/dev/null
+
+    # Unwiring a pruned link whose project came back removes the link too, not only the record
+    for flag in --all --path; do
+      garage wire alpha --scope project --harness claude --project "$fake_project" --exclude >/dev/null
+      mv "$fake_project" "$fake_project-away"
+      garage unwire alpha --prune >/dev/null
+      mv "$fake_project-away" "$fake_project"
+      grep -q "project/.claude/skills/alpha" "$fake_garage/pruned.json"
+      if [ "$flag" = --all ]; then
+        garage unwire alpha --all >/dev/null
+      else
+        garage unwire alpha --path "$fake_project/.claude/skills/alpha" >/dev/null
+      fi
+      [ ! -L "$fake_project/.claude/skills/alpha" ]
+      if grep -q "alpha" "$exclude" "$fake_garage/pruned.json"; then exit 1; fi
+    done
+
+    # but a link the user has since put there stays, even one to a skill of the same name
+    mkdir -p "$tmp_dir/elsewhere/alpha"
+    garage wire alpha --scope user --harness claude >/dev/null
+    rm "$fake_home/.claude/skills/alpha"
+    garage unwire alpha --prune >/dev/null
+    ln -s "$tmp_dir/elsewhere/alpha" "$fake_home/.claude/skills/alpha"
+    garage unwire alpha --all >/dev/null 2>&1
+    [ "$(readlink "$fake_home/.claude/skills/alpha")" = "$tmp_dir/elsewhere/alpha" ]
+    if grep -q "alpha" "$fake_garage/pruned.json"; then exit 1; fi
+    rm "$fake_home/.claude/skills/alpha"
+
+    # An unwire that fails midway records what it removed, so a later prune can't claim it
+    garage wire alpha --scope project --harness claude,codex --project "$fake_project" --exclude >/dev/null
+    cp "$exclude" "$tmp_dir/exclude"
+    printf '\377\n' >> "$exclude"
+    if garage unwire alpha --all >/dev/null 2>&1; then exit 1; fi
+    [ ! -L "$fake_project/.claude/skills/alpha" ]
+    [ -L "$fake_project/.agents/skills/alpha" ]
+    cp "$tmp_dir/exclude" "$exclude"
+    garage unwire alpha --prune >/dev/null
+    if grep -q "alpha" "$fake_garage/pruned.json"; then exit 1; fi
+    garage wires alpha | grep -q "ok .*\.agents/skills/alpha"
+    garage unwire alpha --all >/dev/null
   )
   rm -rf "$tmp_dir"
   echo "  ok: prune record tests passed ($label)"
