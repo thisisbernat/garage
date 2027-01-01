@@ -61,7 +61,7 @@ When `park-it` adopts an existing local skill (by filesystem path or by bare ski
 
 - **Machine-local wiring stays out of git**: symlink paths live in `~/.garage/wiring.json`, which is listed in `~/.garage/.gitignore`. Adding, moving, or removing links with `garage:wire-it` never dirties your git history, and you can safely push `~/.garage` to a private remote to sync or back up your parked skills across machines.
 - **Automatic checkpoint commits**: each garage workflow creates a clean commit (`park:`, `service:`, `tune:`, `rebadge:`, `unpark:`, `drive-out:`). When parking a skill that also gets tuned, the raw upstream copy is committed first and the adaptation second so you can always inspect the exact diff.
-- **Manual edits are never lost**: before `service-it` or `tune-it` mutates a skill, `garage.py checkpoint <skill>` snapshots any uncommitted local edits into their own `edit:` commit first. Inspect any skill's evolution with `garage.py history <skill>` or `git -C ~/.garage log`.
+- **Manual edits are never lost**: before `service-it` or `tune-it` mutates a skill, or `unpark-it` or `drive-it-out` deletes one, `garage.py checkpoint <skill>` snapshots any uncommitted local edits into their own `edit:` commit first. It prints a `not saved` line for each file git ignores, and `unpark-it` asks before deleting those. Inspect any skill's evolution with `garage.py history <skill>` or `git -C ~/.garage log`.
 
 ## Pinned provenance
 

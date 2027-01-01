@@ -272,6 +272,32 @@ def cmd_init(args: argparse.Namespace) -> None:
     print(f"Initialized garage at {home} ({git_note})")
 
 
+def nested_git_entries(root: Path) -> list[Path]:
+    """Every .git directory or file inside root, without following directory symlinks."""
+    found: list[Path] = []
+    for dirpath, dirnames, filenames in os.walk(root):
+        if ".git" in dirnames:
+            dirnames.remove(".git")
+            found.append(Path(dirpath) / ".git")
+        elif ".git" in filenames:
+            found.append(Path(dirpath) / ".git")
+    return sorted(found)
+
+
+def ignored_files(home: Path, target: str) -> list[str]:
+    """Paths under target that the garage's git history will not record (.DS_Store aside)."""
+    res = git_run(home, ["status", "--porcelain", "-z", "--ignored=matching", "--untracked-files=all", "--", target])
+    if res.returncode != 0:
+        raise SystemExit(f"git status failed: {res.stderr.strip() or 'unknown error'}")
+    paths = [item[3:] for item in res.stdout.split("\0") if item.startswith("!! ")]
+    return sorted(p for p in paths if Path(p).name != ".DS_Store")
+
+
+def report_ignored_files(home: Path, target: str) -> None:
+    for path in ignored_files(home, target):
+        print(f"not saved       {path} (ignored by git)")
+
+
 def check_no_nested_git_metadata(home: Path, paths: list[str] | None = None) -> None:
     skills_dir = home / "skills"
     if not skills_dir.is_dir():
@@ -282,6 +308,8 @@ def check_no_nested_git_metadata(home: Path, paths: list[str] | None = None) -> 
             candidate = home / raw
             if candidate.exists() and is_within(candidate, skills_dir):
                 roots.append(candidate)
+            elif is_within(skills_dir, candidate):
+                roots.append(skills_dir)
     else:
         roots.append(skills_dir)
 
@@ -289,12 +317,7 @@ def check_no_nested_git_metadata(home: Path, paths: list[str] | None = None) -> 
     for root in roots:
         if not root.is_dir():
             continue
-        for dirpath, dirnames, filenames in os.walk(root):
-            if ".git" in dirnames:
-                nested.append((Path(dirpath) / ".git").relative_to(home).as_posix())
-                dirnames.remove(".git")
-            if ".git" in filenames:
-                nested.append((Path(dirpath) / ".git").relative_to(home).as_posix())
+        nested.extend(p.relative_to(home).as_posix() for p in nested_git_entries(root))
     if nested:
         joined = ", ".join(sorted(nested))
         raise SystemExit(
@@ -339,6 +362,7 @@ def cmd_checkpoint(args: argparse.Namespace) -> None:
 
     target = f"skills/{args.skill}"
     check_no_nested_git_metadata(home, [target])
+    report_ignored_files(home, target)
     status = git_run(home, ["status", "--porcelain", "--untracked-files=all", "--", target])
     if status.returncode != 0:
         raise SystemExit(f"git status failed: {status.stderr.strip() or 'unknown error'}")

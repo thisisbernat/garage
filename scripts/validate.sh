@@ -318,6 +318,7 @@ EOF
     git -C "$fake_garage/skills/nested-repo" -c user.name=test -c user.email=test@local commit -q -m "init nested"
     expect_failure "$py_bin" "$GARAGE_PY" commit "should fail with nested git"
     expect_failure "$py_bin" "$GARAGE_PY" commit "should fail with nested git" --paths skills/nested-repo
+    expect_failure "$py_bin" "$GARAGE_PY" commit "should fail with nested git" --paths .
     expect_failure "$py_bin" "$GARAGE_PY" checkpoint nested-repo
     rm -rf "$fake_garage/skills/nested-repo/.git"
     "$py_bin" "$GARAGE_PY" commit "park: nested-repo (authored)" >/dev/null
@@ -329,6 +330,16 @@ EOF
     "$py_bin" "$GARAGE_PY" checkpoint nested-repo >/dev/null
     git -C "$fake_garage" ls-tree -r --name-only HEAD -- skills/nested-repo | grep -q "^skills/nested-repo/notes.md$"
     git -C "$fake_garage" config --unset status.showUntrackedFiles
+
+    # Checkpoint must name the files git ignores, since a delete would lose them
+    [ -z "$("$py_bin" "$GARAGE_PY" checkpoint nested-repo)" ]
+    echo "*.log" > "$fake_garage/skills/nested-repo/.gitignore"
+    echo "precious" > "$fake_garage/skills/nested-repo/run.log"
+    touch "$fake_garage/skills/nested-repo/.DS_Store"
+    cp_out="$("$py_bin" "$GARAGE_PY" checkpoint nested-repo)"
+    grep -q "^not saved  *skills/nested-repo/run.log " <<<"$cp_out"
+    expect_failure grep -q "DS_Store" <<<"$cp_out"
+    grep -q "^not saved  *skills/nested-repo/run.log " <<<"$("$py_bin" "$GARAGE_PY" checkpoint nested-repo)"
 
     # Checkpoint must exit non-zero if git status fails (e.g. corrupt index)
     broken_garage="$tmp_dir/broken-garage"

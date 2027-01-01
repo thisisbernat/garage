@@ -59,7 +59,7 @@ Run `tune-it` (`<this-skill-base-dir>/../tune-it/SKILL.md`) with `--detect` for 
 
 ## 3. Write the driven-out copy
 
-If `<destination-dir>/<final-name>` is a garage symlink for `<skill>`, unwire that symlink first (`python3 "$GARAGE_PY" unwire "<skill>" --path "<destination-dir>/<final-name>"`).
+If `<destination-dir>/<final-name>` is a garage symlink for `<skill>`, unwire that symlink first (`python3 "$GARAGE_PY" unwire "<skill>" --path "<destination-dir>/<final-name>"`). `unwire` only removes links recorded in this machine's `wiring.json`, so check the path again: if the symlink is still there, remove it with `rm "<destination-dir>/<final-name>"` (no trailing slash). Copying through it would write into `$GARAGE` itself, and step 5 would then delete the only copy.
 
 1. Copy the bundle whole into `<destination-dir>/<final-name>`:
    ```sh
@@ -102,6 +102,10 @@ If the user cancels here, note that deleting `<destination-dir>/<final-name>` cl
    ```
    Set `state` to `"forked"` on any third-party parked caller (or `sharedFiles` record) whose files were rewritten; keep `"authored"` callers as `"authored"`.
 2. Unless the user chose to keep the parked copy for a remaining caller:
+   - Save any uncommitted edits to `$GARAGE`'s git history, since the driven-out copy may have been adapted. If this exits non-zero, stop and report the error, leaving the parked copy and its symlinks in place:
+     ```sh
+     python3 "$GARAGE_PY" checkpoint "<skill>"
+     ```
    - Unwire all remaining symlinks for `<skill>`:
      ```sh
      python3 "$GARAGE_PY" unwire "<skill>" --all

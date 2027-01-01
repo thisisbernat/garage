@@ -46,7 +46,18 @@ Show a concise summary before making changes:
 
 Ask the user to confirm (using your question tool if available, or directly in chat). On no, stop without changing anything.
 
-## 4. Unwire symlinks
+## 4. Checkpoint, then unwire symlinks
+
+Unless running `--unwire-only`, save any uncommitted edits to `$GARAGE`'s git history first, while nothing has been removed yet:
+
+```sh
+python3 "$GARAGE_PY" checkpoint "<skill>"
+```
+
+- If it exits non-zero, stop here and report the error: the skill stays parked and wired.
+- If it prints `not saved` lines, git ignores those files, so no history holds them. List them and continue only if the user agrees to lose them or has copied them elsewhere.
+
+Then unlink:
 
 - To remove a single link (`--unwire-only` with a specific path):
   ```sh
@@ -63,24 +74,20 @@ If `--unwire-only`, stop here and jump to step 6.
 
 ## 5. Remove the garage copy and clean up unused assets
 
-1. **Checkpoint uncommitted edits** (so any recent manual edits to `<skill>` are preserved in `$GARAGE`'s git history before removal; stop without deleting anything if this command exits non-zero):
-   ```sh
-   python3 "$GARAGE_PY" checkpoint "<skill>"
-   ```
-2. Delete the parked bundle inside `$GARAGE`:
+1. Delete the parked bundle inside `$GARAGE`:
    ```sh
    rm -rf "$GARAGE/skills/<skill>"
    ```
-3. Remove the entry from `$GARAGE/provenance.json`:
+2. Remove the entry from `$GARAGE/provenance.json`:
    ```sh
    python3 "$GARAGE_PY" provenance-delete "<skill>"
    ```
-4. **Prune unused license**: If the entry carried `licensePath`, check whether any remaining entry in `$GARAGE/provenance.json` still references the same `licensePath`. If none does, delete `$GARAGE/licenses/<licensePath>` and prune any empty parent directories under `$GARAGE/licenses/`.
-5. **Prune unused shared directory**: If the skill belonged to a `sharedFiles` group under its `url`, check whether any remaining parked skill with that `url` still reaches that shared directory (via `python3 "$GARAGE_PY" shared-files`). If none does, remove the shared directory `$GARAGE/<shared-dir>` and delete the shared record:
+3. **Prune unused license**: If the entry carried `licensePath`, check whether any remaining entry in `$GARAGE/provenance.json` still references the same `licensePath`. If none does, delete `$GARAGE/licenses/<licensePath>` and prune any empty parent directories under `$GARAGE/licenses/`.
+4. **Prune unused shared directory**: If the skill belonged to a `sharedFiles` group under its `url`, check whether any remaining parked skill with that `url` still reaches that shared directory (via `python3 "$GARAGE_PY" shared-files`). If none does, remove the shared directory `$GARAGE/<shared-dir>` and delete the shared record:
    ```sh
    python3 "$GARAGE_PY" provenance-delete-shared "<url>"
    ```
-6. **Git checkpoint**: Record the removal in `$GARAGE` (note: if the user ever wants it back, it remains recoverable from `git -C "$GARAGE" log`):
+5. **Git checkpoint**: Record the removal in `$GARAGE` (note: if the user ever wants it back, everything but the `not saved` files remains recoverable from `git -C "$GARAGE" log`):
    ```sh
    python3 "$GARAGE_PY" commit "unpark: <skill>"
    ```

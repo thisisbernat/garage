@@ -35,7 +35,7 @@ The portable, git-tracked record in `$GARAGE/provenance.json` storing each parke
 _Avoid_: manifest, lockfile, metadata file
 
 **Checkpoint**:
-A git commit in the garage repository that records a workflow action (`park:`, `service:`, `tune:`, `rebadge:`, `unpark:`, `drive-out:`) or snapshots uncommitted local tweaks (`edit:`) via `garage.py checkpoint` before `service-it` or `tune-it` mutates a skill. Keeping raw upstream snapshots and local adaptations in separate commits makes diffs and reverts clean.
+A git commit in the garage repository that records a workflow action (`park:`, `service:`, `tune:`, `rebadge:`, `unpark:`, `drive-out:`) or snapshots uncommitted local tweaks (`edit:`) via `garage.py checkpoint` before `service-it` or `tune-it` mutates a skill, or `unpark-it` or `drive-it-out` deletes one. Keeping raw upstream snapshots and local adaptations in separate commits makes diffs and reverts clean.
 _Avoid_: backup commit, autosave, snapshot
 
 ### Parked skills & provenance
