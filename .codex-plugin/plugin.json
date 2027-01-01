@@ -12,7 +12,7 @@
   "interface": {
     "displayName": "Garage",
     "shortDescription": "Park, wire, service, tune, and drive out agent skills",
-    "longDescription": "Keep third-party and locally authored agent skills in one local garage (~/.garage) with pinned commits, licenses, and symlink wiring across Claude Code, Codex, Antigravity, and OpenCode.",
+    "longDescription": "Keep third-party agent skills, with their pinned commits and licenses, and your own authored skills in one local garage (~/.garage), wired by symlink across Claude Code, Codex, Antigravity, and OpenCode.",
     "developerName": "Bernat Escarrà",
     "category": "Engineering",
     "capabilities": [
