@@ -323,6 +323,16 @@ run_prune_record_tests() {
       garage checkpoint alpha >/dev/null
     done
 
+    # init --no-git adds the entry but never commits
+    printf 'wiring.json\n.DS_Store\n*.tmp.*\n' > "$fake_garage/.gitignore"
+    git -C "$fake_garage" -c user.name=t -c user.email=t@t commit -qm "old .gitignore" -- .gitignore
+    local head
+    head="$(git -C "$fake_garage" rev-parse HEAD)"
+    garage init --no-git >/dev/null
+    grep -q "^pruned.json$" "$fake_garage/.gitignore"
+    [ "$(git -C "$fake_garage" rev-parse HEAD)" = "$head" ]
+    garage commit "update .gitignore" >/dev/null
+
     # An edit of the user's to .gitignore is left for them to commit
     printf 'wiring.json\n' > "$fake_garage/.gitignore"
     garage init >/dev/null
@@ -357,18 +367,23 @@ run_prune_record_tests() {
     if grep -q "alpha" "$fake_garage/pruned.json"; then exit 1; fi
     rm "$fake_home/.claude/skills/alpha"
 
-    # An unwire that fails midway records what it removed, so a later prune can't claim it
+    # An unwire that fails midway records what it removed, so a later prune can't claim it,
+    # and keeps the link whose exclude entry it couldn't remove, so a retry clears both
+    garage wire alpha --scope user --harness claude >/dev/null
     garage wire alpha --scope project --harness claude,codex --project "$fake_project" --exclude >/dev/null
     cp "$exclude" "$tmp_dir/exclude"
     printf '\377\n' >> "$exclude"
     if garage unwire alpha --all >/dev/null 2>&1; then exit 1; fi
-    [ ! -L "$fake_project/.claude/skills/alpha" ]
-    [ -L "$fake_project/.agents/skills/alpha" ]
+    [ ! -L "$fake_home/.claude/skills/alpha" ]
+    [ -L "$fake_project/.claude/skills/alpha" ]
     cp "$tmp_dir/exclude" "$exclude"
     garage unwire alpha --prune >/dev/null
     if grep -q "alpha" "$fake_garage/pruned.json"; then exit 1; fi
-    garage wires alpha | grep -q "ok .*\.agents/skills/alpha"
+    [ "$(garage wires alpha | grep -c " ok ")" = 2 ]
     garage unwire alpha --all >/dev/null
+    [ ! -L "$fake_project/.claude/skills/alpha" ]
+    [ ! -L "$fake_project/.agents/skills/alpha" ]
+    if grep -q "alpha" "$exclude"; then exit 1; fi
 
     # A rebadge onto an occupied path changes nothing, so a later prune can't claim the moved links
     garage wire alpha --scope user --harness claude,codex >/dev/null

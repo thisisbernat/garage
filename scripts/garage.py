@@ -278,17 +278,17 @@ def ensure_garage_gitignore(home: Path) -> None:
         gi.write_text("\n".join(existing) + "\n", encoding="utf-8")
 
 
-def upgrade_garage_gitignore(home: Path) -> None:
+def upgrade_garage_gitignore(home: Path, commit: bool = True) -> None:
     """Add the entries an older garage lacks, and commit them so its working tree stays clean.
 
-    They are left for the next commit to carry when .gitignore already has
-    uncommitted changes or git refuses.
+    They are left for the next commit to carry when commit is False, .gitignore
+    already has uncommitted changes, or git refuses.
     """
     gi = home / ".gitignore"
     existing = gi.read_text(encoding="utf-8").splitlines() if gi.is_file() else []
     if all(entry in existing for entry in GARAGE_GITIGNORE_ENTRIES):
         return
-    commit = is_git_repo(home) and git_run(home, ["rev-parse", "--verify", "HEAD"]).returncode == 0
+    commit = commit and is_git_repo(home) and git_run(home, ["rev-parse", "--verify", "HEAD"]).returncode == 0
     if commit:
         status = git_run(home, ["status", "--porcelain", "--", ".gitignore"])
         commit = status.returncode == 0 and not status.stdout.strip()
@@ -332,7 +332,7 @@ def cmd_init(args: argparse.Namespace) -> None:
         write_provenance({})
     if not wiring_path().is_file():
         write_wiring({})
-    upgrade_garage_gitignore(home)
+    upgrade_garage_gitignore(home, commit=not args.no_git)
 
     git_note = "git disabled"
     if not args.no_git:
@@ -896,6 +896,11 @@ def cmd_unwire(args: argparse.Namespace) -> None:
 
             if not all_flag and str(abs_w) != target_abs:
                 continue
+            # First, since it can fail: the link and its record then stay for a retry to find
+            if w.get("scope") == "project":
+                pm = proj_pat.match(str(abs_w))
+                if pm and remove_git_exclude(Path(pm.group(1)), pm.group(2)):
+                    print(f"unexcluded      {pm.group(2)} (from .git/info/exclude)")
             if abs_w.is_symlink():
                 cur = os.readlink(abs_w)
                 # Since a prune, the path may hold a link of the user's to another skill of this name
@@ -909,11 +914,6 @@ def cmd_unwire(args: argparse.Namespace) -> None:
             else:
                 print(f"missing         {contract_tilde(abs_w)} (dropped from record)")
             unwired.add(str(abs_w))
-
-            if w.get("scope") == "project":
-                pm = proj_pat.match(str(abs_w))
-                if pm and remove_git_exclude(Path(pm.group(1)), pm.group(2)):
-                    print(f"unexcluded      {pm.group(2)} (from .git/info/exclude)")
     finally:
         # Also after a failure, or a later prune would claim the links unwired before it
         all_wiring[args.skill] = [w for w in wires if str(expand_tilde(w["path"])) not in pruned | unwired]
