@@ -938,6 +938,13 @@ EOF
     [ "$(git -C "$fake_garage" rev-parse HEAD)" = "$nested_head" ]
     # while a commit of other paths still goes through
     "$py_bin" "$GARAGE_PY" commit "park: my-skill (authored)" --path skills/my-skill --path provenance.json >/dev/null
+    # including the deletion of another skill, whose path no longer exists
+    mkdir -p "$fake_garage/skills/short-lived"
+    echo "Body." > "$fake_garage/skills/short-lived/SKILL.md"
+    "$py_bin" "$GARAGE_PY" commit "park: short-lived (authored)" --paths skills/short-lived >/dev/null
+    rm -rf "$fake_garage/skills/short-lived"
+    "$py_bin" "$GARAGE_PY" commit "unpark: short-lived" --paths skills/short-lived >/dev/null
+    [ -z "$(git -C "$fake_garage" ls-tree -r --name-only HEAD -- skills/short-lived)" ]
     rm -rf "$fake_garage/skills/nested-repo/.git"
     "$py_bin" "$GARAGE_PY" commit "park: nested-repo (authored)" >/dev/null
     git -C "$fake_garage" ls-tree -r --name-only HEAD -- skills/nested-repo | grep -q "^skills/nested-repo/SKILL.md$"

@@ -557,8 +557,8 @@ def check_no_nested_git_metadata(
     if paths or pathspecs:
         for raw in [*(paths or []), *(pathspecs or [])]:
             candidate = home / raw
-            if not candidate.exists() and raw in (pathspecs or []):
-                # A glob or pathspec magic can match any skill
+            if not candidate.exists() and raw in (pathspecs or []) and (raw.startswith(":") or set(raw) & set("*?[\\")):
+                # A glob or pathspec magic can match any skill; a plain missing path is a deletion
                 roots.append(skills_dir)
                 continue
             if candidate.exists() and is_within(candidate, skills_dir):
