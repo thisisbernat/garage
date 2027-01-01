@@ -360,6 +360,23 @@ HOOK
       fi
     )
 
+    # The same move when $HOME is a symlink to the project must update the record, not add a second one
+    ln -s "$home_git" "$tmp_dir/home-link"
+    (
+      export HOME="$tmp_dir/home-link"
+      "$py_bin" "$GARAGE_PY" wire beta --scope project --harness claude --project "$home_git" --exclude >/dev/null
+      "$py_bin" "$GARAGE_PY" wire beta --scope user --harness claude >/dev/null
+      [ "$("$py_bin" "$GARAGE_PY" wires beta | grep -c .)" = "1" ]
+      "$py_bin" "$GARAGE_PY" wires beta | grep -q "user .*ok"
+      "$py_bin" "$GARAGE_PY" unwire beta --path "$home_git/.claude/skills/beta" >/dev/null
+      [ ! -L "$home_git/.claude/skills/beta" ]
+      "$py_bin" "$GARAGE_PY" wires beta | grep -q "not wired anywhere"
+      if grep -q "^\.claude/skills/beta$" "$home_git/.git/info/exclude"; then
+        echo "Expected .claude/skills/beta to be removed from .git/info/exclude" >&2
+        exit 1
+      fi
+    )
+
     # Test validate-skill, sidecars, and skill-state
     "$py_bin" "$GARAGE_PY" validate-skill alpha >/dev/null
 

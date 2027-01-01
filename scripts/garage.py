@@ -764,6 +764,15 @@ def wire_targets_for(skill: str, scope: str, harnesses: list[str], project_dir: 
     return targets
 
 
+def wire_location(path: Path) -> tuple[str, str, str]:
+    """Identify where a link sits, whether or not its path goes through a symlinked $HOME.
+
+    The harness directory stays in the key because one harness's skills directory
+    may link to another's, and each of them keeps its own record.
+    """
+    return os.path.realpath(path.parent), "/".join(path.parent.parts[-2:]), path.name
+
+
 def wire_status(skill: str, wire_entry: dict[str, Any]) -> tuple[str, str | None]:
     expected = str(garage_home() / "skills" / skill)
     abs_w = expand_tilde(wire_entry["path"])
@@ -839,7 +848,7 @@ def cmd_wire(args: argparse.Namespace) -> None:
 
     all_wiring = read_wiring()
     wires = all_wiring.setdefault(args.skill, [])
-    existing = {str(expand_tilde(w["path"])) for w in wires}
+    existing = {wire_location(expand_tilde(w["path"])) for w in wires}
     proj_pat = re.compile(rf"^(.+?)/(\.(?:claude|agents|opencode)/skills/{re.escape(args.skill)})$")
 
     for dest in targets:
@@ -866,21 +875,21 @@ def cmd_wire(args: argparse.Namespace) -> None:
                 print(f"excluded        {rel} (in .git/info/exclude)")
 
         record_path = contract_tilde(dest) if args.scope == "user" else str(dest)
-        if str(dest) not in existing:
+        if wire_location(dest) not in existing:
             entry: dict[str, Any] = {"scope": args.scope, "path": record_path}
             if excluded:
                 entry["excluded"] = True
             wires.append(entry)
-            existing.add(str(dest))
+            existing.add(wire_location(dest))
         else:
             # Update existing record's scope when a shared location (e.g. $HOME project) changes scope,
             # preserving exclude cleanup ownership across the scope change.
             for w in wires:
-                if str(expand_tilde(w["path"])) == str(dest):
+                if wire_location(expand_tilde(w["path"])) == wire_location(dest):
                     prev_scope = w.get("scope")
                     was_excluded = bool(w.get("excluded"))
                     if not was_excluded and prev_scope == "project":
-                        pm = proj_pat.match(str(dest))
+                        pm = proj_pat.match(str(expand_tilde(w["path"])))
                         if pm and has_git_exclude(Path(pm.group(1)), pm.group(2)):
                             was_excluded = True
                     w["scope"] = args.scope
@@ -899,7 +908,7 @@ def cmd_unwire(args: argparse.Namespace) -> None:
     all_wiring = read_wiring()
     wires = all_wiring.get(args.skill, [])
 
-    target_abs = str(expand_tilde(args.path)) if args.path else None
+    target = wire_location(expand_tilde(args.path)) if args.path else None
     remaining = []
     proj_pat = re.compile(rf"^(.+?)/(\.(?:claude|agents|opencode)/skills/{re.escape(args.skill)})$")
 
@@ -915,7 +924,7 @@ def cmd_unwire(args: argparse.Namespace) -> None:
             remaining.append(w)
             continue
 
-        want = all_flag or (target_abs is not None and str(abs_w) == target_abs)
+        want = all_flag or wire_location(abs_w) == target
         if not want:
             remaining.append(w)
             continue
