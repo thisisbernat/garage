@@ -278,21 +278,22 @@ HOOK
     "$py_bin" "$GARAGE_PY" commit "cleanup: bracket filename" >/dev/null
 
     # A failed index refresh must name the commit and say how to recover
-    printf '#!/bin/sh\n: > "$(git rev-parse --git-dir)/index.lock"\n' > "$fake_garage/.git/hooks/post-commit"
+    printf '#!/bin/sh\ngit config core.bare true\n' > "$fake_garage/.git/hooks/post-commit"
     chmod +x "$fake_garage/.git/hooks/post-commit"
     cp "$fake_garage/skills/alpha/SKILL.md" "$tmp_dir/alpha-before.md"
-    echo "lock tweak" >> "$fake_garage/skills/alpha/SKILL.md"
-    local lock_out
-    if lock_out="$("$py_bin" "$GARAGE_PY" checkpoint alpha 2>&1)"; then
-      echo "Expected checkpoint to report the locked index" >&2
+    echo "refresh tweak" >> "$fake_garage/skills/alpha/SKILL.md"
+    local refresh_out
+    if refresh_out="$("$py_bin" "$GARAGE_PY" checkpoint alpha 2>&1)"; then
+      echo "Expected checkpoint to report the failed index refresh" >&2
       exit 1
     fi
-    echo "$lock_out" | grep -q "^Committed $(git -C "$fake_garage" rev-parse --short HEAD), but"
-    rm "$fake_garage/.git/hooks/post-commit" "$fake_garage/.git/index.lock"
-    eval "${lock_out##*then run: }"
+    echo "$refresh_out" | grep -q "^Committed $(git -C "$fake_garage" rev-parse --short HEAD), but"
+    rm "$fake_garage/.git/hooks/post-commit"
+    git -C "$fake_garage" config core.bare false
+    eval "${refresh_out##*then run: }"
     [ -z "$(git -C "$fake_garage" status --porcelain)" ]
     cp "$tmp_dir/alpha-before.md" "$fake_garage/skills/alpha/SKILL.md"
-    "$py_bin" "$GARAGE_PY" commit "cleanup: lock tweak" >/dev/null
+    "$py_bin" "$GARAGE_PY" commit "cleanup: refresh tweak" >/dev/null
 
     # A scoped commit during a merge would conclude it without the other side's changes
     local merge_garage="$tmp_dir/merge-garage"
@@ -755,6 +756,95 @@ PY
   echo "  ok: smoke tests passed ($label)"
 }
 
+run_scoped_commit_tests() {
+  local py_bin="$1"
+  local label="$2"
+  local tmp_dir
+  tmp_dir="$(cd "$(mktemp -d)" && pwd -P)"
+
+  (
+    export HOME="$tmp_dir/home"
+    export GARAGE_HOME="$tmp_dir/garage"
+    mkdir -p "$HOME"
+    garage() { "$py_bin" "$GARAGE_PY" "$@"; }
+    git_g() { git -C "$GARAGE_HOME" "$@"; }
+    committed() { git_g show --name-status --format= HEAD; }
+
+    garage init >/dev/null
+    for name in alpha beta; do
+      mkdir -p "$GARAGE_HOME/skills/$name"
+      echo "$name" > "$GARAGE_HOME/skills/$name/SKILL.md"
+    done
+    echo "tracked" > "$GARAGE_HOME/skills/alpha/old.tmp.1"
+    git_g add -f skills/alpha/old.tmp.1
+    garage commit "park: alpha and beta" >/dev/null
+
+    # A file staged despite .gitignore is committed, alone or named, and others stay ignored
+    echo "draft" > "$GARAGE_HOME/skills/alpha/draft.tmp.1"
+    echo "draft" > "$GARAGE_HOME/skills/alpha/nöte.tmp.2"
+    echo "junk" > "$GARAGE_HOME/skills/alpha/junk.tmp.3"
+    echo "other" > "$GARAGE_HOME/skills/beta/other.tmp.4"
+    git_g add -f skills/alpha/draft.tmp.1 skills/beta/other.tmp.4
+    garage checkpoint alpha >/dev/null
+    [ "$(committed)" = $'A\tskills/alpha/draft.tmp.1' ]
+    git_g add -f "skills/alpha/nöte.tmp.2"
+    garage commit "edit: note" --path "skills/alpha/nöte.tmp.2" >/dev/null
+    [ "$(git_g -c core.quotePath=false show --name-only --format= HEAD)" = "skills/alpha/nöte.tmp.2" ]
+    # and one untracked with `git rm --cached` is removed, leaving the file
+    git_g rm -q --cached skills/alpha/old.tmp.1
+    garage checkpoint alpha >/dev/null
+    [ "$(committed)" = $'D\tskills/alpha/old.tmp.1' ]
+    [ -f "$GARAGE_HOME/skills/alpha/old.tmp.1" ]
+    # A staged deletion of a file that is gone commits too
+    git_g rm -q skills/alpha/draft.tmp.1
+    garage commit "edit: drop draft" --path skills/alpha/draft.tmp.1 >/dev/null
+    [ "$(committed)" = $'D\tskills/alpha/draft.tmp.1' ]
+    [ "$(git_g status --porcelain)" = "A  skills/beta/other.tmp.4" ]
+    garage checkpoint beta >/dev/null
+
+    # While a scoped commit is being built, neither another one nor a `git add` can get in between
+    echo "alpha edit" >> "$GARAGE_HOME/skills/alpha/SKILL.md"
+    echo "beta edit" >> "$GARAGE_HOME/skills/beta/SKILL.md"
+    "$py_bin" - "$GARAGE_PY" <<'PY'
+import importlib.util, subprocess, sys
+
+spec = importlib.util.spec_from_file_location("garage", sys.argv[1])
+garage = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(garage)
+
+home = garage.garage_home()
+orig_identity, rivals = garage._git_identity_args, []
+
+def rival_then_identity(directory):
+    rivals.append(subprocess.run([sys.executable, sys.argv[1], "checkpoint", "beta"], capture_output=True, text=True))
+    rivals.append(subprocess.run(["git", "-C", str(home), "add", "skills/alpha"], capture_output=True, text=True))
+    return orig_identity(directory)
+
+garage._git_identity_args = rival_then_identity
+assert garage.git_commit_scoped_paths(home, "edit: alpha", ["skills/alpha"])
+assert [r.returncode != 0 for r in rivals] == [True, True], rivals
+assert "Nothing was committed: another git process" in rivals[0].stderr, rivals[0].stderr
+PY
+    [ "$(committed)" = $'M\tskills/alpha/SKILL.md' ]
+    [ "$(git_g status --porcelain)" = " M skills/beta/SKILL.md" ]
+    garage checkpoint beta >/dev/null
+    [ "$(committed)" = $'M\tskills/beta/SKILL.md' ]
+
+    # Success, a refusal by a hook, and nothing to commit all release the lock and clean up
+    printf '#!/bin/sh\nexit 1\n' > "$GARAGE_HOME/.git/hooks/pre-commit"
+    chmod +x "$GARAGE_HOME/.git/hooks/pre-commit"
+    echo "more" >> "$GARAGE_HOME/skills/alpha/SKILL.md"
+    if garage checkpoint alpha >/dev/null 2>&1; then exit 1; fi
+    rm "$GARAGE_HOME/.git/hooks/pre-commit"
+    garage checkpoint alpha >/dev/null
+    garage commit "nothing" --path skills/alpha | grep -q "Nothing to commit"
+    [ -z "$(find "$GARAGE_HOME/.git" -maxdepth 1 \( -name 'index.lock' -o -name 'garage-index-*' \))" ]
+    [ -z "$(git_g status --porcelain)" ]
+  )
+  rm -rf "$tmp_dir"
+  echo "  ok: scoped commit tests passed ($label)"
+}
+
 run_prune_record_tests() {
   local py_bin="$1"
   local label="$2"
@@ -945,9 +1035,11 @@ run_prune_record_tests() {
 echo "==> Running isolated smoke tests for scripts/garage.py"
 run_smoke_tests python3 "$(python3 --version)"
 run_prune_record_tests python3 "$(python3 --version)"
+run_scoped_commit_tests python3 "$(python3 --version)"
 if [ -x /usr/bin/python3 ] && [ "$(command -v python3)" != "/usr/bin/python3" ]; then
   run_smoke_tests /usr/bin/python3 "$(/usr/bin/python3 --version)"
   run_prune_record_tests /usr/bin/python3 "$(/usr/bin/python3 --version)"
+  run_scoped_commit_tests /usr/bin/python3 "$(/usr/bin/python3 --version)"
 fi
 
 echo "==> Testing the forge marker sweep documented for tune-it"

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import os
 import re
@@ -13,7 +14,7 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any, Iterable, Iterator
 
 FIELD_ORDER = {
     "url": 1,
@@ -278,6 +279,14 @@ def git_run(
     )
 
 
+def git_bytes(directory: Path, args: list[str], env: dict[str, str] | None = None, stdin: bytes = b"") -> bytes:
+    """Run a git command whose input or output holds file names, which need not be valid text."""
+    res = subprocess.run(["git", "-C", str(directory), *args], input=stdin, capture_output=True, env=env)
+    if res.returncode != 0:
+        raise SystemExit(f"git {args[0]} failed: {res.stderr.decode(errors='replace').strip()}")
+    return res.stdout
+
+
 def _git_identity_args(directory: Path) -> list[str]:
     name_res = git_run(directory, ["config", "--get", "user.name"])
     email_res = git_run(directory, ["config", "--get", "user.email"])
@@ -311,6 +320,53 @@ def refuse_commit_mid_operation(directory: Path) -> None:
         raise SystemExit(f"Cannot commit only some paths with unresolved git conflicts: resolve them in {directory} first")
 
 
+@contextlib.contextmanager
+def locked_index(directory: Path) -> Iterator[Path]:
+    """Hold git's own index.lock, and yield the path of the index it protects.
+
+    `git commit -- <path>` holds it the same way: until it is released, no other
+    `git add`, `git commit`, or garage commit can change the index or build on
+    the same HEAD.
+    """
+    res = git_run(directory, ["rev-parse", "--git-path", "index"])
+    if res.returncode != 0 or not res.stdout.strip():
+        raise SystemExit(f"git rev-parse --git-path index failed: {res.stderr.strip()}")
+    index = directory / res.stdout.strip()
+    lock = Path(f"{index}.lock")
+    try:
+        os.close(os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o666))
+    except FileExistsError:
+        raise SystemExit(
+            f"Nothing was committed: another git process is using {directory}. Try again once it finishes, "
+            f"or delete {lock} if none is running"
+        )
+    except OSError as exc:
+        raise SystemExit(f"Nothing was committed: cannot lock the git index: {exc}")
+    try:
+        yield index
+    finally:
+        lock.unlink(missing_ok=True)
+
+
+def seed_staged_entries(directory: Path, paths: list[str], env: dict[str, str]) -> set[bytes]:
+    """Copy what the real index holds for `paths` into the one `env` names, and return the file names.
+
+    A file staged despite .gitignore is only tracked there, and `git add -A` would skip it.
+    """
+    entries = git_bytes(directory, ["ls-files", "--stage", "-z", "--", *paths])
+    git_bytes(directory, ["update-index", "-z", "--index-info"], env, entries)
+    return {entry.split(b"\t", 1)[1] for entry in entries.split(b"\0") if entry}
+
+
+def drop_unstaged_ignored(directory: Path, paths: list[str], staged: set[bytes], env: dict[str, str]) -> None:
+    """Drop ignored files the user has untracked with `git rm --cached` from the index `env` names."""
+    ignored = git_bytes(
+        directory, ["ls-files", "--cached", "--ignored", "--exclude-standard", "-z", "--", *paths], env
+    )
+    gone = [name for name in ignored.split(b"\0") if name and name not in staged]
+    git_bytes(directory, ["update-index", "--force-remove", "-z", "--stdin"], env, b"".join(n + b"\0" for n in gone))
+
+
 def git_commit_scoped_paths(directory: Path, message: str, paths: list[str]) -> str | None:
     """Atomically stage and commit only `paths` using an isolated temporary index.
 
@@ -319,31 +375,24 @@ def git_commit_scoped_paths(directory: Path, message: str, paths: list[str]) -> 
     staged entries in the repository's real index untouched. Returns the short
     commit SHA, or None if `paths` have no changes relative to HEAD.
     """
-    refuse_commit_mid_operation(directory)
-    head_res = git_run(directory, ["rev-parse", "--verify", "HEAD"])
-    has_head = head_res.returncode == 0
-    head_sha = head_res.stdout.strip() if has_head else ""
+    with locked_index(directory) as index, tempfile.TemporaryDirectory(
+        prefix="garage-index-", dir=str(index.parent)
+    ) as tmp:
+        refuse_commit_mid_operation(directory)
+        head_res = git_run(directory, ["rev-parse", "--verify", "HEAD"])
+        has_head = head_res.returncode == 0
+        head_sha = head_res.stdout.strip() if has_head else ""
 
-    git_dir_res = git_run(directory, ["rev-parse", "--git-dir"])
-    if git_dir_res.returncode != 0 or not git_dir_res.stdout.strip():
-        raise SystemExit(f"git rev-parse --git-dir failed: {git_dir_res.stderr.strip()}")
-    git_dir = Path(git_dir_res.stdout.strip())
-    if not git_dir.is_absolute():
-        git_dir = (directory / git_dir).resolve()
-
-    fd, tmp_index_path = tempfile.mkstemp(prefix="garage-index-", dir=str(git_dir))
-    os.close(fd)
-    os.unlink(tmp_index_path)
-    scoped_env = os.environ.copy()
-    scoped_env["GIT_INDEX_FILE"] = tmp_index_path
-    try:
+        scoped_env = {**os.environ, "GIT_INDEX_FILE": str(Path(tmp) / "scoped")}
         if has_head:
             rt = git_run(directory, ["read-tree", head_sha], env=scoped_env)
             if rt.returncode != 0:
                 raise SystemExit(f"git read-tree failed: {rt.stderr.strip()}")
+        staged = seed_staged_entries(directory, paths, scoped_env)
         add_res = git_run(directory, ["add", "-A", "--", *paths], env=scoped_env)
         if add_res.returncode != 0:
             raise SystemExit(f"git add failed: {add_res.stderr.strip()}")
+        drop_unstaged_ignored(directory, paths, staged, scoped_env)
         diff_args = ["diff", "--cached", "--quiet", head_sha] if has_head else ["diff", "--cached", "--quiet"]
         diff_res = git_run(directory, diff_args, env=scoped_env)
         if diff_res.returncode == 0:
@@ -354,18 +403,28 @@ def git_commit_scoped_paths(directory: Path, message: str, paths: list[str]) -> 
             err = (res.stderr or res.stdout).strip()
             raise SystemExit(f"git commit failed: {err}")
         new_sha = git_run(directory, ["rev-parse", "--short", "HEAD"]).stdout.strip()
+
         # Refresh only the committed paths in the real index without disturbing other staged files
-        rst = git_run(directory, ["reset", "-q", "HEAD", "--", *paths])
-        if rst.returncode != 0:
+        refreshed = Path(tmp) / "refreshed"
+        try:
+            if index.exists():
+                # With its timestamp, which git needs to notice files edited in the second it was written
+                shutil.copy2(index, refreshed)
+            rst = git_run(
+                directory, ["reset", "-q", "HEAD", "--", *paths], env={**os.environ, "GIT_INDEX_FILE": str(refreshed)}
+            )
+            failure = None if rst.returncode == 0 else rst.stderr.strip()
+            if failure is None:
+                os.replace(refreshed, index)
+        except OSError as exc:
+            failure = str(exc)
+        if failure is not None:
             recovery = shlex.join(["git", "-C", str(directory), "reset", "-q", "HEAD", "--", *paths])
             raise SystemExit(
-                f"Committed {new_sha}, but the index could not be refreshed: {rst.stderr.strip()}\n"
+                f"Committed {new_sha}, but the index could not be refreshed: {failure}\n"
                 f"The index still holds the old version of those paths. Fix the cause, then run: {recovery}"
             )
         return new_sha
-    finally:
-        if os.path.exists(tmp_index_path):
-            os.unlink(tmp_index_path)
 
 
 def ensure_garage_gitignore(home: Path) -> None:
