@@ -279,10 +279,67 @@ PY
   echo "  ok: smoke tests passed ($label)"
 }
 
+run_prune_record_tests() {
+  local py_bin="$1"
+  local label="$2"
+  local tmp_dir
+  tmp_dir="$(cd "$(mktemp -d)" && pwd -P)"
+
+  local fake_home="$tmp_dir/home"
+  local fake_garage="$tmp_dir/garage"
+  local fake_project="$tmp_dir/project"
+  mkdir -p "$fake_home" "$fake_project"
+  git -C "$fake_project" init -q
+
+  (
+    export HOME="$fake_home"
+    export GARAGE_HOME="$fake_garage"
+    local exclude="$fake_project/.git/info/exclude"
+    garage() { "$py_bin" "$GARAGE_PY" "$@"; }
+
+    garage init >/dev/null
+    mkdir -p "$fake_garage/skills/alpha"
+    echo "alpha" > "$fake_garage/skills/alpha/SKILL.md"
+    echo '{}' | garage provenance-set alpha
+    garage commit "park: alpha" >/dev/null
+
+    # A garage from before pruned.json ignores it from its first prune or init,
+    # and commits that so the working tree stays clean
+    for upgrade in prune init; do
+      rm -f "$fake_garage/pruned.json"
+      printf 'wiring.json\n.DS_Store\n*.tmp.*\n' > "$fake_garage/.gitignore"
+      git -C "$fake_garage" -c user.name=t -c user.email=t@t commit -qm "old .gitignore" -- .gitignore
+      echo "pending" >> "$fake_garage/skills/alpha/SKILL.md"
+      if [ "$upgrade" = prune ]; then
+        garage wire alpha --scope user --harness claude >/dev/null
+        rm "$fake_home/.claude/skills/alpha"
+        garage unwire alpha --prune >/dev/null
+        [ -f "$fake_garage/pruned.json" ]
+      else
+        garage init >/dev/null
+      fi
+      git -C "$fake_garage" check-ignore -q pruned.json
+      [ "$(git -C "$fake_garage" status --porcelain)" = " M skills/alpha/SKILL.md" ]
+      garage checkpoint alpha >/dev/null
+    done
+
+    # An edit of the user's to .gitignore is left for them to commit
+    printf 'wiring.json\n' > "$fake_garage/.gitignore"
+    garage init >/dev/null
+    grep -q "^pruned.json$" "$fake_garage/.gitignore"
+    [ "$(git -C "$fake_garage" status --porcelain)" = " M .gitignore" ]
+    garage commit "edit: .gitignore" >/dev/null
+  )
+  rm -rf "$tmp_dir"
+  echo "  ok: prune record tests passed ($label)"
+}
+
 echo "==> Running isolated smoke tests for scripts/garage.py"
 run_smoke_tests python3 "$(python3 --version)"
+run_prune_record_tests python3 "$(python3 --version)"
 if [ -x /usr/bin/python3 ] && [ "$(command -v python3)" != "/usr/bin/python3" ]; then
   run_smoke_tests /usr/bin/python3 "$(/usr/bin/python3 --version)"
+  run_prune_record_tests /usr/bin/python3 "$(/usr/bin/python3 --version)"
 fi
 
 if command -v claude >/dev/null 2>&1; then

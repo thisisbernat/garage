@@ -190,6 +190,12 @@ def read_pruned() -> dict[str, list[str]]:
     return {k: [p for p in v if isinstance(p, str)] for k, v in data.items() if isinstance(v, list)}
 
 
+def write_pruned(pruned: dict[str, list[str]]) -> None:
+    # A garage from before pruned.json doesn't ignore it yet
+    upgrade_garage_gitignore(garage_home())
+    atomic_write_json(pruned_path(), {k: v for k, v in pruned.items() if v})
+
+
 def update_pruned(skill: str, add: set[str], drop: set[str]) -> None:
     """Record the links a prune dropped, and forget the ones wired or unwired since.
 
@@ -204,7 +210,7 @@ def update_pruned(skill: str, add: set[str], drop: set[str]) -> None:
     if new == old:
         return
     pruned[skill] = sorted(contract_tilde(p) for p in new)
-    atomic_write_json(pruned_path(), {k: v for k, v in pruned.items() if v})
+    write_pruned(pruned)
 
 
 def rebadge_pruned(old: str, new: str, wired_new: set[str]) -> None:
@@ -231,7 +237,7 @@ def rebadge_pruned(old: str, new: str, wired_new: set[str]) -> None:
 
     if updated == pruned:
         return
-    atomic_write_json(pruned_path(), {k: v for k, v in updated.items() if v})
+    write_pruned(updated)
 
 
 def is_git_repo(directory: Path) -> bool:
@@ -247,7 +253,9 @@ def git_run(directory: Path, args: list[str], check: bool = False) -> subprocess
     )
 
 
-def git_commit_with_fallback(directory: Path, message: str) -> subprocess.CompletedProcess[str]:
+def git_commit_with_fallback(
+    directory: Path, message: str, paths: list[str] | None = None
+) -> subprocess.CompletedProcess[str]:
     name_res = git_run(directory, ["config", "--get", "user.name"])
     email_res = git_run(directory, ["config", "--get", "user.email"])
     extra: list[str] = []
@@ -255,7 +263,7 @@ def git_commit_with_fallback(directory: Path, message: str) -> subprocess.Comple
         extra.extend(["-c", "user.name=garage"])
     if email_res.returncode != 0 or not email_res.stdout.strip():
         extra.extend(["-c", "user.email=garage@local"])
-    return git_run(directory, [*extra, "commit", "-m", message])
+    return git_run(directory, [*extra, "commit", "-m", message, *(["--", *paths] if paths else [])])
 
 
 def ensure_garage_gitignore(home: Path) -> None:
@@ -268,6 +276,26 @@ def ensure_garage_gitignore(home: Path) -> None:
             changed = True
     if changed or not gi.is_file():
         gi.write_text("\n".join(existing) + "\n", encoding="utf-8")
+
+
+def upgrade_garage_gitignore(home: Path) -> None:
+    """Add the entries an older garage lacks, and commit them so its working tree stays clean.
+
+    They are left for the next commit to carry when .gitignore already has
+    uncommitted changes or git refuses.
+    """
+    gi = home / ".gitignore"
+    existing = gi.read_text(encoding="utf-8").splitlines() if gi.is_file() else []
+    if all(entry in existing for entry in GARAGE_GITIGNORE_ENTRIES):
+        return
+    commit = is_git_repo(home) and git_run(home, ["rev-parse", "--verify", "HEAD"]).returncode == 0
+    if commit:
+        status = git_run(home, ["status", "--porcelain", "--", ".gitignore"])
+        commit = status.returncode == 0 and not status.stdout.strip()
+    ensure_garage_gitignore(home)
+    if commit:
+        git_run(home, ["add", "--", ".gitignore"])
+        git_commit_with_fallback(home, "init: update .gitignore", [".gitignore"])
 
 
 def skill_roots(skill: str | None) -> list[Path]:
@@ -304,7 +332,7 @@ def cmd_init(args: argparse.Namespace) -> None:
         write_provenance({})
     if not wiring_path().is_file():
         write_wiring({})
-    ensure_garage_gitignore(home)
+    upgrade_garage_gitignore(home)
 
     git_note = "git disabled"
     if not args.no_git:
