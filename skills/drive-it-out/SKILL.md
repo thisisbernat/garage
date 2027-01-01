@@ -35,7 +35,7 @@ python3 "$GARAGE_PY" history "<skill>"
 If it is not parked, say so and stop.
 
 Present the evidence to the user:
-- **Source & state**: upstream `url`/`path`/`ref`/`sha` (or `origin`), `takenAt`, `state` (`tracked` or `forked`), and its commit history in `$GARAGE`.
+- **Source & state**: upstream `url`/`path`/`ref`/`sha` (or `origin`), `takenAt`, `state` (`tracked` or `forked`), `forge` if recorded (the forge its instructions were adapted to), and its commit history in `$GARAGE`.
 - **Active wiring**: every user-level and project-scoped symlink currently pointing to `$GARAGE/skills/<skill>` (from `wiring.json`).
 - **License**: `license` and `licensePath` (or `unstated` plus `licenseDeclared`/`licenseDeclaredIn` if present).
 - **Dependencies & issues**: any `sharedFiles` group it belongs to (and other members still in the garage), `companionsMissing`, and `shellPointers`.
@@ -46,7 +46,7 @@ Ask the user (using your question tool if available, or directly in chat) to con
    - A project's committed skills directory (`<project>/.claude/skills/`, `<project>/.agents/skills/`, or `<project>/.opencode/skills/`).
    - A user's permanent skills directory (`~/.claude/skills/`, `~/.agents/skills/`, `~/.gemini/config/skills/`, or `~/.config/opencode/skills/` — replacing the garage symlink with a standalone copy).
 2. **Final skill name** (defaulting to `<skill>`, or `--as <new-name>`). Must match `^[a-z0-9][a-z0-9-]*$`.
-3. **Target harness(es) (and forge, if relevant)** for `tune-it`: choose `claude`, `codex`, `antigravity`, `opencode`, or `portable`, and if the destination sits inside a GitLab repository (or the user asks), whether to also adapt GitHub forge assumptions with `--forge gitlab`.
+3. **Target harness(es) (and forge, if relevant)** for `tune-it`: choose `claude`, `codex`, `antigravity`, `opencode`, or `portable`, and if the destination sits in a repository on GitLab (by the check under `tune-it`'s **Forge axis**), the entry records `"forge": "gitlab"`, or the user asks, whether to also adapt GitHub forge assumptions with `--forge gitlab`. If the entry records `"forge": "gitlab"` but the destination repository is on GitHub, warn that the copy runs `glab` and that `tune-it` cannot convert it back; the raw upstream text is in the skill's `park:` and `service:` commits.
 
 Check that `<destination-dir>/<final-name>` does not already exist as a real (non-symlink) directory. (If `<destination-dir>/<final-name>` is currently one of this skill's own garage symlinks, note that step 3 will replace that symlink with the real driven-out directory.) On no, stop without writing anything.
 
@@ -122,6 +122,6 @@ If the user cancels here, note that deleting `<destination-dir>/<final-name>` cl
 
 Report four things clearly:
 1. **Where it landed**: `<destination-dir>/<final-name>`, final name, target harness(es), and adaptations/fixes applied.
-2. **License & provenance pin**: where the license landed (and any change notice added), plus the original pin (`url`, `path`, `ref`, `sha`, and any `licenseDeclared`) printed cleanly so the user can paste it into their git commit message now that the garage record is gone.
+2. **License & provenance pin**: where the license landed (and any change notice added), plus the original pin (`url`, `path`, `ref`, `sha`, and any `forge` or `licenseDeclared`) printed cleanly so the user can paste it into their git commit message now that the garage record is gone.
 3. **Garage cleanup**: symlinks removed, callers rewritten (and marked `forked`), and any pruned license or shared directory — or why the parked copy was kept.
 4. **Next step**: if driven out into a git repo or plugin, run that repo's own validation (e.g., `claude plugin validate --strict` / `agy plugin validate --strict`) and commit the new skill.

@@ -14,7 +14,8 @@ A skill written elsewhere often carries its author's harness (`subagent_type: ge
 - **Harness axis (`--for <target>`)**: one of `claude`, `codex`, `antigravity`, `opencode`, or `portable`.
   - If neither `--for` nor `--forge` is given: run the harness axis only. Check recorded wiring via `python3 "<this-skill-base-dir>/../../scripts/garage.py" wires "<name>" --json` (if parked): default to `portable` when wired into multiple harnesses, that harness when wired into one, or the harness running this session otherwise.
   - If `--forge` is passed without `--for`: run the forge axis only so harness tuning does not run unasked. Pass both `--for` and `--forge` to run both axes in one pass.
-- **Forge axis (`--forge <forge>`)**: currently `gitlab` (adapts GitHub forge assumptions to GitLab). Opt-in because a user's machine may work against both GitHub and GitLab repositories.
+- **Forge axis (`--forge <forge>`)**: `gitlab` is the only value (adapts GitHub forge assumptions to GitLab); stop and say so on any other. Opt-in because a user's machine may work against both GitHub and GitLab repositories.
+  - **Is a repository on GitLab?** Take the host from `git -C "<repo>" remote get-url --push origin` (or the only remote, when it has another name). It is GitLab when the host contains `gitlab` or `glab auth status --hostname "<host>"` exits 0, and it is not when the host is `github.com`. If neither settles it, ask the user. `park-it`, `wire-it`, `service-it`, and `drive-it-out` use this same check.
 - **Modes**:
   - Default: substitute `exact` and `approximate` findings in place, follow affected prose, mark silent-failure `none`s, and verify the result.
   - `--detect`: report every finding (and unused foreign sidecars when the harness axis is active) without writing any file.
@@ -119,12 +120,12 @@ If invoked directly on a parked skill inside `$GARAGE` (not mid-flow inside `par
     ```md
     <!-- tune-it: no <forge> equivalent. Do not run this step; say so instead. -->
     ```
-- When one line mixes tiers, rewrite the substitutable features and handle the `none` part by the rule above (mark it for forge; leave it untouched and report it for harness).
     HTML comments only work in Markdown. In any other file (a script, a YAML template) and inside `SKILL.md` frontmatter, write the same text as a comment of that file type (`# tune-it: no <forge> equivalent. ...`). For a script, also put the HTML marker above the instruction in the Markdown file that runs it, because the agent may never open the script.
   - **Ambiguous reference tiered `none`** (a bare `#123` or `GH-123`): the step still works once the reference is known, so use this marker in the same position:
     ```md
     <!-- tune-it: <reference> may be an issue (#) or a merge request (!) on <forge>. Ask which before using it. -->
     ```
+- When one line mixes tiers, rewrite the substitutable features and handle the `none` part by the rule above (mark it for forge; leave it untouched and report it for harness).
 - Leave unrelated sections and author formatting untouched.
 
 ## 5. Follow the prose
@@ -161,8 +162,8 @@ Summarize:
 - Changes per file, the one-sentence shortfall of every `approximate` substitution, any prose dropped as dead, and every `none` (including still-live misread frontmatter fields and placed `<!-- tune-it:` stop-markers).
 - **Hollow-conversion check**: compare every `none` against the core job promised by `SKILL.md`'s `description`. If a `none` sits on that core job, state explicitly that the skill reads converted on paper while the main job it exists to do will not run.
 - Sidecars removed (on `--remove`) or kept because an active harness uses them.
-- If invoked directly on a parked skill in `$GARAGE` (not mid-flow inside `park-it`, `service-it`, or `drive-it-out`): when instructions changed, update the skill's entry in `provenance.json` to set `"state": "forked"` and, if `--forge <forge>` ran, record `"forge": "<forge>"` while preserving all other fields (leave `"tracked"` on `--remove`), and create a checkpoint commit:
 - Forge hits in a shared directory, which stay as written: the converted skill still runs those files.
+- If invoked directly on a parked skill in `$GARAGE` (not mid-flow inside `park-it`, `service-it`, or `drive-it-out`): when instructions changed, update the skill's entry in `provenance.json` to set `"state": "forked"` and, if `--forge <forge>` ran, record `"forge": "<forge>"` while preserving all other fields (leave `"tracked"` on `--remove`), and create a checkpoint commit:
   - `python3 "<this-skill-base-dir>/../../scripts/garage.py" commit "tune: <name> for <target-summary>"` (for example, `portable`, `gitlab`, or `codex+gitlab`), or
   - `python3 "<this-skill-base-dir>/../../scripts/garage.py" commit "tune: remove unused sidecars from <name>"` on `--remove`.
 - Remind the user that static adaptation does not prove the skill works end-to-end — test it against real work.

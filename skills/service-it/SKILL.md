@@ -120,7 +120,7 @@ Skip this step for any skill that still has `<<<<<<<` conflict markers — repor
 
 For every member merged cleanly:
 1. Run `tune-it` (`<this-skill-base-dir>/../tune-it/SKILL.md`) with `--detect` for the skill's active harness(es).
-2. If the entry in `provenance.json` records `"forge": "gitlab"`, if any active project wire in `wiring.json` points into a GitLab git repository, if `$GARAGE/skills/<name>` already carries `<!-- tune-it:` forge markers, or if the user asked, also run `tune-it` with `--forge gitlab --detect`.
+2. If the entry in `provenance.json` records `"forge": "gitlab"`, if any active project wire in `wiring.json` sits in a repository on GitLab (by the check under `tune-it`'s **Forge axis**), if `$GARAGE/skills/<name>` already carries `<!-- tune-it:` forge markers, or if the user asked, also run `tune-it` with `--forge gitlab --detect`.
 3. Run `python3 "$GARAGE_PY" find-mentions --in "$GARAGE/skills/<name>"` (and the shared directory if present) to catch any newly added references to rebadged siblings.
 
 Put only the passes that found hits to the user in one concise prompt (report clean or skipped passes in step 8 without asking):
