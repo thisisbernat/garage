@@ -1094,10 +1094,9 @@ EOF
     rm -rf "$OC_TMP"
   }
   trap cleanup_oc EXIT
-  for _ in $(seq 1 25); do
-    if curl -sf -u opencode:validate-test "http://127.0.0.1:$OC_PORT/api/plugin" 2>/dev/null | grep -q '"id":"garage"'; then
-      break
-    fi
+  # The server answers before it has loaded its plugins, and lists none until then.
+  for _ in $(seq 1 75); do
+    curl -sf -u opencode:validate-test "http://127.0.0.1:$OC_PORT/api/plugin" 2>/dev/null | grep -q '"garage"' && break
     sleep 0.2
   done
   curl -sf -u opencode:validate-test "http://127.0.0.1:$OC_PORT/api/plugin" | python3 -c '
