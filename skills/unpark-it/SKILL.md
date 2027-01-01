@@ -50,7 +50,7 @@ Ask the user to confirm (using your question tool if available, or directly in c
   ```sh
   python3 "$GARAGE_PY" unwire "<skill>" --path "<symlink-path>"
   ```
-- To remove all links (full unpark):
+- To remove all links (full unpark; run it even when `wires` lists none, since it also clears the skill's records in `pruned.json`):
   ```sh
   python3 "$GARAGE_PY" unwire "<skill>" --all
   ```

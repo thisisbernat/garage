@@ -154,9 +154,85 @@ EOF
     "$py_bin" "$GARAGE_PY" wires alpha | grep -q "missing"
     "$py_bin" "$GARAGE_PY" unwire alpha --prune >/dev/null
     ! "$py_bin" "$GARAGE_PY" wires alpha | grep -q "\.opencode/skills/alpha"
+    grep -q "project/\.opencode/skills/alpha" "$fake_garage/pruned.json"
+    [ -z "$(git -C "$fake_garage" status --porcelain)" ]
+    "$py_bin" "$GARAGE_PY" wire alpha --scope project --harness opencode --project "$fake_project" --exclude >/dev/null
+    if grep -q "alpha" "$fake_garage/pruned.json"; then exit 1; fi
+
+    # Test that unwiring a missing link explicitly doesn't count as pruning it
+    rm "$fake_project/.opencode/skills/alpha"
+    "$py_bin" "$GARAGE_PY" unwire alpha --path "$(cd "$fake_project" && pwd -P)/.opencode/skills/alpha" >/dev/null
+    if grep -q "alpha" "$fake_garage/pruned.json"; then exit 1; fi
     "$py_bin" "$GARAGE_PY" wire alpha --scope project --harness opencode --project "$fake_project" --exclude >/dev/null
 
-    # Test rebadge-wires
+    # Test multi-target wire collision and partial failure consistency, plus explicit unwire clearing pruned.json
+    rm "$fake_home/.claude/skills/alpha" "$fake_home/.agents/skills/alpha"
+    "$py_bin" "$GARAGE_PY" unwire alpha --prune >/dev/null
+    grep -q "\.claude/skills/alpha" "$fake_garage/pruned.json"
+    grep -q "\.agents/skills/alpha" "$fake_garage/pruned.json"
+
+    # Preflight collision rejects before mutating earlier targets
+    touch "$fake_home/.agents/skills/alpha"
+    if "$py_bin" "$GARAGE_PY" wire alpha --scope user --harness claude,codex >/dev/null 2>&1; then exit 1; fi
+    [ -f "$fake_home/.agents/skills/alpha" ] && [ ! -L "$fake_home/.agents/skills/alpha" ]
+    [ ! -e "$fake_home/.claude/skills/alpha" ] && [ ! -L "$fake_home/.claude/skills/alpha" ]
+    grep -q "\.claude/skills/alpha" "$fake_garage/pruned.json"
+
+    # Mid-loop failure persists targets already restored before failing
+    rm "$fake_home/.agents/skills/alpha"
+    rmdir "$fake_home/.agents/skills"
+    touch "$fake_home/.agents/skills"
+    if "$py_bin" "$GARAGE_PY" wire alpha --scope user --harness claude,codex >/dev/null 2>&1; then exit 1; fi
+    [ -L "$fake_home/.claude/skills/alpha" ]
+    "$py_bin" "$GARAGE_PY" wires alpha | grep -q "\.claude/skills/alpha"
+    if grep -q "\.claude/skills/alpha" "$fake_garage/pruned.json"; then exit 1; fi
+    grep -q "\.agents/skills/alpha" "$fake_garage/pruned.json"
+    rm "$fake_home/.agents/skills"
+
+    # Explicit unwire --path clears a prune record even after it left wiring.json
+    "$py_bin" "$GARAGE_PY" unwire alpha --path "$fake_home/.agents/skills/alpha" >/dev/null
+    if grep -q "alpha" "$fake_garage/pruned.json"; then exit 1; fi
+    "$py_bin" "$GARAGE_PY" wire alpha --scope user --harness codex >/dev/null
+
+    # Verify cmd_wire writes wiring.json before clearing pruned.json
+    rm "$fake_home/.agents/skills/alpha"
+    "$py_bin" "$GARAGE_PY" unwire alpha --prune >/dev/null
+    "$py_bin" - "$GARAGE_PY" >/dev/null <<'PY'
+import argparse, importlib.util, sys
+from pathlib import Path
+
+spec = importlib.util.spec_from_file_location("garage", sys.argv[1])
+garage = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(garage)
+
+seen_wiring_at_prune_update = []
+orig_update_pruned = garage.update_pruned
+
+def spy_update_pruned(skill, add, drop):
+    wiring = garage.read_wiring()
+    seen_wiring_at_prune_update.append([w["path"] for w in wiring.get(skill, [])])
+    return orig_update_pruned(skill, add, drop)
+
+garage.update_pruned = spy_update_pruned
+garage.cmd_wire(argparse.Namespace(skill="alpha", scope="user", harness="codex", project=str(Path.cwd()), exclude=False))
+assert seen_wiring_at_prune_update == [[w["path"] for w in garage.read_wiring().get("alpha", [])]]
+assert any(p.endswith("/.agents/skills/alpha") for p in seen_wiring_at_prune_update[0])
+assert "alpha" not in garage.read_pruned()
+PY
+
+    # Test rebadge-wires (including carrying prune records and omitting newly wired paths)
+    rm "$fake_home/.agents/skills/alpha"
+    "$py_bin" "$GARAGE_PY" unwire alpha --prune >/dev/null
+    grep -q "\.agents/skills/alpha" "$fake_garage/pruned.json"
+    "$py_bin" - "$fake_garage/pruned.json" <<'PY'
+import json, sys
+p = sys.argv[1]
+with open(p, encoding="utf-8") as f:
+    data = json.load(f)
+data["alpha-two"] = ["~/.claude/skills/alpha-two", "/tmp/stale-project/.opencode/skills/alpha-two"]
+with open(p, "w", encoding="utf-8") as f:
+    json.dump(data, f, indent=2)
+PY
     mv "$fake_garage/skills/alpha" "$fake_garage/skills/alpha-two"
     "$py_bin" "$GARAGE_PY" rebadge-wires alpha alpha-two >/dev/null
     [ ! -L "$fake_home/.claude/skills/alpha" ]
@@ -166,9 +242,32 @@ EOF
     [ -L "$fake_project/.opencode/skills/alpha-two" ]
     grep -q "^\.agents/skills/alpha-two$" "$fake_project/.git/info/exclude"
     grep -q "^\.opencode/skills/alpha-two$" "$fake_project/.git/info/exclude"
+    "$py_bin" - "$fake_garage/pruned.json" <<'PY'
+import json, sys
+with open(sys.argv[1], encoding="utf-8") as f:
+    data = json.load(f)
+assert "alpha" not in data, f"stale alpha key remained: {data}"
+assert data.get("alpha-two") == [
+    "/tmp/stale-project/.opencode/skills/alpha-two",
+    "~/.agents/skills/alpha-two",
+], f"unexpected alpha-two pruned entries: {data}"
+PY
+    "$py_bin" "$GARAGE_PY" wire alpha-two --scope user --harness codex >/dev/null
+    "$py_bin" - "$fake_garage/pruned.json" <<'PY'
+import json, sys
+with open(sys.argv[1], encoding="utf-8") as f:
+    data = json.load(f)
+assert data.get("alpha-two") == [
+    "/tmp/stale-project/.opencode/skills/alpha-two",
+], f"rewired codex entry not cleared: {data}"
+PY
 
-    # Test unwire + provenance-delete
+    # Test unwire --all (including clearing pruned records) + provenance-delete
+    rm "$fake_home/.claude/skills/alpha-two"
+    "$py_bin" "$GARAGE_PY" unwire alpha-two --prune >/dev/null
+    grep -q "\.claude/skills/alpha-two" "$fake_garage/pruned.json"
     "$py_bin" "$GARAGE_PY" unwire alpha-two --all >/dev/null
+    if grep -q "alpha-two" "$fake_garage/pruned.json"; then exit 1; fi
     [ ! -L "$fake_home/.claude/skills/alpha-two" ]
     [ ! -L "$fake_home/.config/opencode/skills/alpha-two" ]
     [ ! -L "$fake_project/.agents/skills/alpha-two" ]
@@ -201,10 +300,140 @@ EOF
   echo "  ok: smoke tests passed ($label)"
 }
 
+run_prune_record_tests() {
+  local py_bin="$1"
+  local label="$2"
+  local tmp_dir
+  tmp_dir="$(cd "$(mktemp -d)" && pwd -P)"
+
+  local fake_home="$tmp_dir/home"
+  local fake_garage="$tmp_dir/garage"
+  local fake_project="$tmp_dir/project"
+  mkdir -p "$fake_home" "$fake_project"
+  git -C "$fake_project" init -q
+
+  (
+    export HOME="$fake_home"
+    export GARAGE_HOME="$fake_garage"
+    local exclude="$fake_project/.git/info/exclude"
+    garage() { "$py_bin" "$GARAGE_PY" "$@"; }
+
+    garage init >/dev/null
+    mkdir -p "$fake_garage/skills/alpha"
+    echo "alpha" > "$fake_garage/skills/alpha/SKILL.md"
+    echo '{}' | garage provenance-set alpha
+    garage commit "park: alpha" >/dev/null
+
+    # A garage from before pruned.json ignores it from its first prune or init,
+    # and commits that so the working tree stays clean
+    for upgrade in prune init; do
+      rm -f "$fake_garage/pruned.json"
+      printf 'wiring.json\n.DS_Store\n*.tmp.*\n' > "$fake_garage/.gitignore"
+      git -C "$fake_garage" -c user.name=t -c user.email=t@t commit -qm "old .gitignore" -- .gitignore
+      echo "pending" >> "$fake_garage/skills/alpha/SKILL.md"
+      if [ "$upgrade" = prune ]; then
+        garage wire alpha --scope user --harness claude >/dev/null
+        rm "$fake_home/.claude/skills/alpha"
+        garage unwire alpha --prune >/dev/null
+        [ -f "$fake_garage/pruned.json" ]
+      else
+        garage init >/dev/null
+      fi
+      git -C "$fake_garage" check-ignore -q pruned.json
+      [ "$(git -C "$fake_garage" status --porcelain)" = " M skills/alpha/SKILL.md" ]
+      garage checkpoint alpha >/dev/null
+    done
+
+    # init --no-git adds the entry but never commits
+    printf 'wiring.json\n.DS_Store\n*.tmp.*\n' > "$fake_garage/.gitignore"
+    git -C "$fake_garage" -c user.name=t -c user.email=t@t commit -qm "old .gitignore" -- .gitignore
+    local head
+    head="$(git -C "$fake_garage" rev-parse HEAD)"
+    garage init --no-git >/dev/null
+    grep -q "^pruned.json$" "$fake_garage/.gitignore"
+    [ "$(git -C "$fake_garage" rev-parse HEAD)" = "$head" ]
+    garage commit "update .gitignore" >/dev/null
+
+    # An edit of the user's to .gitignore is left for them to commit
+    printf 'wiring.json\n' > "$fake_garage/.gitignore"
+    garage init >/dev/null
+    grep -q "^pruned.json$" "$fake_garage/.gitignore"
+    [ "$(git -C "$fake_garage" status --porcelain)" = " M .gitignore" ]
+    garage commit "edit: .gitignore" >/dev/null
+
+    # Unwiring a pruned link whose project came back removes the link too, not only the record
+    for flag in --all --path; do
+      garage wire alpha --scope project --harness claude --project "$fake_project" --exclude >/dev/null
+      mv "$fake_project" "$fake_project-away"
+      garage unwire alpha --prune >/dev/null
+      mv "$fake_project-away" "$fake_project"
+      grep -q "project/.claude/skills/alpha" "$fake_garage/pruned.json"
+      if [ "$flag" = --all ]; then
+        garage unwire alpha --all >/dev/null
+      else
+        garage unwire alpha --path "$fake_project/.claude/skills/alpha" >/dev/null
+      fi
+      [ ! -L "$fake_project/.claude/skills/alpha" ]
+      if grep -q "alpha" "$exclude" "$fake_garage/pruned.json"; then exit 1; fi
+    done
+
+    # but a link the user has since put there stays, even one to a skill of the same name
+    mkdir -p "$tmp_dir/elsewhere/alpha"
+    garage wire alpha --scope user --harness claude >/dev/null
+    rm "$fake_home/.claude/skills/alpha"
+    garage unwire alpha --prune >/dev/null
+    ln -s "$tmp_dir/elsewhere/alpha" "$fake_home/.claude/skills/alpha"
+    garage unwire alpha --all >/dev/null 2>&1
+    [ "$(readlink "$fake_home/.claude/skills/alpha")" = "$tmp_dir/elsewhere/alpha" ]
+    if grep -q "alpha" "$fake_garage/pruned.json"; then exit 1; fi
+    rm "$fake_home/.claude/skills/alpha"
+
+    # An unwire that fails midway records what it removed, so a later prune can't claim it,
+    # and keeps the link whose exclude entry it couldn't remove, so a retry clears both
+    garage wire alpha --scope user --harness claude >/dev/null
+    garage wire alpha --scope project --harness claude,codex --project "$fake_project" --exclude >/dev/null
+    cp "$exclude" "$tmp_dir/exclude"
+    printf '\377\n' >> "$exclude"
+    if garage unwire alpha --all >/dev/null 2>&1; then exit 1; fi
+    [ ! -L "$fake_home/.claude/skills/alpha" ]
+    [ -L "$fake_project/.claude/skills/alpha" ]
+    cp "$tmp_dir/exclude" "$exclude"
+    garage unwire alpha --prune >/dev/null
+    if grep -q "alpha" "$fake_garage/pruned.json"; then exit 1; fi
+    [ "$(garage wires alpha | grep -c " ok ")" = 2 ]
+    garage unwire alpha --all >/dev/null
+    [ ! -L "$fake_project/.claude/skills/alpha" ]
+    [ ! -L "$fake_project/.agents/skills/alpha" ]
+    if grep -q "alpha" "$exclude"; then exit 1; fi
+
+    # A rebadge onto an occupied path changes nothing, so a later prune can't claim the moved links
+    garage wire alpha --scope user --harness claude,codex >/dev/null
+    touch "$fake_home/.agents/skills/beta"
+    cp "$fake_garage/wiring.json" "$tmp_dir/wiring.json"
+    if garage rebadge-wires alpha beta >/dev/null 2>&1; then exit 1; fi
+    [ -L "$fake_home/.claude/skills/alpha" ]
+    [ -L "$fake_home/.agents/skills/alpha" ]
+    cmp "$tmp_dir/wiring.json" "$fake_garage/wiring.json"
+    rm "$fake_home/.agents/skills/beta"
+
+    # and one that died after moving a link can be run again
+    mv "$fake_garage/skills/alpha" "$fake_garage/skills/beta"
+    rm "$fake_home/.claude/skills/alpha"
+    ln -s "$fake_garage/skills/beta" "$fake_home/.claude/skills/beta"
+    garage rebadge-wires alpha beta >/dev/null
+    [ "$(garage wires beta | grep -c " ok ")" = 2 ]
+    [ "$(garage wires alpha)" = "alpha: not wired anywhere (parked in garage only)" ]
+  )
+  rm -rf "$tmp_dir"
+  echo "  ok: prune record tests passed ($label)"
+}
+
 echo "==> Running isolated smoke tests for scripts/garage.py"
 run_smoke_tests python3 "$(python3 --version)"
+run_prune_record_tests python3 "$(python3 --version)"
 if [ -x /usr/bin/python3 ] && [ "$(command -v python3)" != "/usr/bin/python3" ]; then
   run_smoke_tests /usr/bin/python3 "$(/usr/bin/python3 --version)"
+  run_prune_record_tests /usr/bin/python3 "$(/usr/bin/python3 --version)"
 fi
 
 echo "==> Testing the forge marker sweep documented for tune-it"

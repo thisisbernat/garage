@@ -102,7 +102,7 @@ If the user cancels here, note that deleting `<destination-dir>/<final-name>` cl
    ```
    Set `state` to `"forked"` on any parked caller (or `sharedFiles` record) whose files were rewritten.
 2. Unless the user chose to keep the parked copy for a remaining caller:
-   - Unwire all remaining symlinks for `<skill>`:
+   - Unwire all remaining symlinks for `<skill>` (run it even when none are left, since it also clears the skill's records in `pruned.json`):
      ```sh
      python3 "$GARAGE_PY" unwire "<skill>" --all
      ```
