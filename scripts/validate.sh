@@ -341,6 +341,69 @@ EOF
     expect_failure grep -q "DS_Store" <<<"$cp_out"
     grep -q "^not saved  *skills/nested-repo/run.log " <<<"$("$py_bin" "$GARAGE_PY" checkpoint nested-repo)"
 
+    # A single-skill clone and a link into a checkout may be third-party; a link between harness dirs is not
+    mkdir -p "$tmp_dir/checkout/skills/linked"
+    printf -- '---\nname: linked\ndescription: "Linked."\n---\n' > "$tmp_dir/checkout/skills/linked/SKILL.md"
+    git -C "$tmp_dir/checkout" init -q
+    git -C "$tmp_dir/checkout" remote add origin "ssh://git@example.com:team/repo.git"
+    ln -s "$tmp_dir/checkout/skills/linked" "$fake_home/.claude/skills/linked"
+    cp -R "$tmp_dir/checkout/skills/linked" "$fake_home/.claude/skills/cloned"
+    git -C "$fake_home/.claude/skills/cloned" init -q
+    git -C "$fake_home/.claude/skills/cloned" remote add origin "https://user:token@example.com/cloned.git"
+    cp -R "$fake_home/.claude/skills/cloned" "$fake_home/.agents/skills/cloned"
+    "$py_bin" - "$("$py_bin" "$GARAGE_PY" inspect-local linked --project "$fake_project" --json)" \
+      "$("$py_bin" "$GARAGE_PY" inspect-local "$fake_home/.claude/skills/cloned" --project "$fake_project" --json)" \
+      "$insp_sym" <<'EOF'
+import json, sys
+linked, cloned, between = (json.loads(a)["candidates"][0] for a in sys.argv[1:])
+assert linked["suggestedKind"] == "ambiguous" and linked["isSymlink"], linked
+assert linked["git"]["remoteUrl"] is None, linked
+assert linked["sourceGit"]["remoteUrl"] == "ssh://git@example.com:team/repo.git", linked
+assert cloned["suggestedKind"] == "ambiguous" and cloned["nestedGit"] == [".git"], cloned
+assert cloned["sourceGit"]["remoteUrl"] == "https://example.com/cloned.git", cloned
+# The sibling clone has no tracked files, but its history still makes it more than a duplicate
+assert [(s["relation"], s["gitTracked"]) for s in cloned["siblings"]] == [("differing-copy", False)], cloned
+assert between["suggestedKind"] == "authored" and between["nestedGit"] == [], between
+EOF
+
+    # A bare name must not let a same-named skill in the current directory hide the harness one
+    mkdir -p "$tmp_dir/cwd/linked"
+    cp "$tmp_dir/checkout/skills/linked/SKILL.md" "$tmp_dir/cwd/linked/SKILL.md"
+    insp_cwd="$(cd "$tmp_dir/cwd" && "$py_bin" "$GARAGE_PY" inspect-local linked --project "$fake_project" --json)"
+    "$py_bin" -c '
+import json, sys
+d = json.loads(sys.argv[1])
+assert d["lookupMode"] == "name" and d["found"] == 2, d
+assert d["candidates"][0]["inHarnessDir"] and not d["candidates"][1]["inHarnessDir"], d
+' "$insp_cwd"
+
+    # adopt copies linked content, leaves out .git, and never touches the original
+    ln -s "$tmp_dir/scripts_a" "$fake_home/.claude/skills/cloned/scripts"
+    echo "x" > "$fake_home/.claude/skills/cloned/draft.tmp.md"
+    ad_out="$("$py_bin" "$GARAGE_PY" adopt "$fake_home/.claude/skills/cloned" cloned)"
+    grep -q "^not saved  *skills/cloned/draft.tmp.md " <<<"$ad_out"
+    [ ! -L "$fake_garage/skills/cloned/scripts" ]
+    cmp "$tmp_dir/scripts_a/run.sh" "$fake_garage/skills/cloned/scripts/run.sh"
+    [ ! -e "$fake_garage/skills/cloned/.git" ]
+    [ -d "$fake_home/.claude/skills/cloned/.git" ]
+    [ -L "$fake_home/.claude/skills/cloned/scripts" ]
+    "$py_bin" "$GARAGE_PY" adopt "$fake_home/.claude/skills/linked" linked-two >/dev/null
+    [ ! -L "$fake_garage/skills/linked-two" ]
+
+    # adopt refuses a taken or invalid name, a folder with no skill, and the garage's own skills
+    echo "garage edit" >> "$fake_garage/skills/cloned/SKILL.md"
+    expect_failure "$py_bin" "$GARAGE_PY" adopt "$fake_home/.claude/skills/cloned" cloned
+    grep -q "garage edit" "$fake_garage/skills/cloned/SKILL.md"
+    expect_failure "$py_bin" "$GARAGE_PY" adopt "$fake_home/.claude/skills/cloned" beta
+    expect_failure "$py_bin" "$GARAGE_PY" adopt "$fake_home/.claude/skills/cloned" ../escape
+    expect_failure "$py_bin" "$GARAGE_PY" adopt "$tmp_dir/scripts_a" no-skill
+    expect_failure "$py_bin" "$GARAGE_PY" adopt "$fake_garage/skills/cloned" cloned-again
+
+    # adopt parks nothing when it cannot copy every file
+    ln -s "$tmp_dir/does-not-exist" "$fake_home/.claude/skills/cloned/missing.md"
+    expect_failure "$py_bin" "$GARAGE_PY" adopt "$fake_home/.claude/skills/cloned" partial
+    [ -z "$(find "$fake_garage/skills" -maxdepth 1 -name 'partial*')" ]
+
     # Checkpoint must exit non-zero if git status fails (e.g. corrupt index)
     broken_garage="$tmp_dir/broken-garage"
     GARAGE_HOME="$broken_garage" "$py_bin" "$GARAGE_PY" init >/dev/null

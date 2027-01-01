@@ -11,7 +11,6 @@ import subprocess
 import sys
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlsplit, urlunsplit
 
 FIELD_ORDER = {
     "url": 1,
@@ -968,16 +967,16 @@ def harness_skill_dirs(project_dir: Path) -> list[tuple[str, str, Path]]:
 
 
 def sanitize_remote_url(url: str) -> str:
-    if "://" not in url:
+    scheme, sep, rest = url.partition("://")
+    if not sep:
         return url
-    parts = urlsplit(url)
-    if parts.username is None and parts.password is None:
+    authority, slash, tail = rest.partition("/")
+    userinfo, at, host = authority.rpartition("@")
+    if not at:
         return url
-    host = parts.hostname or ""
-    if ":" in host and not host.startswith("["):
-        host = f"[{host}]"
-    netloc = f"{host}:{parts.port}" if parts.port else host
-    return urlunsplit((parts.scheme, netloc, parts.path, parts.query, parts.fragment))
+    # An SSH login name is part of the address; an HTTP one may be a token
+    user = userinfo.partition(":")[0] + "@" if "ssh" in scheme.lower() else ""
+    return f"{scheme}://{user}{host}{slash}{tail}"
 
 
 def is_within(path: Path, parent: Path) -> bool:
@@ -1098,13 +1097,15 @@ def inspect_candidate(path: Path, hdirs: list[tuple[str, str, Path]]) -> dict[st
             break
 
     git_info = git_info_for(abs_p)
+    # For a symlink, git_info covers the link; the content may live in another repository
+    source_git = git_info_for(resolved) if is_sym and resolved else git_info
+    source_in_harness = bool(resolved and any(resolved.parent == hdir.resolve() for _sc, _h, hdir in hdirs))
+    standalone = bool(resolved and source_git["repoRoot"] == contract_tilde(resolved))
     has_skill_md = bool(exists and (abs_p / "SKILL.md").is_file())
 
     if in_garage:
         suggested = "already-parked"
-    elif scope is not None:
-        suggested = "authored"
-    elif git_info["remoteUrl"]:
+    elif source_git["remoteUrl"] and (standalone or not source_in_harness):
         suggested = "ambiguous"
     else:
         suggested = "authored"
@@ -1122,6 +1123,8 @@ def inspect_candidate(path: Path, hdirs: list[tuple[str, str, Path]]) -> dict[st
         "inGarage": in_garage,
         "hasSkillMd": has_skill_md,
         "git": git_info,
+        "sourceGit": source_git,
+        "nestedGit": [p.relative_to(resolved).as_posix() for p in nested_git_entries(resolved)] if resolved else [],
         "suggestedKind": suggested,
     }
 
@@ -1160,7 +1163,9 @@ def find_siblings(primary: Path, skill_name: str, hdirs: list[tuple[str, str, Pa
         elif primary_resolved is not None and sib_resolved == primary_resolved:
             relation = "symlink-target"
         elif primary_resolved is not None and primary_resolved.is_dir() and sib.is_dir():
-            relation = "identical-copy" if dirs_equal(primary_resolved, sib) else "differing-copy"
+            # A copy holding its own git history is never a plain duplicate
+            same = not nested_git_entries(sib) and dirs_equal(primary_resolved, sib)
+            relation = "identical-copy" if same else "differing-copy"
         else:
             relation = "other"
 
@@ -1188,18 +1193,21 @@ def cmd_inspect_local(args: argparse.Namespace) -> None:
     direct = expand_tilde(raw)
     if direct.is_file() and direct.name == "SKILL.md":
         direct = direct.parent
-    direct_is_skill = direct.is_symlink() or (direct.is_dir() and (direct / "SKILL.md").is_file())
+        looks_like_path = True
 
     candidates: list[Path] = []
     mode = "path"
-    if looks_like_path or direct_is_skill:
+    if looks_like_path:
         if direct.exists() or direct.is_symlink():
             candidates = [Path(os.path.abspath(str(direct)))]
     else:
         mode = "name"
         seen: set[Path] = set()
-        for _sc, _h_label, hdir in hdirs:
-            cand = Path(os.path.abspath(str(hdir / raw)))
+        places = [hdir / raw for _sc, _h_label, hdir in hdirs]
+        if (direct / "SKILL.md").is_file():
+            places.append(direct)
+        for place in places:
+            cand = Path(os.path.abspath(str(place)))
             cand_key = cand.parent.resolve() / cand.name
             if (cand.exists() or cand.is_symlink()) and cand_key not in seen:
                 seen.add(cand_key)
@@ -1239,8 +1247,10 @@ def cmd_inspect_local(args: argparse.Namespace) -> None:
             print(f"  symlink       -> {info['symlinkTarget']} (resolved: {info['resolvedPath']})")
         if info["inGarage"]:
             print("  in-garage     points inside garage/skills/")
-        if info["git"]["inGitRepo"]:
-            g = info["git"]
+        for nested in info["nestedGit"]:
+            print(f"  nested-git    {nested}")
+        if info["sourceGit"]["inGitRepo"]:
+            g = info["sourceGit"]
             flags = []
             flags.append("tracked" if g["tracked"] else "untracked")
             if g["dirty"]:
@@ -1251,6 +1261,36 @@ def cmd_inspect_local(args: argparse.Namespace) -> None:
             extra = f" -> {sib['symlinkTarget']}" if sib["isSymlink"] and sib["symlinkTarget"] else ""
             gt = " [git-tracked]" if sib["gitTracked"] else ""
             print(f"  sibling       {sib['relation']:<20} {sib['scope']}:{sib['harness']:<18} {sib['displayPath']}{extra}{gt}")
+
+
+def cmd_adopt(args: argparse.Namespace) -> None:
+    home = garage_home()
+    src = Path(os.path.abspath(str(expand_tilde(args.path))))
+    name = args.name
+    if not re.match(r"^[a-z0-9][a-z0-9-]*\Z", name):
+        raise SystemExit(f"Invalid skill name: {name!r} (use lowercase letters, digits, and hyphens)")
+    if not (src / "SKILL.md").is_file():
+        raise SystemExit(f"No SKILL.md in {src}")
+    if is_within(src, home) or is_within(home, src):
+        raise SystemExit(f"Cannot adopt {src}: it overlaps the garage at {home}")
+    dest = home / "skills" / name
+    if os.path.lexists(dest) or name in read_provenance():
+        raise SystemExit(f"Already parked: {name} (choose another name)")
+
+    # Copy beside the destination, so a failed copy never looks like a parked skill
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dest.with_name(f"{name}.tmp.{os.getpid()}")
+    try:
+        shutil.copytree(src, tmp, ignore=shutil.ignore_patterns(".git"))
+        os.replace(tmp, dest)
+    except OSError as err:
+        shutil.rmtree(tmp, ignore_errors=True)
+        problems = err.args[0] if isinstance(err, shutil.Error) else [str(err)]
+        detail = "\n".join(f"  {p[0]}: {p[2]}" if isinstance(p, tuple) else f"  {p}" for p in problems)
+        raise SystemExit(f"Could not copy all of {src}; nothing was parked:\n{detail}")
+    print(f"adopted         {contract_tilde(src)} -> {contract_tilde(dest)}")
+    if is_git_repo(home):
+        report_ignored_files(home, f"skills/{name}")
 
 
 def cmd_list(args: argparse.Namespace) -> None:
@@ -1355,6 +1395,11 @@ def build_parser() -> argparse.ArgumentParser:
     il.add_argument("--project", default=os.getcwd())
     il.add_argument("--json", action="store_true")
     il.set_defaults(func=cmd_inspect_local)
+
+    ad = sub.add_parser("adopt", help="Copy a whole local skill into the garage, without its .git")
+    ad.add_argument("path", help="Skill directory to copy (left untouched)")
+    ad.add_argument("name", help="Name to park it under")
+    ad.set_defaults(func=cmd_adopt)
 
     ws = sub.add_parser("wires", help="List recorded symlink wiring and verify live status")
     ws.add_argument("skill", nargs="?")
