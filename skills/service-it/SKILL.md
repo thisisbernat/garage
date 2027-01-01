@@ -33,18 +33,6 @@ Check whether the skill belongs to a **sharing group**:
 
 If no `sharedFiles` record exists under that `url` yet, run `python3 "$GARAGE_PY" shared-files "<name>"` to confirm none is needed. If a shared directory exists on disk without a record and all group members share the same `sha` and `ref`, adopt that common commit as the shared directory's base; if they disagree, stop and report the mismatch.
 
-Before fetching or merging, commit any uncommitted manual edits to each member skill as a checkpoint so local experiments stay preserved in git history:
-
-```sh
-python3 "$GARAGE_PY" checkpoint "<member>"
-```
-
-If the group uses a shared directory under `$GARAGE/<shared-dir>`, commit any uncommitted edits in that shared directory separately before fetching or merging (using `--path` so it stays out of the upstream merge commit and preserves commas in directory names):
-
-```sh
-python3 "$GARAGE_PY" commit "edit: local changes to <shared-dir>" --path "<shared-dir>"
-```
-
 ## 2. Resolve what upstream has now
 
 - If the recorded `ref` is a tag (check `git ls-remote --tags <url>`), find the newest tag and resolve its commit SHA via the peeled `refs/tags/<tag>^{}` line (or the unpeeled line for a lightweight tag). Never pass `--refs` to `git ls-remote --tags`, as it strips the `^{}` commit lines.
@@ -85,7 +73,19 @@ done
 
 If `git ls-remote`, `curl`, or `git clone` fails, stop and report the error without mutating `$GARAGE`.
 
-## 4. Recompute tracked vs forked state (before merging)
+## 4. Checkpoint local edits and recompute tracked vs forked state (before merging)
+
+Now that both trees are fetched, commit any uncommitted manual edits to each member skill as a checkpoint so local experiments stay preserved in git history:
+
+```sh
+python3 "$GARAGE_PY" checkpoint "<member>"
+```
+
+If the group uses a shared directory under `$GARAGE/<shared-dir>`, commit any uncommitted edits in that shared directory separately before merging (using `--path` so it stays out of the upstream merge commit and preserves commas in directory names):
+
+```sh
+python3 "$GARAGE_PY" commit "edit: local changes to <shared-dir>" --path "<shared-dir>"
+```
 
 Compare each member in `$GARAGE/skills/<name>` against its base tree in `/tmp/service-<base-sha>/<path>` via `garage.py skill-state` (which ignores the frontmatter `name:` line owned by the garage for rebadging, and ignores known foreign sidecars from `KNOWN_SIDECARS` that the base carried and the local copy removed):
 
@@ -126,7 +126,7 @@ For every member merged cleanly:
 
 Put only the passes that found hits to the user in one concise prompt (report clean passes in step 8 without asking):
 - Adapt new foreign harness features with `tune-it`? (Marks the skill `forked`.)
-- Remove newly arrived or remaining foreign sidecars unused by wired harnesses? (Leaves the skill `tracked`.)
+- Remove newly arrived or remaining foreign sidecars unused by wired harnesses? (Leaves the skill's state as it is.)
 - Rewrite newly arrived stale names? (Marks edited skills or the `sharedFiles` record `forked`.)
 
 Hold approved instruction edits until step 7 commits the clean upstream merge so the two diffs stay separate in git history.
@@ -153,7 +153,7 @@ Hold approved instruction edits until step 7 commits the clean upstream merge so
    - If previously `unstated` and upstream now ships a license file, copy it in, set `license` and `licensePath`, and drop `licenseDeclared`/`licenseDeclaredIn`. Otherwise re-check declared licenses.
 5. Re-check `companionsMissing` and `shellPointers` (skipping `shellPointers` if conflict markers remain) and write the refreshed arrays back to the entry.
 6. **Commit the merge first, then apply approved adaptations** (pass one `--path` per serviced skill, shared directory if any, updated license, and `provenance.json` so unrelated uncommitted edits in other parked skills stay out of the service commits and filenames with commas stay intact):
-   - If any file carries `<<<<<<<` conflict markers, leave the merge uncommitted — tell the user to resolve the conflicts and run `python3 "$GARAGE_PY" commit "service: <name> <base-short>..<new-short>" --path "<serviced-path>" --path "provenance.json"` (repeating `--path` for each serviced path). If step 6 also approved adaptations, sidecar removals, or stale-name rewrites for cleanly merged sharing-group members, resume and apply those deferred changes after the merge commit and commit them separately.
+   - If any file carries `<<<<<<<` conflict markers, leave the merge uncommitted — tell the user to resolve the conflicts and run `python3 "$GARAGE_PY" commit "service: <name> <base-short>..<new-short>" --path "<serviced-path>" --path "provenance.json"` (repeating `--path` for each serviced path). If step 6 also approved adaptations, sidecar removals, or stale-name rewrites for cleanly merged sharing-group members, resume and apply those deferred changes after the merge commit, update `"state"` as in the last case below, and commit them separately.
    - If every file merged cleanly and step 6 approved no instruction edits (only optional sidecar removal), run `tune-it --remove` if approved, then commit once (repeating `--path` for each serviced path):
      ```sh
      python3 "$GARAGE_PY" commit "service: <name> <base-short>..<new-short>" --path "<serviced-path>" --path "provenance.json"
