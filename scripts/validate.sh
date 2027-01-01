@@ -459,6 +459,7 @@ if [ -n "${UV_MANAGED_PYTHON:-}${UV_NO_MANAGED_PYTHON:-}" ]; then
   echo "UV_MANAGED_PYTHON and UV_NO_MANAGED_PYTHON should be unset when passing --python-preference" >&2
   exit 92
 fi
+# No Python until the first `run` downloads one, which must not start from the caller's directory.
 if [ "${1:-}" = "python" ]; then
   [ -e "$UV_LOG.downloaded" ] || exit 1
   echo /managed/python3
@@ -743,11 +744,11 @@ EOF
     rm -rf "$OC_TMP"
   }
   trap cleanup_oc EXIT
-  for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
-    curl -sf -u opencode:validate-test "http://127.0.0.1:$OC_PORT/api/plugin" >/dev/null 2>&1 && break
+  # The server answers before it has loaded its plugins, and lists none until then.
+  for _ in $(seq 1 75); do
+    curl -sf -u opencode:validate-test "http://127.0.0.1:$OC_PORT/api/plugin" 2>/dev/null | grep -q '"garage"' && break
     sleep 0.2
   done
-  sleep 0.5
   curl -sf -u opencode:validate-test "http://127.0.0.1:$OC_PORT/api/plugin" | python3 -c '
 import json, sys
 plugins = {p["id"]: p["state"]["status"] for p in json.load(sys.stdin)["data"]}
