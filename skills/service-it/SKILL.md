@@ -137,7 +137,7 @@ Apply whichever options the user approves (passing both `--for` and `--forge git
    - `sha` and `ref` to the newly fetched commit/ref.
    - `takenAt` to today (`YYYY-MM-DD`).
    - `state` to step 4's result — or `"forked"` if step 6 adapted instructions or rewrote stale names inside that skill.
-   - Preserve any existing `forge` field, and set `"forge": "gitlab"` if step 6 adapted forge assumptions with `tune-it --forge gitlab`.
+   - Preserve any existing `forge` field (`provenance-set` replaces the rest of the entry but keeps a recorded `forge` you leave out; pass `"forge": null` to clear it), and set `"forge": "gitlab"` if step 6 adapted forge assumptions with `tune-it --forge gitlab`.
    - Symlink wiring lives in gitignored `wiring.json` and automatically reflects the updated files in `$GARAGE/skills/<name>`.
 2. Update the `sharedFiles` record under `<url>` (if any) with the new `sha`, `ref`, and derived `state`.
 3. Re-run `python3 "$GARAGE_PY" shared-files "<name>"` on cleanly merged bodies. If upstream introduced a new escaping pointer to a shared directory not yet tracked, report it clearly.

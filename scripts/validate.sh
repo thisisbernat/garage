@@ -175,6 +175,27 @@ EOF
     [ ! -L "$fake_project/.opencode/skills/alpha-two" ]
     ! grep -q "alpha-two" "$fake_project/.git/info/exclude"
     "$py_bin" "$GARAGE_PY" provenance-delete alpha-two
+
+    # Test the forge field: recorded, kept when left out, moved by a rebadge, cleared by null, limited to known forges
+    echo '{"state": "forked", "forge": "gitlab"}' | "$py_bin" "$GARAGE_PY" provenance-set gamma
+    echo '{"state": "forked", "takenAt": "2026-12-09"}' | "$py_bin" "$GARAGE_PY" provenance-set gamma 2>/dev/null
+    grep -q '"forge": "gitlab"' "$fake_garage/provenance.json"
+    grep -q '"takenAt": "2026-12-09"' "$fake_garage/provenance.json"
+    "$py_bin" "$GARAGE_PY" list | grep -q "^gamma .*forge=gitlab$"
+    "$py_bin" "$GARAGE_PY" rebadge-wires gamma gamma-two
+    "$py_bin" "$GARAGE_PY" list | grep -q "^gamma-two .*forge=gitlab$"
+    for bad in '"github"' '""' '["gitlab"]'; do
+      if echo "{\"state\": \"tracked\", \"forge\": $bad}" | "$py_bin" "$GARAGE_PY" provenance-set gamma-two 2>/dev/null; then
+        echo "provenance-set accepted forge $bad" >&2
+        exit 1
+      fi
+    done
+    "$py_bin" "$GARAGE_PY" list | grep -q "^gamma-two .*forked .*forge=gitlab$"
+    echo '{"state": "forked", "forge": null}' | "$py_bin" "$GARAGE_PY" provenance-set gamma-two
+    if grep -q '"forge"' "$fake_garage/provenance.json"; then
+      echo "forge survived an explicit null" >&2
+      exit 1
+    fi
   )
   rm -rf "$tmp_dir"
   echo "  ok: smoke tests passed ($label)"
