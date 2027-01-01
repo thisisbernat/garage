@@ -27,6 +27,7 @@ Notes on approximate boundaries:
 | Foreign | Source | Claude Code | Codex | Antigravity | OpenCode | Portable | Tier |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | `claude-*-sonnet*` / `sonnet` | Any | `sonnet` | omit / default model | `inherit` (or `flash` for fast tasks) | `provider/model` or omit (configured default) | omit hardcoded model pin | exact (Claude) / approximate (other) |
+| `claude-fable-*` / `fable` | Any | `fable` | omit / high-reasoning model | `pro` | `provider/model` or omit | omit hardcoded model pin | exact (Claude) / approximate (other) |
 | `claude-*-opus*` / `opus` | Any | `opus` | omit / high-reasoning model | `pro` | `provider/model` or omit | omit hardcoded model pin | exact (Claude) / approximate (other) |
 | `claude-*-haiku*` / `haiku` | Any | `haiku` | omit / fast model | `flash` or `flash_lite` | `small_model` or omit | omit hardcoded model pin | exact (Claude) / approximate (other) |
 | `grok-*` / `o3` / `gpt-*` / `gemini-*` | Other provider | `sonnet` or `opus` (by tier) | native OpenAI model or omit | `inherit` / `pro` / `flash` (by tier) | `provider/model` or omit | omit hardcoded model pin | approximate |
