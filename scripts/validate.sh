@@ -1087,7 +1087,8 @@ EOF
       expect_refusal "is not a symlink" "$py_bin" "$GARAGE_PY" wire mine --scope user --harness claude,codex,opencode
       grep -q '"~/.claude/skills/mine"' "$fake_garage/pruned.json"
       [ -f "$adopt_home/.claude/skills/mine/SKILL.md" ] && [ ! -L "$adopt_home/.claude/skills/mine" ]
-      rm -rf "$adopt_home/.claude/skills/mine" "$adopt_project/.claude/skills/mine"
+      "$py_bin" "$GARAGE_PY" commit "park: mine (authored)" --path skills/mine >/dev/null
+      "$py_bin" "$GARAGE_PY" remove-adopted mine "$adopt_home/.claude/skills/mine" "$adopt_project/.claude/skills/mine" >/dev/null
       "$py_bin" "$GARAGE_PY" wire mine --scope user --harness claude,codex,opencode >/dev/null
       "$py_bin" "$GARAGE_PY" wire mine --scope project --harness claude --project "$adopt_project" --exclude >/dev/null
       "$py_bin" - "$fake_garage" <<'EOF'
@@ -1118,7 +1119,8 @@ run_safe_removal_tests() {
     export GARAGE_HOME="$tmp_dir/garage"
     garage() { "$py_bin" "$GARAGE_PY" "$@"; }
     git_t() { git -c user.name=test -c user.email=test@local "$@"; }
-    local orig="$HOME/.claude/skills/solo" copy="$HOME/.config/opencode/skills/solo"
+    local orig="$HOME/.claude/skills/solo" copy="$HOME/.config/opencode/skills/solo" link="$HOME/.agents/skills/solo"
+    local parked="$GARAGE_HOME/skills/solo" out
     mkdir -p "$orig/agents" "$HOME/.config/opencode/skills" "$HOME/.agents/skills" "$tmp_dir/lib"
     printf -- '---\nname: solo\ndescription: "Solo."\n---\n\nBody.\n' > "$orig/SKILL.md"
     echo 'echo run' > "$orig/run.sh"
@@ -1137,6 +1139,82 @@ run_safe_removal_tests() {
     [ "$(relation)" = "differing-copy" ]
     chmod -x "$copy/run.sh"
     rm -r "$orig/lib" && ln -s "$tmp_dir/lib" "$orig/lib"
+    ln -s "$orig" "$link"
+
+    # Nothing goes before the garage has committed it
+    garage adopt "$orig" solo-two >/dev/null
+    expect_failure garage remove-adopted no-such-skill "$orig"
+    expect_refusal "no saved copy of this version of" garage remove-adopted solo-two "$orig"
+    # A new name: and a later adaptation are the garage's own changes, so the raw commit still counts
+    sed -i.bak 's/^name: solo$/name: solo-two/' "$parked-two/SKILL.md" && rm "$parked-two/SKILL.md.bak"
+    garage commit "park: solo-two (authored)" >/dev/null
+    echo "Adapted." >> "$parked-two/SKILL.md"
+    rm -r "$parked-two/agents"
+    garage commit "tune: solo-two for codex" >/dev/null
+
+    # A file edited, added or made executable since then keeps its directory, and the links to it
+    expect_kept() {
+      local why="$1" path
+      shift
+      for path in "$@"; do
+        expect_refusal "$why" garage remove-adopted solo-two "$path"
+        [ -e "$path/SKILL.md" ]
+      done
+    }
+    cp -p "$orig/SKILL.md" "$tmp_dir/SKILL.md"
+    echo "Late edit." >> "$orig/SKILL.md"
+    expect_kept "this version of SKILL.md" "$orig" "$link"
+    cp -p "$tmp_dir/SKILL.md" "$orig/SKILL.md"
+    echo "late" > "$orig/late.md"
+    expect_kept "this version of late.md" "$orig" "$link"
+    rm "$orig/late.md"
+    chmod +x "$orig/run.sh"
+    expect_kept "this version of run.sh" "$orig"
+    chmod -x "$orig/run.sh"
+    # also when git ignores the file, where only the garage's working copy holds it
+    echo "late" >> "$orig/notes.tmp.md"
+    expect_kept "this version of notes.tmp.md" "$orig"
+    echo "private" > "$orig/notes.tmp.md"
+    echo "late" >> "$tmp_dir/lib/lib.md"
+    expect_kept "this version of lib/lib.md" "$orig"
+    echo "shared" > "$tmp_dir/lib/lib.md"
+    ln -s "$tmp_dir/nowhere" "$orig/dangling.md"
+    expect_kept "can't be read" "$orig"
+    rm "$orig/dangling.md"
+
+    # Git history of its own, tracking by another repository, and garage links each need more than a match
+    git -C "$orig" init -q
+    expect_kept "git history of its own in .git" "$orig"
+    git -C "$HOME" init -q
+    git_t -C "$HOME" add .config
+    expect_kept "git tracks it in" "$copy"
+    ln -s "$parked-two" "$HOME/.agents/skills/solo-two"
+    expect_kept "leads into the garage" "$HOME/.agents/skills/solo-two" "$parked-two"
+
+    # One changed path doesn't hold back the others, and a link goes before the directory it points to
+    echo "late" > "$copy/late.md"
+    if out="$(garage remove-adopted solo-two "$orig" "$link" "$copy" "$tmp_dir/gone" --discard-git --git-tracked)"; then
+      echo "remove-adopted exited 0 with a path kept" >&2
+      exit 1
+    fi
+    [ "$(cut -c1-16 <<<"$out")" = $'removed         \nremoved         \nkept            \nalready gone    ' ]
+    [ ! -e "$orig" ] && [ ! -L "$link" ] && [ -f "$copy/late.md" ] && [ -f "$tmp_dir/lib/lib.md" ]
+    rm "$copy/late.md"
+    garage remove-adopted solo-two "$copy" --git-tracked >/dev/null
+    [ ! -e "$copy" ] && [ -f "$parked-two/SKILL.md" ]
+
+    # A garage without git compares with its working copy
+    export GARAGE_HOME="$tmp_dir/plain"
+    garage init --no-git >/dev/null
+    mkdir -p "$orig"
+    cp -p "$tmp_dir/SKILL.md" "$orig/SKILL.md"
+    garage adopt "$orig" solo >/dev/null
+    echo "late" >> "$orig/SKILL.md"
+    expect_kept() { expect_refusal "$1" garage remove-adopted solo "$2"; [ -e "$2/SKILL.md" ]; }
+    expect_kept "this version of SKILL.md" "$orig"
+    cp -p "$tmp_dir/SKILL.md" "$orig/SKILL.md"
+    garage remove-adopted solo "$orig" >/dev/null
+    [ ! -e "$orig" ]
   )
   rm -rf "$tmp_dir"
   echo "  ok: safe removal tests passed ($label)"

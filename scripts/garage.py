@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import io
 import json
 import os
 import re
@@ -1364,8 +1365,11 @@ def git_info_for(path: Path) -> dict[str, Any]:
     }
 
 
-def dir_snapshot(root: Path) -> dict[str, tuple[bytes, bool]] | None:
-    """Each file's content and executable bit, or None when some of it can't be compared."""
+def dir_snapshot(root: Path, follow_links: bool = False) -> dict[str, tuple[bytes, bool]] | None:
+    """Each file's content and executable bit, or None when some of it can't be compared.
+
+    With follow_links, a linked directory counts as its content, the way `adopt` copies it.
+    """
     snap: dict[str, tuple[bytes, bool]] = {}
     walk_failed = False
 
@@ -1373,12 +1377,13 @@ def dir_snapshot(root: Path) -> dict[str, tuple[bytes, bool]] | None:
         nonlocal walk_failed
         walk_failed = True
 
-    for dirpath, dirnames, filenames in os.walk(root, onerror=on_error):
+    for dirpath, dirnames, filenames in os.walk(root, onerror=on_error, followlinks=follow_links):
         if walk_failed:
             return None
         filtered = sorted(d for d in dirnames if d != ".git")
         for d in filtered:
-            if (Path(dirpath) / d).is_symlink():
+            dpath = Path(dirpath) / d
+            if dpath.is_symlink() and (not follow_links or is_within(Path(dirpath), dpath)):
                 return None
         dirnames[:] = filtered
         for fname in sorted(filenames):
@@ -1621,6 +1626,118 @@ def cmd_adopt(args: argparse.Namespace) -> None:
     print(f"adopted         {contract_tilde(src)} -> {contract_tilde(dest)}")
     if is_git_repo(home):
         report_ignored_files(home, f"skills/{name}")
+
+
+def without_frontmatter_name(data: bytes) -> bytes:
+    fh = io.BytesIO(data)
+    end = find_frontmatter_end(fh)
+    return data if end is None else b"".join(iter_frontmatter_without_name(fh, end)) + data[end:]
+
+
+def committed_versions(home: Path, target: str) -> set[tuple[str, bool, str]]:
+    """(path, executable, blob) of every version of every file under target that the garage's history holds."""
+    spec = literal_pathspec(target)
+    commits = git_bytes(home, ["rev-list", "--full-history", "HEAD", "--", spec])
+    raw = git_bytes(
+        home,
+        ["diff-tree", "--stdin", "--root", "-m", "-r", "-z", "--raw", "--no-abbrev", "--no-renames", "--no-commit-id", "--", spec],
+        stdin=commits,
+    )
+    fields = raw.split(b"\0")
+    versions: set[tuple[str, bool, str]] = set()
+    for meta, name in zip(fields[::2], fields[1::2]):
+        _old_mode, mode, _old_blob, blob, _status = meta.decode().split()
+        if mode in ("100644", "100755"):
+            versions.add((os.fsdecode(name), mode == "100755", blob))
+    return versions
+
+
+def files_garage_lacks(home: Path, skill: str, source: Path) -> list[str] | None:
+    """Files of a local skill whose current version the garage couldn't give back, or None if it can't be read.
+
+    The garage's history has to hold each one. Its working copy is enough for a file git ignores, and for
+    all of them in a garage without git. The frontmatter name: is the garage's to change, so it doesn't count.
+    """
+    snap = dir_snapshot(source, follow_links=True)
+    if snap is None:
+        return None
+    target = f"skills/{skill}"
+    in_git = is_git_repo(home)
+    versions = committed_versions(home, target) if in_git else set()
+    ignored = ignored_files(home, target) if in_git else []
+    skill_mds = [
+        (git_bytes(home, ["cat-file", "blob", blob]), executable)
+        for path, executable, blob in versions
+        if path == f"{target}/SKILL.md"
+    ]
+
+    lacking: list[str] = []
+    for rel, (data, executable) in snap.items():
+        path = f"{target}/{rel}"
+        if in_git:
+            blob = git_bytes(home, ["hash-object", "--stdin", f"--path={path}"], stdin=data).decode().strip()
+            if (path, executable, blob) in versions:
+                continue
+        copies = skill_mds if rel == "SKILL.md" else []
+        if not in_git or any(path == p or (p.endswith("/") and path.startswith(p)) for p in ignored):
+            copy = home / path
+            if copy.is_file():
+                copies = [*copies, (copy.read_bytes(), bool(copy.stat().st_mode & stat.S_IXUSR))]
+        if (data, executable) in copies:
+            continue
+        if rel == "SKILL.md" and (without_frontmatter_name(data), executable) in [
+            (without_frontmatter_name(d), x) for d, x in copies
+        ]:
+            continue
+        lacking.append(rel)
+    return lacking
+
+
+def reason_to_keep(home: Path, skill: str, path: Path, git_tracked: bool, discard_git: bool) -> str | None:
+    if is_within(path, home) or is_within(home, path):
+        return f"it leads into the garage at {contract_tilde(home)} (`unwire` removes garage links)"
+    if not path.is_dir():
+        return "it is not a skill directory or a link to one"
+    git = git_info_for(path)
+    if git["tracked"] and git["repoRoot"] != contract_tilde(path.resolve()) and not git_tracked:
+        return f"git tracks it in {git['repoRoot']} (--git-tracked once the user agrees)"
+    if not path.is_symlink():
+        nested = [p.relative_to(path).as_posix() for p in nested_git_entries(path)]
+        if nested and not discard_git:
+            return f"it holds git history of its own in {', '.join(nested)} (--discard-git once the user agrees)"
+    lacking = files_garage_lacks(home, skill, path)
+    if lacking is None:
+        return "some of it can't be read"
+    if lacking:
+        return f"the garage has no saved copy of this version of {', '.join(lacking)}"
+    return None
+
+
+def cmd_remove_adopted(args: argparse.Namespace) -> None:
+    home = garage_home()
+    if not SKILL_NAME_RE.fullmatch(args.skill) or not (home / "skills" / args.skill / "SKILL.md").is_file():
+        raise SystemExit(f"Parked skill not found: {args.skill}")
+    kept = False
+    # Links first: removing the directory they point to would leave them dangling, with nothing to compare
+    for path in sorted((Path(os.path.abspath(str(expand_tilde(p)))) for p in args.paths), key=lambda p: not p.is_symlink()):
+        if not os.path.lexists(path):
+            print(f"already gone    {contract_tilde(path)}")
+            continue
+        reason = reason_to_keep(home, args.skill, path, args.git_tracked, args.discard_git)
+        if reason is None:
+            try:
+                if path.is_symlink():
+                    path.unlink()
+                else:
+                    shutil.rmtree(path)
+                print(f"removed         {contract_tilde(path)}")
+                continue
+            except OSError as err:
+                reason = f"could not remove all of it: {err}"
+        kept = True
+        print(f"kept            {contract_tilde(path)}: {reason}")
+    if kept:
+        raise SystemExit(1)
 
 
 def cmd_list(args: argparse.Namespace) -> None:
@@ -2853,6 +2970,13 @@ def build_parser() -> argparse.ArgumentParser:
     ad.add_argument("path", help="Skill directory to copy (left untouched)")
     ad.add_argument("name", help="Name to park it under")
     ad.set_defaults(func=cmd_adopt)
+
+    ra = sub.add_parser("remove-adopted", help="Delete local copies of (or links to) an adopted skill, keeping any the garage could not give back")
+    ra.add_argument("skill", help="Name it is parked under")
+    ra.add_argument("paths", nargs="+", metavar="path", help="Skill directory, or symlink to one (only the link is removed)")
+    ra.add_argument("--git-tracked", action="store_true", help="Also delete a path that a git repository tracks")
+    ra.add_argument("--discard-git", action="store_true", help="Also delete a directory holding git history of its own")
+    ra.set_defaults(func=cmd_remove_adopted)
 
     ws = sub.add_parser("wires", help="List recorded symlink wiring and verify live status")
     ws.add_argument("skill", nargs="?")

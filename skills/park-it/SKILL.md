@@ -246,26 +246,29 @@ If step 3 placed a new shared directory, record it with `python3 "$GARAGE_PY" pr
 
 **Commit the raw park first, then apply approved adaptations**:
 Determine the selected `--for <target>` from the user's wiring choice in step 5 (`portable` when multiple harnesses were selected, that single harness when one was selected, or the active harness if parked in the garage only). Whenever the planned wires include a project-scoped Antigravity wire, pass `--scope project` to `garage.py sidecars` so `agents/openai.yaml` stays preserved for Codex through `<project>/.agents/skills/<name>`. If that target or planned project scope differs from step 5's `--detect` pass, re-run `tune-it --detect --for "<target>"` (passing `--scope project` to `sidecars` when applicable); if the findings or removable sidecars differ from what the user already approved in step 5, show the delta and confirm before applying.
-1. If step 5 approved no instruction edits (no harness or forge adaptation, no stale-name rewrites, no fixes to an `authored` skill): run `tune-it --remove --for "<target>"` (with `--scope project` on `sidecars` when applicable) on `$GARAGE/skills/<name>` if removal was approved and removable sidecars remain, then commit once:
+1. If step 5 approved no instruction edits (no harness or forge adaptation, no stale-name rewrites, no fixes to an `authored` skill), and no sidecar removal from an `authored` skill (no upstream keeps that file, so item 2 commits it first): run `tune-it --remove --for "<target>"` (with `--scope project` on `sidecars` when applicable) on `$GARAGE/skills/<name>` if removal was approved and removable sidecars remain, then commit once:
    ```sh
    python3 "$GARAGE_PY" commit "park: <name> @ <short-sha>"
    ```
    (Use `park: <name> (authored)` for an `authored` skill, or `park: <name> (unpinned)` for a third-party one with no `sha`.)
-2. If step 5 approved any instruction edit:
+2. If step 5 approved any instruction edit, or a sidecar removal from an `authored` skill:
    - Commit the unedited copy **first**, with the same message as in item 1.
    - Apply the approved edits (one `tune-it` run with `--for "<target>"` if harness adaptation was approved and `--forge gitlab` if forge adaptation was, `tune-it --remove --for "<target>"` with `--scope project` on `sidecars` when applicable if approved and removable sidecars remain, piping reviewed lines to `python3 "$GARAGE_PY" rewrite-mentions`, and/or the fixes to an `authored` skill, which end with `python3 "$GARAGE_PY" validate-skill "<name>"` exiting 0).
    - Re-run `python3 "$GARAGE_PY" shell-pointers "<name>"` if the skill's instructions changed, and update `shellPointers` in its entry to match.
-   - Update `"state"` to `"forked"` in `provenance.json` on every edited record (a third-party skill if its instructions changed — an `authored` one stays `"authored"` — and the `sharedFiles` record if a shared file was rewritten), add `"forge": "gitlab"` to the skill's entry if `tune-it --forge gitlab` edited it, and commit the adaptation separately (`tune: <name> for <target-summary>`, such as `portable`, `gitlab`, or `codex+gitlab`, `park: rewrite stale names in <name>`, or `park: fix <name>`). That keeps the exact diff between the raw copy and your adaptation in git history.
+   - Update `"state"` to `"forked"` in `provenance.json` on every edited record (a third-party skill if its instructions changed — an `authored` one stays `"authored"` — and the `sharedFiles` record if a shared file was rewritten), add `"forge": "gitlab"` to the skill's entry if `tune-it --forge gitlab` edited it, and commit the adaptation separately (`tune: <name> for <target-summary>`, such as `portable`, `gitlab`, or `codex+gitlab`, `tune: remove unused sidecars from <name>`, `park: rewrite stale names in <name>`, or `park: fix <name>`). That keeps the exact diff between the raw copy and your adaptation in git history.
 
-**Remove the approved originals (Branch B only)**, and only once the park is committed and, when `$GARAGE` is a git repo, this lists `skills/<name>/SKILL.md`:
+**Remove the approved originals (Branch B only)**, once the park is committed. Use `remove-adopted` rather than `rm`: any of them may have changed while the user was answering, and it compares each one with what the garage saved right before deleting it. For a symlink, it removes only the link.
 
 ```sh
-git -C "$GARAGE" ls-tree -r --name-only HEAD -- "skills/<name>"
+# The approved Replaceable siblings, and no other sibling:
+python3 "$GARAGE_PY" remove-adopted "<name>" "<sibling-path>" ["<sibling-path>"...]
+# The original, if its removal was approved:
+python3 "$GARAGE_PY" remove-adopted "<name>" "<path>" [--git-tracked] [--discard-git]
 ```
 
-- For a symlink (`isSymlink == true`), remove only the link: `rm "<path>"`, with no trailing slash.
-- Otherwise remove the directory: `rm -rf "<path>"`.
-- Remove each approved **Replaceable** sibling the same way, and no other sibling.
+Pass `--git-tracked` only if step 5's prompt said that git tracks the original, and `--discard-git` only if it said that the original holds git history of its own.
+
+It exits non-zero and prints a `kept` line for each path it left in place, with the reason. Don't delete those another way: report the reason, ask the user again, and until that is settled treat the path as one the original or a sibling keeps.
 
 Create the requested wires with `garage.py wire` (recorded in gitignored `$GARAGE/wiring.json`). For Branch B, leave out every harness whose `<name>` path the original or a sibling keeps: `wire` refuses the whole call over a real file or directory, and silently replaces a symlink that points elsewhere.
 
