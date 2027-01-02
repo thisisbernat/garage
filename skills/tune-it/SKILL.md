@@ -21,7 +21,7 @@ A skill written elsewhere often carries its author's harness (`subagent_type: ge
   - `--detect`: report every finding (and unused foreign sidecars when the harness axis is active) without writing any file.
   - `--remove`: harness axis only. Delete unused foreign sidecars, leave instructions untouched, and leave a parked skill's `state` as it is. Say that `--forge` has no effect if it was passed too.
 
-`tune-it` never asks for confirmation on its own: when called mid-flow by another garage skill (`park-it`, `service-it`, or `drive-it-out`), the caller owns the gate, git checkpoints, and provenance updates (`state` and `forge`); when invoked directly by the user, the invocation itself is the gate.
+`tune-it` never asks for confirmation on its own: when called mid-flow by another garage skill (`park-it`, `service-it`, or `drive-it-out`), the caller owns the gate, git checkpoints, and provenance updates (`state` and `forge`); when invoked directly by the user, the invocation itself is the gate (the only exception is deleting a foreign sidecar with no git history during direct `--remove`, which requires explicit agreement).
 
 ## Foreign features and sidecars (harness axis)
 
@@ -73,9 +73,9 @@ Read `<dir>/SKILL.md` whole. Then sweep `<dir>` for the active axis's markers so
   ```sh
   grep -rniE "subagent_type|readonly|isolation|run_in_background|generalPurpose|AskUserQuestion|ask_question|invoke_subagent|call_mcp_tool|grok-|gpt-|\bo3\b|claude-[a-z0-9-]+|gemini-[a-z0-9-]+|\b(sonnet|opus|haiku)\b|model:|Task (tool|subagent)|Skill tool|mcps/|~/.cursor|~/.claude|~/.codex|~/.gemini|~/.config/opencode" "<dir>"
   ```
-- **Harness sidecar check** (wiring-aware for parked skills; for a local non-parked directory, pass an explicit path such as `./<dir>` so a bare name is not resolved as a parked skill; pass `--scope project` when evaluating a planned project wire not yet in `wiring.json`):
+- **Harness sidecar check** (wiring-aware for parked skills; for a local non-parked directory, pass an explicit path such as `./<dir>` so a bare name is not resolved as a parked skill; pass `--scope project` when evaluating a planned project wire not yet in `wiring.json`; pass `--ignore-wiring` when evaluating a parked skill being driven out, so active garage wiring does not retain sidecars unused at the destination):
   ```sh
-  python3 "<this-skill-base-dir>/../../scripts/garage.py" sidecars "<skill-or-explicit-path>" --for "<target>" [--scope user|project]
+  python3 "<this-skill-base-dir>/../../scripts/garage.py" sidecars "<skill-or-explicit-path>" --for "<target>" [--scope user|project] [--ignore-wiring]
   ```
   Treat only rows marked `removable` as removable foreign sidecars; report rows marked `kept` as in use by an active harness.
 - **Forge axis grep** (`--forge gitlab`): run the sweep command under `## Marker sweep pattern` in [references/forge-assumptions.md](./references/forge-assumptions.md), and also read for review-model or CI assumptions that use none of those literal tokens. If the skill is parked and `python3 "<this-skill-base-dir>/../../scripts/garage.py" shared-files "<name>"` prints a shared directory, sweep that directory too, and only report its hits: other skills run the same files, so changing them is the user's call.
@@ -100,7 +100,7 @@ List every finding with:
 When the harness axis is active, list unused foreign sidecars in a separate section: path, owner harness, and why it is unused for the target and active wiring.
 
 - **On `--detect`**: stop here and state explicitly that nothing on disk changed.
-- **On `--remove`**: if invoked directly on a parked skill, first run step 4's `checkpoint`. If `checkpoint` exits non-zero, stop and report the error without deleting anything. If it reports that the garage is not a git repository, leave the sidecars in place (or delete them only after the user explicitly agrees they cannot be recovered); otherwise leave in place (and report) any sidecar it prints as `not saved` (including via an ignored parent directory), since no history holds that file. Then delete only the remaining listed unused foreign sidecars and prune any empty parent directory they leave behind (`rm "<dir>/<path>" && rmdir "$(dirname "<dir>/<path>")" 2>/dev/null || true`), then jump to step 6. Leave `SKILL.md` and all instructions untouched.
+- **On `--remove`**: if invoked directly on a parked skill, first run step 4's `checkpoint`. If `checkpoint` exits non-zero, stop and report the error without deleting anything. If it prints `not saved` (because the garage is not a git repository, or git ignores the sidecar or a parent directory), no history holds those files: leave any affected sidecar in place and report it, or delete it only after the user explicitly agrees it cannot be recovered. Then delete the remaining listed unused foreign sidecars and prune any empty parent directory they leave behind (`rm "<dir>/<path>" && rmdir "$(dirname "<dir>/<path>")" 2>/dev/null || true`), then jump to step 6. Leave `SKILL.md` and all instructions untouched.
 
 ## 4. Substitute the lines
 
@@ -161,5 +161,5 @@ Summarize:
 - Forge hits in a shared directory, which stay as written: the converted skill still runs those files.
 - If invoked directly on a parked skill in `$GARAGE` (not called mid-flow by another garage skill): when instructions changed, update the skill's entry in `provenance.json` to set `"state": "forked"` (an `"authored"` skill stays `"authored"`) and, if `--forge <forge>` ran, record `"forge": "<forge>"` whatever the state, and update `shellPointers` from `garage.py shell-pointers "<name>"`, while preserving all other fields (leave `"state"` as it is on `--remove`), and create a checkpoint commit:
   - `python3 "<this-skill-base-dir>/../../scripts/garage.py" commit "tune: <name> for <target-summary>"` (for example, `portable`, `gitlab`, or `codex+gitlab`), or
-  - `python3 "<this-skill-base-dir>/../../scripts/garage.py" commit "tune: remove unused sidecars from <name>"` on `--remove`.
+  - `python3 "<this-skill-base-dir>/../../scripts/garage.py" commit "tune: remove unused sidecars from <name>" --path "skills/<name>"` on `--remove`, only when at least one sidecar was actually deleted.
 - Remind the user that static adaptation does not prove the skill works end-to-end — test it against real work.

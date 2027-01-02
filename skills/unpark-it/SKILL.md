@@ -27,80 +27,73 @@ Note:
 - Its `licensePath` and upstream `url`.
 - Whether it shares a directory under `sharedFiles`.
 
-## 2. Check if anything else in the garage depends on it
+## 2. Check dependencies and unsaved files
 
-Unless running `--unwire-only`, check whether any other parked skill or shared file mentions `<skill>`:
+Unless running `--unwire-only`:
 
-```sh
-python3 "$GARAGE_PY" find-mentions --old "<skill>"
-```
-
-Filter out hits inside `$GARAGE/skills/<skill>/` itself. If other parked skills call `<skill>`, list those callers clearly so the user knows removing it will leave dangling references.
+1. Check whether any other parked skill or shared file mentions `<skill>`:
+   ```sh
+   python3 "$GARAGE_PY" find-mentions --old "<skill>"
+   ```
+   Filter out hits inside `$GARAGE/skills/<skill>/` itself. If other parked skills call `<skill>`, list those callers clearly so the user knows removing it will leave dangling references.
+2. Check for git-ignored files or nested `.git` blockers without modifying git history:
+   ```sh
+   python3 "$GARAGE_PY" checkpoint --dry-run "<skill>"
+   ```
+   If this is the last member of its `sharedFiles` group (check whether any remaining parked skill with that `url` still reaches `<shared-dir>` via `python3 "$GARAGE_PY" shared-files`), also run:
+   ```sh
+   python3 "$GARAGE_PY" checkpoint --dry-run --shared "<shared-dir>"
+   ```
+   - If either exits non-zero, stop and report the error: the skill stays parked and wired.
+   - If either prints `not saved` lines with `(ignored by git)`, carry each `<path>=sha256:<hex>` token to step 3 so the user can agree to lose them (or keep an unused `<shared-dir>`) in the same gate.
+   - If either prints `(garage is not a git repository)`, no git history holds the files (covered by step 3's confirmation; no `--discard` flag is needed in step 4).
 
 ## 3. Confirm before deleting
 
 Show a concise summary before making changes:
-- Mode: **unwire only** (list the specific symlink(s) to unlink) OR **full unpark** (list every symlink to unlink, `$GARAGE/skills/<skill>` to delete, whether the copy is `forked` or `authored` with its warning, any other parked skills that call it, and any license or shared directory that will be pruned because this is its last user).
+- Mode: **unwire only** (list the specific symlink(s) to unlink) OR **full unpark** (list every symlink to unlink, `$GARAGE/skills/<skill>` to delete, whether the copy is `forked` or `authored` with its warning, any other parked skills that call it, any license or shared directory that will be pruned because this is its last user, and any git-ignored `not saved` files from step 2 that no git history holds — noting that the user may copy them elsewhere first or keep an unused `<shared-dir>`).
 
 Ask the user to confirm (using your question tool if available, or directly in chat). On no, stop without changing anything.
 
-## 4. Checkpoint, then unwire symlinks
+## 4. Unwire or remove the garage copy
 
-Unless running `--unwire-only`, save any uncommitted edits to `$GARAGE`'s git history first, while nothing has been removed yet:
-
-```sh
-python3 "$GARAGE_PY" checkpoint "<skill>"
-```
-
-If this is the last member of its `sharedFiles` group (check whether any remaining parked skill with that `url` still reaches `<shared-dir>` via `python3 "$GARAGE_PY" shared-files`), also checkpoint the shared directory:
+If `--unwire-only`, unlink only the requested symlink(s) and jump to step 5:
 
 ```sh
-python3 "$GARAGE_PY" checkpoint --shared "<shared-dir>"
+python3 "$GARAGE_PY" unwire "<skill>" --path "<symlink-path>"
+# Or all links while keeping the skill parked:
+python3 "$GARAGE_PY" unwire "<skill>" --all
 ```
 
-- If either exits non-zero, stop here and report the error: the skill stays parked and wired.
-- If either prints `not saved` lines with `(ignored by git)`, no history holds those files. List them and continue only if the user agrees to lose them or has copied them elsewhere (for an unused `<shared-dir>`, the user may also choose to keep `<shared-dir>`). Carry each agreed `<path>=sha256:<hex>` pair to step 5.
-- If either prints `(garage is not a git repository)`, no git history holds the files (already covered by step 3's confirmation; no `--discard` flag is needed in step 5).
+Otherwise (full unpark):
 
-Then unlink:
-
-- To remove a single link (`--unwire-only` with a specific path):
-  ```sh
-  python3 "$GARAGE_PY" unwire "<skill>" --path "<symlink-path>"
-  ```
-- To remove all links (full unpark; run it even when `wires` lists none, since it also clears the skill's records in `pruned.json`):
-  ```sh
-  python3 "$GARAGE_PY" unwire "<skill>" --all
-  ```
-
-`garage.py unwire` verifies that each recorded link is actually a symlink pointing to `$GARAGE/skills/<skill>` before unlinking it, skips any non-symlink file or directory with a warning, and removes any matching entry from `<project>/.git/info/exclude`.
-
-If `--unwire-only`, stop here and jump to step 6.
-
-## 5. Remove the garage copy and clean up unused assets
-
-1. Delete the parked bundle inside `$GARAGE`, passing `--discard` once for each git-ignored `not saved` path (with its `sha256:<hex>` from step 4) the user agreed to lose:
+1. Delete the parked bundle inside `$GARAGE` **first**, passing `--discard` once for each git-ignored `<path>=sha256:<hex>` token from step 2 that the user agreed to lose:
    ```sh
-   python3 "$GARAGE_PY" remove-parked "<skill>" [--discard "<not-saved-path>=sha256:<hex>"]
+   python3 "$GARAGE_PY" remove-parked "<skill>" [--discard "<path>=sha256:<hex>"]
    ```
-   Use it rather than `rm`: it commits any edit made since step 4 and verifies each `--discard` digest before deleting. If it exits non-zero, the skill is still parked: report what it printed, ask about any new or changed file it names, and run it again with the updated `--discard` value before going on.
-2. Remove the entry from `$GARAGE/provenance.json`:
+   Use it rather than `rm`: it commits any pending local edits to git history and verifies each `--discard` digest before deleting. If it exits non-zero, the skill stays parked and wired: report what it printed, ask about any new or changed file it names, and run it again with the updated `--discard` token before going on.
+2. Once `remove-parked` succeeds, unlink every recorded symlink (run it even when `wires` lists none, since it also clears the skill's records in `pruned.json`):
+   ```sh
+   python3 "$GARAGE_PY" unwire "<skill>" --all
+   ```
+   `garage.py unwire` verifies that each recorded link is actually a symlink pointing to `$GARAGE/skills/<skill>` before unlinking it, skips any non-symlink file or directory with a warning, and removes any matching entry from `<project>/.git/info/exclude`.
+3. Remove the entry from `$GARAGE/provenance.json`:
    ```sh
    python3 "$GARAGE_PY" provenance-delete "<skill>"
    ```
-3. **Prune unused license**: If the entry carried `licensePath`, check whether any remaining entry in `$GARAGE/provenance.json` still references the same `licensePath`. If none does, delete `$GARAGE/licenses/<licensePath>` and prune any empty parent directories under `$GARAGE/licenses/`.
-4. **Prune unused shared directory**: If the skill belonged to a `sharedFiles` group under its `url`, check whether any remaining parked skill with that `url` still reaches that shared directory (via `python3 "$GARAGE_PY" shared-files`). If none does and the user agreed to remove `$GARAGE/<shared-dir>`, delete it through `remove-parked --shared` (passing `--discard "<not-saved-path>=sha256:<hex>"` for each git-ignored file in `<shared-dir>` the user agreed to lose), then delete the shared record:
+4. **Prune unused license**: If the entry carried `licensePath`, check whether any remaining entry in `$GARAGE/provenance.json` still references the same `licensePath`. If none does, delete `$GARAGE/licenses/<licensePath>` and prune any empty parent directories under `$GARAGE/licenses/`.
+5. **Prune unused shared directory**: If the skill belonged to a `sharedFiles` group under its `url`, check whether any remaining parked skill with that `url` still reaches that shared directory (via `python3 "$GARAGE_PY" shared-files`). If none does and the user agreed to remove `$GARAGE/<shared-dir>`, delete it through `remove-parked --shared` (passing `--discard "<path>=sha256:<hex>"` for each git-ignored token in `<shared-dir>` the user agreed to lose), then delete the shared record:
    ```sh
-   python3 "$GARAGE_PY" remove-parked --shared "<shared-dir>" [--discard "<not-saved-path>=sha256:<hex>"]
+   python3 "$GARAGE_PY" remove-parked --shared "<shared-dir>" [--discard "<path>=sha256:<hex>"]
    python3 "$GARAGE_PY" provenance-delete-shared "<url>"
    ```
-   If `remove-parked --shared` exits non-zero, `<shared-dir>` is still on disk: report what it printed, ask about any new or changed file it names, and either re-run with the updated `--discard` value or keep `$GARAGE/<shared-dir>` (skipping `provenance-delete-shared`).
-5. **Git checkpoint**: Record the removal in `$GARAGE` (note: if the user ever wants it back, everything but the `not saved` files remains recoverable from `git -C "$GARAGE" log`):
+   If `remove-parked --shared` exits non-zero, `<shared-dir>` is still on disk: report what it printed, ask about any new or changed file it names, and either re-run with the updated `--discard` token or keep `$GARAGE/<shared-dir>` (skipping `provenance-delete-shared`).
+6. **Git checkpoint**: Record the removal in `$GARAGE` (note: if the user ever wants it back, everything but the `not saved` files remains recoverable from `git -C "$GARAGE" log`):
    ```sh
    python3 "$GARAGE_PY" commit "unpark: <skill>"
    ```
 
-## 6. Report
+## 5. Report
 
 Report:
 - Every wire removed (and any `.git/info/exclude` line removed), plus any non-symlink path skipped for safety.

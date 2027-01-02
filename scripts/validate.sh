@@ -535,6 +535,8 @@ HOOK
     mkdir -p "$fake_garage/skills/alpha/agents"
     echo "interface: {}" > "$fake_garage/skills/alpha/agents/openai.yaml"
     "$py_bin" "$GARAGE_PY" sidecars alpha --for claude | grep -q "agents/openai.yaml.*kept"
+    "$py_bin" "$GARAGE_PY" sidecars alpha --for claude --ignore-wiring | grep -q "agents/openai.yaml.*removable"
+    "$py_bin" "$GARAGE_PY" sidecars alpha --for antigravity --scope project --ignore-wiring | grep -q "agents/openai.yaml.*kept"
     "$py_bin" "$GARAGE_PY" sidecars alpha --for codex | grep -qF "kept (--for codex"
     # Deleting Codex symlinks on disk (without unwire) must stop blocking cleanup
     rm "$fake_home/.agents/skills/alpha" "$fake_project/.agents/skills/alpha"
@@ -956,15 +958,23 @@ EOF
     git -C "$fake_garage" ls-tree -r --name-only HEAD -- skills/nested-repo | grep -q "^skills/nested-repo/notes.md$"
     git -C "$fake_garage" config --unset status.showUntrackedFiles
 
-    # Checkpoint must name the files git ignores, since a delete would lose them
+    # Checkpoint must name the files git ignores as copy-pasteable <path>=sha256:<hex> tokens
     [ -z "$("$py_bin" "$GARAGE_PY" checkpoint nested-repo)" ]
     echo "*.log" > "$fake_garage/skills/nested-repo/.gitignore"
     echo "precious" > "$fake_garage/skills/nested-repo/run.log"
     touch "$fake_garage/skills/nested-repo/.DS_Store"
-    cp_out="$("$py_bin" "$GARAGE_PY" checkpoint nested-repo)"
-    grep -q "^not saved  *skills/nested-repo/run.log " <<<"$cp_out"
+    # --dry-run reports git-ignored files without committing pending tracked edits
+    local head_before
+    head_before="$(git -C "$fake_garage" rev-parse HEAD)"
+    cp_out="$("$py_bin" "$GARAGE_PY" checkpoint --dry-run nested-repo)"
+    grep -q "^not saved  *skills/nested-repo/run.log=sha256:" <<<"$cp_out"
     expect_failure grep -q "DS_Store" <<<"$cp_out"
-    grep -q "^not saved  *skills/nested-repo/run.log " <<<"$("$py_bin" "$GARAGE_PY" checkpoint nested-repo)"
+    expect_failure grep -q "^checkpoint " <<<"$cp_out"
+    [ "$(git -C "$fake_garage" rev-parse HEAD)" = "$head_before" ]
+    cp_out="$("$py_bin" "$GARAGE_PY" checkpoint nested-repo)"
+    grep -q "^not saved  *skills/nested-repo/run.log=sha256:" <<<"$cp_out"
+    expect_failure grep -q "DS_Store" <<<"$cp_out"
+    grep -q "^not saved  *skills/nested-repo/run.log=sha256:" <<<"$("$py_bin" "$GARAGE_PY" checkpoint nested-repo)"
 
     # A file staged despite .gitignore is saved by the checkpoint, so it is not reported
     git -C "$fake_garage" add -f skills/nested-repo/run.log
@@ -1014,7 +1024,7 @@ assert d["candidates"][0]["inHarnessDir"] and not d["candidates"][1]["inHarnessD
     ln -s "$tmp_dir/scripts_a" "$fake_home/.claude/skills/cloned/scripts"
     echo "x" > "$fake_home/.claude/skills/cloned/draft.tmp.md"
     ad_out="$("$py_bin" "$GARAGE_PY" adopt "$fake_home/.claude/skills/cloned" cloned)"
-    grep -q "^not saved  *skills/cloned/draft.tmp.md " <<<"$ad_out"
+    grep -q "^not saved  *skills/cloned/draft.tmp.md=sha256:" <<<"$ad_out"
     [ ! -L "$fake_garage/skills/cloned/scripts" ]
     cmp "$tmp_dir/scripts_a/run.sh" "$fake_garage/skills/cloned/scripts/run.sh"
     [ ! -e "$fake_garage/skills/cloned/.git" ]
@@ -1211,27 +1221,40 @@ run_safe_removal_tests() {
     # remove-parked saves late edits first, keeps the skill over an ignored file nobody agreed to lose,
     # and checks each --discard digest so a late edit to an ignored file cannot be deleted under an old approval
     echo "late" > "$parked-two/late.md"
-    expect_refusal "skills/solo-two/notes.tmp.md=sha256:" garage remove-parked solo-two
+    local rp_refusal
+    if rp_refusal="$(garage remove-parked solo-two 2>&1)"; then
+      echo "Expected remove-parked to refuse over unapproved ignored file" >&2
+      exit 1
+    fi
+    grep -qF "skills/solo-two/notes.tmp.md=sha256:" <<<"$rp_refusal"
+    expect_failure grep -q "^not saved " <<<"$rp_refusal"
     [ -f "$parked-two/late.md" ]
     expect_refusal "Invalid --discard value" garage remove-parked solo-two --discard skills/solo-two/notes.tmp.md
     local notes_tok new_tok cache_tok
-    notes_tok="$(garage checkpoint solo-two | awk '$3 == "skills/solo-two/notes.tmp.md" {print $3 "=" $4}')"
+    notes_tok="$(garage checkpoint solo-two | awk '$3 ~ /^skills\/solo-two\/notes\.tmp\.md=sha256:/ {print $3}')"
     echo "later" > "$parked-two/late.md"
     echo "new" > "$parked-two/new.tmp.md"
     echo "cache/" > "$parked-two/.gitignore"
     mkdir -p "$parked-two/cache"
     echo "v1" > "$parked-two/cache/item.txt"
     expect_refusal "unapproved: skills/solo-two/cache=sha256:" garage remove-parked solo-two --discard "$notes_tok"
-    new_tok="$(garage checkpoint solo-two | awk '$3 == "skills/solo-two/new.tmp.md" {print $3 "=" $4}')"
-    cache_tok="$(garage checkpoint solo-two | awk '$3 == "skills/solo-two/cache/" {print $3 "=" $4}')"
+    new_tok="$(garage checkpoint solo-two | awk '$3 ~ /^skills\/solo-two\/new\.tmp\.md=sha256:/ {print $3}')"
+    cache_tok="$(garage checkpoint solo-two | awk '$3 ~ /^skills\/solo-two\/cache\/=sha256:/ {print $3}')"
     echo "edited" >> "$parked-two/notes.tmp.md"
     echo "v2" > "$parked-two/cache/item.txt"
     expect_refusal "changed since approval: skills/solo-two/cache=sha256:" garage remove-parked solo-two --discard "$notes_tok" --discard "$new_tok" --discard "$cache_tok"
     [ -f "$parked-two/notes.tmp.md" ]
-    notes_tok="$(garage checkpoint solo-two | awk '$3 == "skills/solo-two/notes.tmp.md" {print $3 "=" $4}')"
-    cache_tok="$(garage checkpoint solo-two | awk '$3 == "skills/solo-two/cache/" {print $3 "=" $4}')"
-    garage remove-parked solo-two --discard "$notes_tok" --discard "$new_tok" --discard "$cache_tok" >/dev/null
+    notes_tok="$(garage checkpoint solo-two | awk '$3 ~ /^skills\/solo-two\/notes\.tmp\.md=sha256:/ {print $3}')"
+    cache_tok="$(garage checkpoint solo-two | awk '$3 ~ /^skills\/solo-two\/cache\/=sha256:/ {print $3}')"
+    # Wire before remove-parked to verify unwire --all still works cleanly after remove-parked deletes the skill
+    garage wire solo-two --scope user --harness claude >/dev/null
+    local rp_ok
+    rp_ok="$(garage remove-parked solo-two --discard "$notes_tok" --discard "$new_tok" --discard "$cache_tok")"
+    expect_failure grep -q "^not saved " <<<"$rp_ok"
+    grep -q "^removed " <<<"$rp_ok"
     [ ! -e "$parked-two" ]
+    garage unwire solo-two --all >/dev/null
+    [ ! -L "$HOME/.claude/skills/solo-two" ]
     [ "$(git -C "$GARAGE_HOME" show HEAD:skills/solo-two/late.md)" = "later" ]
     for name in solo-two .. ""; do
       expect_refusal "Parked skill not found" garage remove-parked "$name"
@@ -1243,23 +1266,29 @@ run_safe_removal_tests() {
     echo "echo ok" > "$GARAGE_HOME/scripts/helper.sh"
     echo "secret" > "$GARAGE_HOME/scripts/local.tmp.sh"
     garage provenance-set-shared "https://github.com/example/shared" <<<'{"path": "scripts", "ref": "main", "sha": "0123456789abcdef0123456789abcdef01234567", "state": "tracked"}'
-    local sh_out sh_tok
+    local sh_out sh_tok sh_head_before
+    sh_head_before="$(git -C "$GARAGE_HOME" rev-parse HEAD)"
+    sh_out="$(garage checkpoint --dry-run --shared scripts)"
+    grep -q "^not saved  *scripts/local.tmp.sh=sha256:" <<<"$sh_out"
+    expect_failure grep -q "^checkpoint " <<<"$sh_out"
+    [ "$(git -C "$GARAGE_HOME" rev-parse HEAD)" = "$sh_head_before" ]
     sh_out="$(garage checkpoint --shared scripts)"
-    grep -q "^not saved  *scripts/local.tmp.sh  sha256:" <<<"$sh_out"
+    grep -q "^not saved  *scripts/local.tmp.sh=sha256:" <<<"$sh_out"
     grep -q "^checkpoint " <<<"$sh_out"
-    sh_tok="$(awk '$3 == "scripts/local.tmp.sh" {print $3 "=" $4}' <<<"$sh_out")"
+    sh_tok="$(awk '$3 ~ /^scripts\/local\.tmp\.sh=sha256:/ {print $3}' <<<"$sh_out")"
     echo "v2" > "$GARAGE_HOME/scripts/helper.sh"
     expect_refusal "unapproved: scripts/local.tmp.sh=sha256:" garage remove-parked --shared scripts
     [ -d "$GARAGE_HOME/scripts" ]
     echo "changed" >> "$GARAGE_HOME/scripts/local.tmp.sh"
     expect_refusal "changed since approval: scripts/local.tmp.sh=sha256:" garage remove-parked --shared scripts --discard "$sh_tok"
-    sh_tok="$(garage checkpoint --shared scripts | awk '$3 == "scripts/local.tmp.sh" {print $3 "=" $4}')"
-    # A nested git repository inside a shared directory must block checkpoint and removal
+    sh_tok="$(garage checkpoint --shared scripts | awk '$3 ~ /^scripts\/local\.tmp\.sh=sha256:/ {print $3}')"
+    # A nested git repository inside a shared directory must block checkpoint (including --dry-run) and removal
     mkdir -p "$GARAGE_HOME/scripts/vendor"
     echo "vendor" > "$GARAGE_HOME/scripts/vendor/lib.sh"
     git -C "$GARAGE_HOME/scripts/vendor" init -q
     git_t -C "$GARAGE_HOME/scripts/vendor" add lib.sh
     git_t -C "$GARAGE_HOME/scripts/vendor" commit -q -m "init vendor"
+    expect_refusal "nested git metadata inside scripts/: scripts/vendor/.git." garage checkpoint --dry-run --shared scripts
     expect_refusal "nested git metadata inside scripts/: scripts/vendor/.git." garage checkpoint --shared scripts
     expect_refusal "nested git metadata inside scripts/: scripts/vendor/.git." garage remove-parked --shared scripts --discard "$sh_tok"
     [ -d "$GARAGE_HOME/scripts/vendor/.git" ]
@@ -1279,6 +1308,7 @@ run_safe_removal_tests() {
     cp -p "$tmp_dir/SKILL.md" "$orig/SKILL.md"
     garage adopt "$orig" solo >/dev/null
     garage checkpoint solo | grep -q "^not saved  *skills/solo (garage is not a git repository)$"
+    garage checkpoint --dry-run solo | grep -q "^not saved  *skills/solo (garage is not a git repository)$"
     echo "late" >> "$orig/SKILL.md"
     expect_kept() { expect_refusal "$1" garage remove-adopted solo "$2"; [ -e "$2/SKILL.md" ]; }
     expect_kept "this version of SKILL.md" "$orig"

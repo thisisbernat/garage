@@ -603,8 +603,10 @@ def path_digest(path: Path) -> str | None:
 def report_ignored_files(home: Path, target: str) -> None:
     for path in ignored_files(home, target):
         digest = path_digest(home / path.rstrip("/"))
-        token = f"sha256:{digest}" if digest is not None else "unreadable"
-        print(f"not saved       {path}  {token} (ignored by git)")
+        if digest is not None:
+            print(f"not saved       {path}=sha256:{digest} (ignored by git)")
+        else:
+            print(f"not saved       {path}  unreadable (ignored by git)")
 
 
 def shared_dir_names(prov: dict[str, Any]) -> set[str]:
@@ -720,13 +722,20 @@ def check_no_nested_git_in_target(home: Path, target: str) -> None:
         )
 
 
-def checkpoint_target(home: Path, target: str, label: str, message: str | None = None) -> None:
+def checkpoint_target(
+    home: Path,
+    target: str,
+    label: str,
+    message: str | None = None,
+    report_ignored: bool = True,
+) -> None:
     """Commit what the garage's history lacks under target, naming the files git ignores."""
     if target.startswith("skills/"):
         check_no_nested_git_metadata(home, [target])
     else:
         check_no_nested_git_in_target(home, target)
-    report_ignored_files(home, target)
+    if report_ignored:
+        report_ignored_files(home, target)
     status = git_run(home, ["status", "--porcelain", "--untracked-files=all", "--", literal_pathspec(target)])
     if status.returncode != 0:
         raise SystemExit(f"git status failed: {status.stderr.strip() or 'unknown error'}")
@@ -765,6 +774,13 @@ def cmd_checkpoint(args: argparse.Namespace) -> None:
     if not is_git_repo(home):
         print(f"not saved       {target} (garage is not a git repository)")
         return
+    if args.dry_run:
+        if target.startswith("skills/"):
+            check_no_nested_git_metadata(home, [target])
+        else:
+            check_no_nested_git_in_target(home, target)
+        report_ignored_files(home, target)
+        return
     checkpoint_target(home, target, args.skill, args.message)
 
 
@@ -780,7 +796,7 @@ def cmd_remove_parked(args: argparse.Namespace) -> None:
     agreed = parse_discard_specs(args.discard)
     if is_git_repo(home):
         # Here as well as earlier in the workflow, for edits made while the user was being asked
-        checkpoint_target(home, target, args.skill)
+        checkpoint_target(home, target, args.skill, report_ignored=False)
         unapproved: list[str] = []
         changed: list[str] = []
         unreadable: list[str] = []
@@ -2087,7 +2103,7 @@ def cmd_sidecars(args: argparse.Namespace) -> None:
             for_harnesses.add("codex")
     else:
         for_harnesses = set()
-    wired = wired_harnesses_for(parked_name) if parked_name else set()
+    wired = set() if args.ignore_wiring or not parked_name else wired_harnesses_for(parked_name)
 
     results: list[dict[str, Any]] = []
     for rel_path, owner in KNOWN_SIDECARS:
@@ -3151,6 +3167,11 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Target a recorded shared directory at the garage root instead of skills/<name>",
     )
+    cp.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Check for nested git metadata and report git-ignored 'not saved' files without committing",
+    )
     cp.set_defaults(func=cmd_checkpoint)
 
     hi = sub.add_parser("history", help="Show git commit history for the garage or one parked skill")
@@ -3268,6 +3289,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--scope",
         choices=["user", "project"],
         help="Planned wire scope (project-scoped Antigravity shares .agents/skills with Codex)",
+    )
+    sc.add_argument(
+        "--ignore-wiring",
+        action="store_true",
+        help="Evaluate --for and --scope alone, ignoring active garage wiring (for drive-it-out)",
     )
     sc.add_argument("--removable-only", action="store_true")
     sc.add_argument("--json", action="store_true")
