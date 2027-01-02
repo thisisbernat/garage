@@ -49,6 +49,28 @@ for skill_dir in "$ROOT"/skills/*; do
   echo "  ok: skills/$dir_name"
 done
 
+# `! cmd` never trips `set -e`, so a check that something fails has to go through this
+expect_failure() {
+  if "$@" >/dev/null 2>&1; then
+    echo "Expected to fail, but passed: $*" >&2
+    return 1
+  fi
+}
+
+# The same, when the reason for the refusal matters: expect_refusal <message> <command...>
+expect_refusal() {
+  local message="$1" out
+  shift
+  if out="$("$@" 2>&1)"; then
+    echo "Expected to be refused, but passed: $*" >&2
+    return 1
+  fi
+  if ! grep -qF -- "$message" <<<"$out"; then
+    echo "Expected '$message' from: $*, got: $out" >&2
+    return 1
+  fi
+}
+
 # Every YAML parser behind validate-skill must reach the same verdict on the same frontmatter
 check_yaml_parsers() {
   "$1" -B - "$GARAGE_PY" <<'PY'
@@ -901,6 +923,524 @@ PY
   echo "  ok: smoke tests passed ($label)"
 }
 
+run_authored_skill_tests() {
+  local py_bin="$1"
+  local label="$2"
+  local tmp_dir
+  tmp_dir="$(mktemp -d)"
+
+  local fake_home="$tmp_dir/home"
+  local fake_garage="$tmp_dir/garage"
+  local fake_project="$tmp_dir/project"
+  mkdir -p "$fake_home" "$fake_project"
+  git -C "$fake_project" init -q
+
+  (
+    export HOME="$fake_home"
+    export GARAGE_HOME="$fake_garage"
+    "$py_bin" "$GARAGE_PY" init >/dev/null
+    echo '{"state": "tracked"}' | "$py_bin" "$GARAGE_PY" provenance-set beta
+
+    # Test authored state in list and inspect-local (bare name, git-tracked, symlink, identical/differing siblings)
+    mkdir -p "$fake_garage/skills/my-skill"
+    cat > "$fake_garage/skills/my-skill/SKILL.md" <<'EOF'
+---
+name: my-skill
+description: "Authored test skill."
+---
+
+Body.
+EOF
+    cat <<'EOF' | "$py_bin" "$GARAGE_PY" provenance-set my-skill
+{
+  "state": "authored",
+  "takenAt": "2026-12-24",
+  "companionsMissing": [],
+  "shellPointers": []
+}
+EOF
+    list_out="$("$py_bin" "$GARAGE_PY" list)"
+    echo "$list_out" | grep -q "my-skill.*authored.*-.*local"
+    expect_failure grep -q "my-skill.*unstated" <<<"$list_out"
+    expect_failure grep -q "my-skill.*unpinned" <<<"$list_out"
+
+    # Set up local skill in user claude dir, identical copy in user opencode dir,
+    # symlink-to-original in user codex dir, and differing git-tracked copy in project claude dir
+    mkdir -p "$fake_home/.claude/skills/local-one" "$fake_home/.config/opencode/skills/local-one" "$fake_home/.agents/skills" "$fake_project/.claude/skills/local-one"
+    cat > "$fake_home/.claude/skills/local-one/SKILL.md" <<'EOF'
+---
+name: local-one
+description: "Local skill."
+---
+
+Original body.
+EOF
+    cp "$fake_home/.claude/skills/local-one/SKILL.md" "$fake_home/.config/opencode/skills/local-one/SKILL.md"
+    ln -s "$fake_home/.claude/skills/local-one" "$fake_home/.agents/skills/local-one"
+    cat > "$fake_project/.claude/skills/local-one/SKILL.md" <<'EOF'
+---
+name: local-one
+description: "Local skill."
+---
+
+Modified project body.
+EOF
+    git -C "$fake_project" -c user.name=test -c user.email=test@local add .claude/skills/local-one/SKILL.md
+    git -C "$fake_project" -c user.name=test -c user.email=test@local commit -q -m "add local-one"
+
+    insp_path="$("$py_bin" "$GARAGE_PY" inspect-local "$fake_home/.claude/skills/local-one" --project "$fake_project" --json)"
+    "$py_bin" -c '
+import json, sys
+d = json.loads(sys.argv[1])
+assert d["lookupMode"] == "path" and d["found"] == 1
+c = d["candidates"][0]
+assert c["suggestedKind"] == "authored" and c["inHarnessDir"] and not c["isSymlink"]
+rels = {s["harness"] + ":" + s["scope"]: (s["relation"], s["gitTracked"]) for s in c["siblings"]}
+assert rels["opencode:user"] == ("identical-copy", False), rels
+assert rels["codex:user"] == ("symlink-to-original", False), rels
+assert rels["claude:project"] == ("differing-copy", True), rels
+' "$insp_path"
+
+    insp_name="$("$py_bin" "$GARAGE_PY" inspect-local local-one --project "$fake_project" --json)"
+    "$py_bin" -c '
+import json, sys
+d = json.loads(sys.argv[1])
+assert d["lookupMode"] == "name" and d["found"] == 4
+' "$insp_name"
+
+    insp_sym="$("$py_bin" "$GARAGE_PY" inspect-local "$fake_home/.agents/skills/local-one" --project "$fake_project" --json)"
+    "$py_bin" -c '
+import json, sys
+d = json.loads(sys.argv[1])
+c = d["candidates"][0]
+assert c["isSymlink"] and c["symlinkTarget"]
+rels = {s["harness"] + ":" + s["scope"]: s["relation"] for s in c["siblings"]}
+assert rels["claude:user"] == "symlink-target", rels
+assert rels["opencode:user"] == "identical-copy", rels
+' "$insp_sym"
+
+    # Directory symlinks must not be silently skipped in sibling comparisons
+    mkdir -p "$tmp_dir/scripts_a" "$tmp_dir/scripts_b"
+    echo "a" > "$tmp_dir/scripts_a/run.sh"
+    echo "b" > "$tmp_dir/scripts_b/run.sh"
+    ln -s "$tmp_dir/scripts_a" "$fake_home/.claude/skills/local-one/scripts"
+    ln -s "$tmp_dir/scripts_b" "$fake_home/.config/opencode/skills/local-one/scripts"
+    insp_dirsym="$("$py_bin" "$GARAGE_PY" inspect-local "$fake_home/.claude/skills/local-one" --project "$fake_project" --json)"
+    "$py_bin" -c '
+import json, sys
+c = json.loads(sys.argv[1])["candidates"][0]
+rels = {s["harness"] + ":" + s["scope"]: s["relation"] for s in c["siblings"]}
+assert rels["opencode:user"] == "differing-copy", rels
+' "$insp_dirsym"
+    rm "$fake_home/.claude/skills/local-one/scripts" "$fake_home/.config/opencode/skills/local-one/scripts"
+
+    # Unreadable files (and dangling symlinks) must not compare equal to empty files
+    : > "$fake_home/.claude/skills/local-one/note.txt"
+    ln -s "$tmp_dir/does-not-exist" "$fake_home/.config/opencode/skills/local-one/note.txt"
+    insp_dangling="$("$py_bin" "$GARAGE_PY" inspect-local "$fake_home/.claude/skills/local-one" --project "$fake_project" --json)"
+    "$py_bin" -c '
+import json, sys
+c = json.loads(sys.argv[1])["candidates"][0]
+rels = {s["harness"] + ":" + s["scope"]: s["relation"] for s in c["siblings"]}
+assert rels["opencode:user"] == "differing-copy", rels
+' "$insp_dangling"
+    rm "$fake_home/.config/opencode/skills/local-one/note.txt"
+    if [ "$(id -u)" -ne 0 ]; then
+      echo "secret" > "$fake_home/.config/opencode/skills/local-one/note.txt"
+      chmod 000 "$fake_home/.config/opencode/skills/local-one/note.txt"
+      insp_unreadable="$("$py_bin" "$GARAGE_PY" inspect-local "$fake_home/.claude/skills/local-one" --project "$fake_project" --json)"
+      "$py_bin" -c '
+import json, sys
+c = json.loads(sys.argv[1])["candidates"][0]
+rels = {s["harness"] + ":" + s["scope"]: s["relation"] for s in c["siblings"]}
+assert rels["opencode:user"] == "differing-copy", rels
+' "$insp_unreadable"
+      chmod 600 "$fake_home/.config/opencode/skills/local-one/note.txt"
+      rm "$fake_home/.config/opencode/skills/local-one/note.txt"
+    fi
+    rm "$fake_home/.claude/skills/local-one/note.txt"
+
+    # Nested .git metadata inside skills/ must be rejected before committing
+    mkdir -p "$fake_garage/skills/nested-repo"
+    cat > "$fake_garage/skills/nested-repo/SKILL.md" <<'EOF'
+---
+name: nested-repo
+description: "Nested git repo test."
+---
+
+Body.
+EOF
+    git -C "$fake_garage/skills/nested-repo" init -q
+    git -C "$fake_garage/skills/nested-repo" -c user.name=test -c user.email=test@local add SKILL.md
+    git -C "$fake_garage/skills/nested-repo" -c user.name=test -c user.email=test@local commit -q -m "init nested"
+    local nested_head
+    nested_head="$(git -C "$fake_garage" rev-parse HEAD)"
+    for scope_args in "" "--path skills/nested-repo" "--path skills" "--paths skills/nested-repo" "--paths ." "--paths skills/nested*"; do
+      # shellcheck disable=SC2086
+      (set -f; expect_refusal "nested git metadata inside skills/: skills/nested-repo/.git." "$py_bin" "$GARAGE_PY" commit "nested" $scope_args)
+    done
+    expect_refusal "nested git metadata" "$py_bin" "$GARAGE_PY" checkpoint nested-repo
+    [ "$(git -C "$fake_garage" rev-parse HEAD)" = "$nested_head" ]
+    # while a commit of other paths still goes through
+    "$py_bin" "$GARAGE_PY" commit "park: my-skill (authored)" --path skills/my-skill --path provenance.json >/dev/null
+    # including the deletion of another skill, whose path no longer exists
+    mkdir -p "$fake_garage/skills/short-lived"
+    echo "Body." > "$fake_garage/skills/short-lived/SKILL.md"
+    "$py_bin" "$GARAGE_PY" commit "park: short-lived (authored)" --paths skills/short-lived >/dev/null
+    rm -rf "$fake_garage/skills/short-lived"
+    "$py_bin" "$GARAGE_PY" commit "unpark: short-lived" --paths skills/short-lived >/dev/null
+    [ -z "$(git -C "$fake_garage" ls-tree -r --name-only HEAD -- skills/short-lived)" ]
+    rm -rf "$fake_garage/skills/nested-repo/.git"
+    "$py_bin" "$GARAGE_PY" commit "park: nested-repo (authored)" >/dev/null
+    git -C "$fake_garage" ls-tree -r --name-only HEAD -- skills/nested-repo | grep -q "^skills/nested-repo/SKILL.md$"
+
+    # Checkpoint must capture newly added files even with status.showUntrackedFiles=no
+    git -C "$fake_garage" config status.showUntrackedFiles no
+    echo "extra helper" > "$fake_garage/skills/nested-repo/notes.md"
+    "$py_bin" "$GARAGE_PY" checkpoint nested-repo >/dev/null
+    git -C "$fake_garage" ls-tree -r --name-only HEAD -- skills/nested-repo | grep -q "^skills/nested-repo/notes.md$"
+    git -C "$fake_garage" config --unset status.showUntrackedFiles
+
+    # Checkpoint must name the files git ignores, since a delete would lose them
+    [ -z "$("$py_bin" "$GARAGE_PY" checkpoint nested-repo)" ]
+    echo "*.log" > "$fake_garage/skills/nested-repo/.gitignore"
+    echo "precious" > "$fake_garage/skills/nested-repo/run.log"
+    touch "$fake_garage/skills/nested-repo/.DS_Store"
+    cp_out="$("$py_bin" "$GARAGE_PY" checkpoint nested-repo)"
+    grep -q "^not saved  *skills/nested-repo/run.log " <<<"$cp_out"
+    expect_failure grep -q "DS_Store" <<<"$cp_out"
+    grep -q "^not saved  *skills/nested-repo/run.log " <<<"$("$py_bin" "$GARAGE_PY" checkpoint nested-repo)"
+
+    # A file staged despite .gitignore is saved by the checkpoint, so it is not reported
+    git -C "$fake_garage" add -f skills/nested-repo/run.log
+    cp_out="$("$py_bin" "$GARAGE_PY" checkpoint nested-repo)"
+    expect_failure grep -q "not saved" <<<"$cp_out"
+    grep -q "^checkpoint " <<<"$cp_out"
+    [ "$(git -C "$fake_garage" show HEAD:skills/nested-repo/run.log)" = "precious" ]
+    [ -z "$("$py_bin" "$GARAGE_PY" checkpoint nested-repo)" ]
+
+    # A single-skill clone and a link into a checkout may be third-party; a link between harness dirs is not
+    mkdir -p "$tmp_dir/checkout/skills/linked"
+    printf -- '---\nname: linked\ndescription: "Linked."\n---\n' > "$tmp_dir/checkout/skills/linked/SKILL.md"
+    git -C "$tmp_dir/checkout" init -q
+    git -C "$tmp_dir/checkout" remote add origin "ssh://git@example.com:team/repo.git"
+    ln -s "$tmp_dir/checkout/skills/linked" "$fake_home/.claude/skills/linked"
+    cp -R "$tmp_dir/checkout/skills/linked" "$fake_home/.claude/skills/cloned"
+    git -C "$fake_home/.claude/skills/cloned" init -q
+    git -C "$fake_home/.claude/skills/cloned" remote add origin "https://user:token@example.com/cloned.git"
+    cp -R "$fake_home/.claude/skills/cloned" "$fake_home/.agents/skills/cloned"
+    "$py_bin" - "$("$py_bin" "$GARAGE_PY" inspect-local linked --project "$fake_project" --json)" \
+      "$("$py_bin" "$GARAGE_PY" inspect-local "$fake_home/.claude/skills/cloned" --project "$fake_project" --json)" \
+      "$insp_sym" <<'EOF'
+import json, sys
+linked, cloned, between = (json.loads(a)["candidates"][0] for a in sys.argv[1:])
+assert linked["suggestedKind"] == "ambiguous" and linked["isSymlink"], linked
+assert linked["git"]["remoteUrl"] is None, linked
+assert linked["sourceGit"]["remoteUrl"] == "ssh://git@example.com:team/repo.git", linked
+assert cloned["suggestedKind"] == "ambiguous" and cloned["nestedGit"] == [".git"], cloned
+assert cloned["sourceGit"]["remoteUrl"] == "https://example.com/cloned.git", cloned
+# The sibling clone has no tracked files, but its history still makes it more than a duplicate
+assert [(s["relation"], s["gitTracked"]) for s in cloned["siblings"]] == [("differing-copy", False)], cloned
+assert between["suggestedKind"] == "authored" and between["nestedGit"] == [], between
+EOF
+
+    # A bare name must not let a same-named skill in the current directory hide the harness one
+    mkdir -p "$tmp_dir/cwd/linked"
+    cp "$tmp_dir/checkout/skills/linked/SKILL.md" "$tmp_dir/cwd/linked/SKILL.md"
+    insp_cwd="$(cd "$tmp_dir/cwd" && "$py_bin" "$GARAGE_PY" inspect-local linked --project "$fake_project" --json)"
+    "$py_bin" -c '
+import json, sys
+d = json.loads(sys.argv[1])
+assert d["lookupMode"] == "name" and d["found"] == 2, d
+assert d["candidates"][0]["inHarnessDir"] and not d["candidates"][1]["inHarnessDir"], d
+' "$insp_cwd"
+
+    # adopt copies linked content, leaves out .git, and never touches the original
+    ln -s "$tmp_dir/scripts_a" "$fake_home/.claude/skills/cloned/scripts"
+    echo "x" > "$fake_home/.claude/skills/cloned/draft.tmp.md"
+    ad_out="$("$py_bin" "$GARAGE_PY" adopt "$fake_home/.claude/skills/cloned" cloned)"
+    grep -q "^not saved  *skills/cloned/draft.tmp.md " <<<"$ad_out"
+    [ ! -L "$fake_garage/skills/cloned/scripts" ]
+    cmp "$tmp_dir/scripts_a/run.sh" "$fake_garage/skills/cloned/scripts/run.sh"
+    [ ! -e "$fake_garage/skills/cloned/.git" ]
+    [ -d "$fake_home/.claude/skills/cloned/.git" ]
+    [ -L "$fake_home/.claude/skills/cloned/scripts" ]
+    "$py_bin" "$GARAGE_PY" adopt "$fake_home/.claude/skills/linked" linked-two >/dev/null
+    [ ! -L "$fake_garage/skills/linked-two" ]
+
+    # adopt refuses a taken or invalid name, a folder with no skill, and the garage's own skills
+    echo "garage edit" >> "$fake_garage/skills/cloned/SKILL.md"
+    expect_failure "$py_bin" "$GARAGE_PY" adopt "$fake_home/.claude/skills/cloned" cloned
+    grep -q "garage edit" "$fake_garage/skills/cloned/SKILL.md"
+    expect_failure "$py_bin" "$GARAGE_PY" adopt "$fake_home/.claude/skills/cloned" beta
+    expect_failure "$py_bin" "$GARAGE_PY" adopt "$fake_home/.claude/skills/cloned" ../escape
+    expect_failure "$py_bin" "$GARAGE_PY" adopt "$tmp_dir/scripts_a" no-skill
+    expect_failure "$py_bin" "$GARAGE_PY" adopt "$fake_garage/skills/cloned" cloned-again
+
+    # adopt parks nothing when it cannot copy every file
+    ln -s "$tmp_dir/does-not-exist" "$fake_home/.claude/skills/cloned/missing.md"
+    expect_failure "$py_bin" "$GARAGE_PY" adopt "$fake_home/.claude/skills/cloned" partial
+    [ -z "$(find "$fake_garage/skills" -maxdepth 1 -name 'partial*')" ]
+
+    # Checkpoint must exit non-zero if git status fails (e.g. corrupt index)
+    broken_garage="$tmp_dir/broken-garage"
+    GARAGE_HOME="$broken_garage" "$py_bin" "$GARAGE_PY" init >/dev/null
+    mkdir -p "$broken_garage/skills/broken"
+    echo "draft" > "$broken_garage/skills/broken/SKILL.md"
+    printf 'not-a-valid-git-index' > "$broken_garage/.git/index"
+    expect_failure env GARAGE_HOME="$broken_garage" "$py_bin" "$GARAGE_PY" checkpoint broken
+
+    # authored survives the CLI steps that set tracked or forked, and a forge record on it is kept
+    mkdir -p "$tmp_dir/some-base"
+    [ "$("$py_bin" "$GARAGE_PY" skill-state my-skill "$tmp_dir/some-base")" = "authored" ]
+    [ "$("$py_bin" "$GARAGE_PY" skill-state --raw "$fake_garage/skills/my-skill" "$tmp_dir/some-base")" = "forked" ]
+    for state in forked tracked; do
+      expect_refusal "my-skill is authored" "$py_bin" "$GARAGE_PY" provenance-set my-skill <<<"{\"state\": \"$state\"}"
+    done
+    "$py_bin" "$GARAGE_PY" provenance-set my-skill <<<'{"state": "authored", "forge": "gitlab"}'
+    "$py_bin" "$GARAGE_PY" list | grep -q "^my-skill  *authored  *-  *local  *wires=0 forge=gitlab$"
+    "$py_bin" "$GARAGE_PY" provenance-set my-skill <<<'{"state": "authored", "takenAt": "2026-12-25"}' 2>/dev/null
+    mv "$fake_garage/skills/my-skill" "$fake_garage/skills/my-skill-two"
+    "$py_bin" "$GARAGE_PY" rebadge-wires my-skill my-skill-two
+    "$py_bin" "$GARAGE_PY" list | grep -q "^my-skill-two  *authored .*forge=gitlab$"
+    # A pin is what makes it third-party after all
+    "$py_bin" "$GARAGE_PY" provenance-set my-skill-two <<<'{"state": "tracked", "url": "https://github.com/example/skills"}' 2>/dev/null
+    "$py_bin" "$GARAGE_PY" list | grep -q "^my-skill-two  *tracked "
+
+    # Adopting over links left from an earlier park of the same name: they count as garage wires, a linked
+    # harness directory shows up for each harness, and wiring the original's place clears its prune record
+    local adopt_home="$tmp_dir/adopt-home" adopt_project="$tmp_dir/adopt-project"
+    mkdir -p "$adopt_home/.claude/skills/mine" "$adopt_home/.config/opencode/skills" "$adopt_project/.claude/skills"
+    mkdir -p "$adopt_home/.agents" && ln -s ../.claude/skills "$adopt_home/.agents/skills"
+    printf -- '---\nname: mine\ndescription: "Mine."\n---\n' > "$adopt_home/.claude/skills/mine/SKILL.md"
+    cp -R "$adopt_home/.claude/skills/mine" "$adopt_project/.claude/skills/mine"
+    git -C "$adopt_project" init -q
+    ln -s "$fake_garage/skills/mine" "$adopt_home/.config/opencode/skills/mine"
+    printf '{"mine": ["~/.claude/skills/mine", "%s"]}\n' "$adopt_project/.claude/skills/mine" > "$fake_garage/pruned.json"
+    (
+      export HOME="$adopt_home"
+      "$py_bin" - "$("$py_bin" "$GARAGE_PY" inspect-local "$adopt_home/.claude/skills/mine" --project "$adopt_project" --json)" <<'EOF'
+import json, sys
+mine = json.loads(sys.argv[1])["candidates"][0]
+assert mine["harness"] == "claude,codex", mine
+assert [(s["harness"], s["relation"]) for s in mine["siblings"]] == [
+    ("opencode", "already-garage-wire"), ("claude", "identical-copy")
+], mine
+EOF
+      "$py_bin" "$GARAGE_PY" adopt "$adopt_home/.claude/skills/mine" mine >/dev/null
+      # Until the original is gone, nothing takes its place and its prune record stays
+      expect_refusal "is not a symlink" "$py_bin" "$GARAGE_PY" wire mine --scope user --harness claude,codex,opencode
+      grep -q '"~/.claude/skills/mine"' "$fake_garage/pruned.json"
+      [ -f "$adopt_home/.claude/skills/mine/SKILL.md" ] && [ ! -L "$adopt_home/.claude/skills/mine" ]
+      "$py_bin" "$GARAGE_PY" commit "park: mine (authored)" --path skills/mine >/dev/null
+      "$py_bin" "$GARAGE_PY" remove-adopted mine "$adopt_home/.claude/skills/mine" "$adopt_project/.claude/skills/mine" >/dev/null
+      "$py_bin" "$GARAGE_PY" wire mine --scope user --harness claude,codex,opencode >/dev/null
+      "$py_bin" "$GARAGE_PY" wire mine --scope project --harness claude --project "$adopt_project" --exclude >/dev/null
+      "$py_bin" - "$fake_garage" <<'EOF'
+import json, sys
+wires = json.load(open(sys.argv[1] + "/wiring.json", encoding="utf-8"))["mine"]
+assert [(w["scope"], w.get("excluded", False)) for w in wires] == [("user", False)] * 3 + [("project", True)], wires
+assert "mine" not in json.load(open(sys.argv[1] + "/pruned.json", encoding="utf-8"))
+EOF
+      "$py_bin" "$GARAGE_PY" unwire mine --all >/dev/null
+      [ ! -L "$adopt_home/.claude/skills/mine" ] && [ ! -L "$adopt_home/.config/opencode/skills/mine" ]
+      [ ! -L "$adopt_project/.claude/skills/mine" ]
+      expect_failure grep -q "skills/mine" "$adopt_project/.git/info/exclude"
+    )
+  )
+  rm -rf "$tmp_dir"
+  echo "  ok: authored skill tests passed ($label)"
+}
+
+# Deleting a skill must never lose a version of a file that nothing else holds
+run_safe_removal_tests() {
+  local py_bin="$1"
+  local label="$2"
+  local tmp_dir
+  tmp_dir="$(cd "$(mktemp -d)" && pwd -P)"
+
+  (
+    export HOME="$tmp_dir/home"
+    export GARAGE_HOME="$tmp_dir/garage"
+    garage() { "$py_bin" "$GARAGE_PY" "$@"; }
+    git_t() { git -c user.name=test -c user.email=test@local "$@"; }
+    local orig="$HOME/.claude/skills/solo" copy="$HOME/.config/opencode/skills/solo" link="$HOME/.agents/skills/solo"
+    local parked="$GARAGE_HOME/skills/solo" out
+    mkdir -p "$orig/agents" "$HOME/.config/opencode/skills" "$HOME/.agents/skills" "$tmp_dir/lib"
+    printf -- '---\nname: solo\ndescription: "Solo."\n---\n\nBody.\n' > "$orig/SKILL.md"
+    echo 'echo run' > "$orig/run.sh"
+    echo 'name: x' > "$orig/agents/openai.yaml"
+    echo 'private' > "$orig/notes.tmp.md"
+    echo 'shared' > "$tmp_dir/lib/lib.md"
+    ln -s "$tmp_dir/lib" "$orig/lib"
+    garage init >/dev/null
+
+    # A copy that differs only in an executable bit is not a duplicate
+    cp -RL "$orig" "$copy"
+    rm "$orig/lib" && cp -R "$tmp_dir/lib" "$orig/lib"
+    relation() { garage inspect-local "$orig" --project "$tmp_dir" | grep "opencode" | awk '{print $2}'; }
+    [ "$(relation)" = "identical-copy" ]
+    chmod +x "$copy/run.sh"
+    [ "$(relation)" = "differing-copy" ]
+    chmod -x "$copy/run.sh"
+    rm -r "$orig/lib" && ln -s "$tmp_dir/lib" "$orig/lib"
+    ln -s "$orig" "$link"
+
+    # Nothing goes before the garage has committed it
+    garage adopt "$orig" solo-two >/dev/null
+    expect_failure garage remove-adopted no-such-skill "$orig"
+    expect_refusal "no saved copy of this version of" garage remove-adopted solo-two "$orig"
+    # A new name: and a later adaptation are the garage's own changes, so the raw commit still counts
+    sed -i.bak 's/^name: solo$/name: solo-two/' "$parked-two/SKILL.md" && rm "$parked-two/SKILL.md.bak"
+    garage commit "park: solo-two (authored)" >/dev/null
+    echo "Adapted." >> "$parked-two/SKILL.md"
+    rm -r "$parked-two/agents"
+    garage commit "tune: solo-two for codex" >/dev/null
+
+    # A file edited, added or made executable since then keeps its directory, and the links to it
+    expect_kept() {
+      local why="$1" path
+      shift
+      for path in "$@"; do
+        expect_refusal "$why" garage remove-adopted solo-two "$path"
+        [ -e "$path/SKILL.md" ]
+      done
+    }
+    cp -p "$orig/SKILL.md" "$tmp_dir/SKILL.md"
+    echo "Late edit." >> "$orig/SKILL.md"
+    expect_kept "this version of SKILL.md" "$orig" "$link"
+    cp -p "$tmp_dir/SKILL.md" "$orig/SKILL.md"
+    echo "late" > "$orig/late.md"
+    expect_kept "this version of late.md" "$orig" "$link"
+    rm "$orig/late.md"
+    chmod +x "$orig/run.sh"
+    expect_kept "this version of run.sh" "$orig"
+    chmod -x "$orig/run.sh"
+    # also when git ignores the file, where only the garage's working copy holds it
+    echo "late" >> "$orig/notes.tmp.md"
+    expect_kept "this version of notes.tmp.md" "$orig"
+    echo "private" > "$orig/notes.tmp.md"
+    # and never count a garage symlink into the directory being deleted as a backup of it
+    mv "$parked-two/notes.tmp.md" "$tmp_dir/notes.tmp.md"
+    ln -s "$orig/notes.tmp.md" "$parked-two/notes.tmp.md"
+    expect_kept "this version of notes.tmp.md" "$orig" "$link"
+    rm "$parked-two/notes.tmp.md" && mv "$tmp_dir/notes.tmp.md" "$parked-two/notes.tmp.md"
+    echo "late" >> "$tmp_dir/lib/lib.md"
+    expect_kept "this version of lib/lib.md" "$orig"
+    echo "shared" > "$tmp_dir/lib/lib.md"
+    ln -s "$tmp_dir/nowhere" "$orig/dangling.md"
+    expect_kept "can't be read" "$orig"
+    rm "$orig/dangling.md"
+
+    # Git history of its own, tracking by another repository, and garage links each need more than a match
+    git -C "$orig" init -q
+    expect_kept "git history of its own in .git" "$orig"
+    git -C "$HOME" init -q
+    git_t -C "$HOME" add .config
+    expect_kept "git tracks it in" "$copy"
+    ln -s "$parked-two" "$HOME/.agents/skills/solo-two"
+    expect_kept "leads into the garage" "$HOME/.agents/skills/solo-two" "$parked-two"
+
+    # One changed path doesn't hold back the others, and a link goes before the directory it points to
+    echo "late" > "$copy/late.md"
+    if out="$(garage remove-adopted solo-two "$orig" "$link" "$copy" "$tmp_dir/gone" --discard-git --git-tracked)"; then
+      echo "remove-adopted exited 0 with a path kept" >&2
+      exit 1
+    fi
+    [ "$(cut -c1-16 <<<"$out")" = $'removed         \nremoved         \nkept            \nalready gone    ' ]
+    [ ! -e "$orig" ] && [ ! -L "$link" ] && [ -f "$copy/late.md" ] && [ -f "$tmp_dir/lib/lib.md" ]
+    rm "$copy/late.md"
+    garage remove-adopted solo-two "$copy" --git-tracked >/dev/null
+    [ ! -e "$copy" ] && [ -f "$parked-two/SKILL.md" ]
+
+    # remove-parked saves late edits first, keeps the skill over an ignored file nobody agreed to lose,
+    # and checks each --discard digest so a late edit to an ignored file cannot be deleted under an old approval
+    echo "late" > "$parked-two/late.md"
+    expect_refusal "skills/solo-two/notes.tmp.md=sha256:" garage remove-parked solo-two
+    [ -f "$parked-two/late.md" ]
+    expect_refusal "Invalid --discard value" garage remove-parked solo-two --discard skills/solo-two/notes.tmp.md
+    local notes_tok new_tok cache_tok
+    notes_tok="$(garage checkpoint solo-two | awk '$3 == "skills/solo-two/notes.tmp.md" {print $3 "=" $4}')"
+    echo "later" > "$parked-two/late.md"
+    echo "new" > "$parked-two/new.tmp.md"
+    echo "cache/" > "$parked-two/.gitignore"
+    mkdir -p "$parked-two/cache"
+    echo "v1" > "$parked-two/cache/item.txt"
+    expect_refusal "unapproved: skills/solo-two/cache=sha256:" garage remove-parked solo-two --discard "$notes_tok"
+    new_tok="$(garage checkpoint solo-two | awk '$3 == "skills/solo-two/new.tmp.md" {print $3 "=" $4}')"
+    cache_tok="$(garage checkpoint solo-two | awk '$3 == "skills/solo-two/cache/" {print $3 "=" $4}')"
+    echo "edited" >> "$parked-two/notes.tmp.md"
+    echo "v2" > "$parked-two/cache/item.txt"
+    expect_refusal "changed since approval: skills/solo-two/cache=sha256:" garage remove-parked solo-two --discard "$notes_tok" --discard "$new_tok" --discard "$cache_tok"
+    [ -f "$parked-two/notes.tmp.md" ]
+    notes_tok="$(garage checkpoint solo-two | awk '$3 == "skills/solo-two/notes.tmp.md" {print $3 "=" $4}')"
+    cache_tok="$(garage checkpoint solo-two | awk '$3 == "skills/solo-two/cache/" {print $3 "=" $4}')"
+    garage remove-parked solo-two --discard "$notes_tok" --discard "$new_tok" --discard "$cache_tok" >/dev/null
+    [ ! -e "$parked-two" ]
+    [ "$(git -C "$GARAGE_HOME" show HEAD:skills/solo-two/late.md)" = "later" ]
+    for name in solo-two .. ""; do
+      expect_refusal "Parked skill not found" garage remove-parked "$name"
+    done
+    [ -d "$GARAGE_HOME/skills" ]
+
+    # checkpoint --shared and remove-parked --shared give shared directories the same protection
+    mkdir -p "$GARAGE_HOME/scripts"
+    echo "echo ok" > "$GARAGE_HOME/scripts/helper.sh"
+    echo "secret" > "$GARAGE_HOME/scripts/local.tmp.sh"
+    garage provenance-set-shared "https://github.com/example/shared" <<<'{"path": "scripts", "ref": "main", "sha": "0123456789abcdef0123456789abcdef01234567", "state": "tracked"}'
+    local sh_out sh_tok
+    sh_out="$(garage checkpoint --shared scripts)"
+    grep -q "^not saved  *scripts/local.tmp.sh  sha256:" <<<"$sh_out"
+    grep -q "^checkpoint " <<<"$sh_out"
+    sh_tok="$(awk '$3 == "scripts/local.tmp.sh" {print $3 "=" $4}' <<<"$sh_out")"
+    echo "v2" > "$GARAGE_HOME/scripts/helper.sh"
+    expect_refusal "unapproved: scripts/local.tmp.sh=sha256:" garage remove-parked --shared scripts
+    [ -d "$GARAGE_HOME/scripts" ]
+    echo "changed" >> "$GARAGE_HOME/scripts/local.tmp.sh"
+    expect_refusal "changed since approval: scripts/local.tmp.sh=sha256:" garage remove-parked --shared scripts --discard "$sh_tok"
+    sh_tok="$(garage checkpoint --shared scripts | awk '$3 == "scripts/local.tmp.sh" {print $3 "=" $4}')"
+    # A nested git repository inside a shared directory must block checkpoint and removal
+    mkdir -p "$GARAGE_HOME/scripts/vendor"
+    echo "vendor" > "$GARAGE_HOME/scripts/vendor/lib.sh"
+    git -C "$GARAGE_HOME/scripts/vendor" init -q
+    git_t -C "$GARAGE_HOME/scripts/vendor" add lib.sh
+    git_t -C "$GARAGE_HOME/scripts/vendor" commit -q -m "init vendor"
+    expect_refusal "nested git metadata inside scripts/: scripts/vendor/.git." garage checkpoint --shared scripts
+    expect_refusal "nested git metadata inside scripts/: scripts/vendor/.git." garage remove-parked --shared scripts --discard "$sh_tok"
+    [ -d "$GARAGE_HOME/scripts/vendor/.git" ]
+    rm -rf "$GARAGE_HOME/scripts/vendor/.git"
+    garage remove-parked --shared scripts --discard "$sh_tok" >/dev/null
+    [ ! -e "$GARAGE_HOME/scripts" ]
+    [ "$(git -C "$GARAGE_HOME" show HEAD:scripts/helper.sh)" = "v2" ]
+    [ "$(git -C "$GARAGE_HOME" show HEAD:scripts/vendor/lib.sh)" = "vendor" ]
+    for bad in skills .. not-shared; do
+      expect_failure garage remove-parked --shared "$bad"
+    done
+
+    # A garage without git compares with its working copy (unless it symlinks into the original)
+    export GARAGE_HOME="$tmp_dir/plain"
+    garage init --no-git >/dev/null
+    mkdir -p "$orig"
+    cp -p "$tmp_dir/SKILL.md" "$orig/SKILL.md"
+    garage adopt "$orig" solo >/dev/null
+    garage checkpoint solo | grep -q "^not saved  *skills/solo (garage is not a git repository)$"
+    echo "late" >> "$orig/SKILL.md"
+    expect_kept() { expect_refusal "$1" garage remove-adopted solo "$2"; [ -e "$2/SKILL.md" ]; }
+    expect_kept "this version of SKILL.md" "$orig"
+    cp -p "$tmp_dir/SKILL.md" "$orig/SKILL.md"
+    mv "$GARAGE_HOME/skills/solo/SKILL.md" "$tmp_dir/solo-SKILL.md"
+    ln -s "$orig/SKILL.md" "$GARAGE_HOME/skills/solo/SKILL.md"
+    expect_kept "this version of SKILL.md" "$orig"
+    rm "$GARAGE_HOME/skills/solo/SKILL.md" && mv "$tmp_dir/solo-SKILL.md" "$GARAGE_HOME/skills/solo/SKILL.md"
+    garage remove-adopted solo "$orig" >/dev/null
+    [ ! -e "$orig" ]
+    garage remove-parked solo >/dev/null
+    [ ! -e "$GARAGE_HOME/skills/solo" ]
+  )
+  rm -rf "$tmp_dir"
+  echo "  ok: safe removal tests passed ($label)"
+}
+
 run_scoped_commit_tests() {
   local py_bin="$1"
   local label="$2"
@@ -1490,10 +2030,14 @@ echo "  ok: scripts/garage prints uv curl install hint when neither uv nor pytho
 run_smoke_tests "direct $(python3 --version)" python3 "$GARAGE_PY"
 run_prune_record_tests python3 "$(python3 --version)"
 run_scoped_commit_tests python3 "$(python3 --version)"
+run_authored_skill_tests python3 "$(python3 --version)"
+run_safe_removal_tests python3 "$(python3 --version)"
 if [ -x /usr/bin/python3 ] && [ "$(command -v python3)" != "/usr/bin/python3" ]; then
   run_smoke_tests "direct $(/usr/bin/python3 --version)" /usr/bin/python3 "$GARAGE_PY"
   run_prune_record_tests /usr/bin/python3 "$(/usr/bin/python3 --version)"
   run_scoped_commit_tests /usr/bin/python3 "$(/usr/bin/python3 --version)"
+  run_authored_skill_tests /usr/bin/python3 "$(/usr/bin/python3 --version)"
+  run_safe_removal_tests /usr/bin/python3 "$(/usr/bin/python3 --version)"
 fi
 
 # Regression check: bounded linear scanning on repeated uv run / unmatched quotes + separate commands.

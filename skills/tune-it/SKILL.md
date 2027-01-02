@@ -19,7 +19,7 @@ A skill written elsewhere often carries its author's harness (`subagent_type: ge
 - **Modes**:
   - Default: substitute `exact` and `approximate` findings in place, follow affected prose, mark silent-failure `none`s, and verify the result.
   - `--detect`: report every finding (and unused foreign sidecars when the harness axis is active) without writing any file.
-  - `--remove`: harness axis only. Delete unused foreign sidecars, leave instructions untouched, and leave a parked skill `tracked`. Say that `--forge` has no effect if it was passed too.
+  - `--remove`: harness axis only. Delete unused foreign sidecars, leave instructions untouched, and leave a parked skill's `state` as it is. Say that `--forge` has no effect if it was passed too.
 
 `tune-it` never asks for confirmation on its own: when called mid-flow by another garage skill (`park-it`, `service-it`, or `drive-it-out`), the caller owns the gate, git checkpoints, and provenance updates (`state` and `forge`); when invoked directly by the user, the invocation itself is the gate.
 
@@ -100,7 +100,7 @@ List every finding with:
 When the harness axis is active, list unused foreign sidecars in a separate section: path, owner harness, and why it is unused for the target and active wiring.
 
 - **On `--detect`**: stop here and state explicitly that nothing on disk changed.
-- **On `--remove`**: delete only the listed unused foreign sidecars and prune any empty parent directory they leave behind (`rm "<dir>/<path>" && rmdir "$(dirname "<dir>/<path>")" 2>/dev/null || true`), then jump to step 6. Leave `SKILL.md` and all instructions untouched.
+- **On `--remove`**: if invoked directly on a parked skill, first run step 4's `checkpoint`. If `checkpoint` exits non-zero, stop and report the error without deleting anything. If it reports that the garage is not a git repository, leave the sidecars in place (or delete them only after the user explicitly agrees they cannot be recovered); otherwise leave in place (and report) any sidecar it prints as `not saved` (including via an ignored parent directory), since no history holds that file. Then delete only the remaining listed unused foreign sidecars and prune any empty parent directory they leave behind (`rm "<dir>/<path>" && rmdir "$(dirname "<dir>/<path>")" 2>/dev/null || true`), then jump to step 6. Leave `SKILL.md` and all instructions untouched.
 
 ## 4. Substitute the lines
 
@@ -142,7 +142,7 @@ Run both checks below as applicable. Except on `--remove`, if either finds a def
    "<this-skill-base-dir>/../../scripts/garage" validate-skill "<skill-or-explicit-path>"
    ```
    - In default adapt mode: a validation failure is a defect to fix, so finish only when it exits 0. For any misread frontmatter field marked in step 4, confirm the `# tune-it:` comment sits directly above it inside the frontmatter block.
-   - In `--remove` mode: if validation fails on pre-existing frontmatter, do **not** edit `SKILL.md` (so `--remove` leaves instructions untouched and the skill `tracked`) — report the validation error to the user and continue to step 7.
+   - In `--remove` mode: if validation fails on pre-existing frontmatter, do **not** edit `SKILL.md` (so `--remove` leaves instructions and `state` untouched) — report the validation error to the user and continue to step 7.
    - If `validate-skill` prints `partial:` (neither PyYAML nor `ruby` is available), only basic frontmatter checks ran — note in step 7 that full YAML validation could not be completed.
 2. **Residual grep sweep** (always run when instructions changed): re-run step 1's grep for every active axis over `<dir>`. Every surviving hit must be one of:
    - a `none` carrying its `<!-- tune-it:` or `# tune-it:` marker (for JSON, on the instruction that reads or runs the file), or an explicitly reported loud-failing harness `none`,
@@ -159,7 +159,7 @@ Summarize:
 - **Hollow-conversion check**: compare every `none` against the core job promised by `SKILL.md`'s `description`. If a `none` sits on that core job, state explicitly that the skill reads converted on paper while the main job it exists to do will not run.
 - Sidecars removed (on `--remove`) or kept because an active harness uses them.
 - Forge hits in a shared directory, which stay as written: the converted skill still runs those files.
-- If invoked directly on a parked skill in `$GARAGE` (not called mid-flow by another garage skill): when instructions changed, update the skill's entry in `provenance.json` to set `"state": "forked"` and, if `--forge <forge>` ran, record `"forge": "<forge>"`, and update `shellPointers` from `scripts/garage shell-pointers "<name>"`, while preserving all other fields (leave `"tracked"` on `--remove`), and create a checkpoint commit:
+- If invoked directly on a parked skill in `$GARAGE` (not called mid-flow by another garage skill): when instructions changed, update the skill's entry in `provenance.json` to set `"state": "forked"` (an `"authored"` skill stays `"authored"`) and, if `--forge <forge>` ran, record `"forge": "<forge>"` whatever the state, and update `shellPointers` from `scripts/garage shell-pointers "<name>"`, while preserving all other fields (leave `"state"` as it is on `--remove`), and create a checkpoint commit:
   - `"<this-skill-base-dir>/../../scripts/garage" commit "tune: <name> for <target-summary>"` (for example, `portable`, `gitlab`, or `codex+gitlab`), or
   - `"<this-skill-base-dir>/../../scripts/garage" commit "tune: remove unused sidecars from <name>"` on `--remove`.
 - Remind the user that static adaptation does not prove the skill works end-to-end — test it against real work.

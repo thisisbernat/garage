@@ -6,13 +6,13 @@ description: "Drives a parked skill out of ~/.garage into a permanent plugin, pr
 
 # Drive it out
 
-Driving a parked skill out moves it from a temporary trial in `$GARAGE/skills/` into a permanent, self-contained skill owned by you or your team. One skill per run.
+Driving a parked skill out moves it from `$GARAGE/skills/` into a permanent, self-contained home (a target plugin, a project's committed skills directory, or a permanent user skills directory). One skill per run.
 
-Once driven out, the skill is **cut loose from upstream**:
+Once driven out:
 - Its entry leaves `$GARAGE/provenance.json` and `service-it` will no longer touch it.
-- Its license file travels inside the driven-out skill directory (honoring attribution and any change-notice obligations).
+- For third-party skills, it is **cut loose from upstream** and its license file travels inside the driven-out skill directory (honoring attribution and any change-notice obligations).
 - Any shared directory it depends on is copied inside the driven-out skill directory so it is completely self-contained.
-- Any broken `shellPointers` that the garage only reported are now yours to fix.
+- Any broken `shellPointers` are fixed so commands resolve relative to the skill directory.
 
 This skill stops at two gates: once over the evidence and destination before writing anything, and once over the driven-out copy and callers before removing anything from the garage.
 
@@ -35,9 +35,9 @@ Read `<skill>`'s entry in `$GARAGE/provenance.json`, verify `$GARAGE/skills/<ski
 If it is not parked, say so and stop.
 
 Present the evidence to the user:
-- **Source & state**: upstream `url`/`path`/`ref`/`sha` (or `origin`), `takenAt`, `state` (`tracked` or `forked`), `forge` if recorded (the forge its instructions were adapted to), and its commit history in `$GARAGE`.
+- **Source & state**: upstream `url`/`path`/`ref`/`sha` (or `origin`; an `authored` skill may have neither), `takenAt`, `state` (`tracked`, `forked`, or `authored`), `forge` if recorded (the forge its instructions were adapted to), and its commit history in `$GARAGE`.
 - **Active wiring**: every user-level and project-scoped symlink currently pointing to `$GARAGE/skills/<skill>` (from `wiring.json`).
-- **License**: `license` and `licensePath` (or `unstated` plus `licenseDeclared`/`licenseDeclaredIn` if present).
+- **License** (third-party skills, or authored skills with a recorded `license`): `license` and `licensePath` (or `unstated` plus `licenseDeclared`/`licenseDeclaredIn` if present).
 - **Dependencies & issues**: any `sharedFiles` group it belongs to (and other members still in the garage), `companionsMissing`, and `shellPointers`.
 
 Ask the user (using your question tool if available, or directly in chat) to confirm driving it out and choose:
@@ -46,7 +46,7 @@ Ask the user (using your question tool if available, or directly in chat) to con
    - A project's committed skills directory (`<project>/.claude/skills/`, `<project>/.agents/skills/`, or `<project>/.opencode/skills/`).
    - A user's permanent skills directory (`~/.claude/skills/`, `~/.agents/skills/`, `~/.gemini/config/skills/`, or `~/.config/opencode/skills/` — replacing the garage symlink with a standalone copy).
 2. **Final skill name** (defaulting to `<skill>`, or `--as <new-name>`). Must match `^[a-z0-9][a-z0-9-]*$`.
-3. **Target harness(es) (and forge, if relevant)** for `tune-it`: choose `claude`, `codex`, `antigravity`, `opencode`, or `portable`, and if the destination sits in a repository on GitLab (by the check under `tune-it`'s **Forge axis**), the entry records `"forge": "gitlab"`, or the user asks, whether to also adapt GitHub forge assumptions with `--forge gitlab`. If the entry records `"forge": "gitlab"` but the destination repository is on GitHub, warn that the copy runs `glab` and that `tune-it` cannot convert it back; the raw upstream text is in the skill's `park:` and `service:` commits.
+3. **Target harness(es) (and forge, if relevant)** for `tune-it`: choose `claude`, `codex`, `antigravity`, `opencode`, or `portable`, and if the destination sits in a repository on GitLab (by the check under `tune-it`'s **Forge axis**), the entry records `"forge": "gitlab"`, or the user asks, whether to also adapt GitHub forge assumptions with `--forge gitlab`. If the entry records `"forge": "gitlab"` but the destination repository is on GitHub, warn that the copy runs `glab` and that `tune-it` cannot convert it back; the text from before the adaptation is in the skill's `park:` and `service:` commits.
 
 Check that `<destination-dir>/<final-name>` does not already exist as a real (non-symlink) directory. (If `<destination-dir>/<final-name>` is currently one of this skill's own garage symlinks, note that step 3 will replace that symlink with the real driven-out directory.) On no, stop without writing anything.
 
@@ -59,7 +59,23 @@ Read `tune-it` (`<this-skill-base-dir>/../tune-it/SKILL.md` and the reference fo
 
 ## 3. Write the driven-out copy
 
-If `<destination-dir>/<final-name>` is a garage symlink for `<skill>`, unwire that symlink first (`"$GARAGE_CLI" unwire "<skill>" --path "<destination-dir>/<final-name>"`).
+First save any uncommitted edits to `$GARAGE`'s git history, since this copy may end up adapted and step 5 may delete the parked one:
+
+```sh
+"$GARAGE_CLI" checkpoint "<skill>"
+```
+
+If this is the last member of its `sharedFiles` group (no other parked skill with the same `url` reaches `<shared-dir>` via `"$GARAGE_CLI" shared-files`), also checkpoint the shared directory:
+
+```sh
+"$GARAGE_CLI" checkpoint --shared "<shared-dir>"
+```
+
+- If either exits non-zero, stop and report the error.
+- If either prints `not saved` lines with `(ignored by git)`, carry those paths and their `sha256:<hex>` digests to step 4.
+- If either prints `(garage is not a git repository)`, no history holds any file in the parked skill (or unused shared directory); carry that to step 4 so every parked file is compared with the driven-out copy before removal.
+
+If `<destination-dir>/<final-name>` is a garage symlink for `<skill>`, unwire that symlink first (`"$GARAGE_CLI" unwire "<skill>" --path "<destination-dir>/<final-name>"`). `unwire` only removes links recorded in this machine's `wiring.json`, so check the path again: if the symlink is still there, remove it with `rm "<destination-dir>/<final-name>"` (no trailing slash). Copying through it would write into `$GARAGE` itself, and step 5 would then delete the only copy.
 
 1. Copy the bundle whole into `<destination-dir>/<final-name>`:
    ```sh
@@ -68,9 +84,9 @@ If `<destination-dir>/<final-name>` is a garage symlink for `<skill>`, unwire th
    ```
 2. If renamed (`<final-name>` != `<skill>`), update `name:` in `<destination-dir>/<final-name>/SKILL.md` frontmatter to match `<final-name>`.
 3. **Carry the license inside the skill**:
-   - If `licensePath` exists, copy `$GARAGE/licenses/<licensePath>` into `<destination-dir>/<final-name>/` (keeping its filename, e.g., `LICENSE`).
-   - Read the license terms: if it requires marking modified files (for example Apache-2.0 when changes are made), add a brief notice as required and report where it went.
-   - If `license` is `unstated`, warn clearly if the destination is a public repository or published plugin (mentioning `licenseDeclared`/`licenseDeclaredIn` if recorded).
+   - If `licensePath` is recorded (regardless of `state`), copy `$GARAGE/licenses/<licensePath>` into `<destination-dir>/<final-name>/` (keeping its filename, e.g., `LICENSE`). For third-party skills, also read its terms and add a brief change notice if required (for example Apache-2.0 when modified).
+   - Otherwise, for `authored` skills without `licensePath`, skip third-party license copying and `unstated` warnings (any `LICENSE` already inside `$GARAGE/skills/<skill>/` was copied in item 1).
+   - Otherwise (third-party skills where `license` is `unstated`), warn clearly when the destination is a public repository or published plugin (mentioning `licenseDeclared`/`licenseDeclaredIn` if recorded).
 4. **Copy shared files (do not move them)**:
    - If the skill uses a shared directory under `$GARAGE/<shared-dir>`, copy `$GARAGE/<shared-dir>` whole into `<destination-dir>/<final-name>/<shared-dir>` and update the escaping `../..` pointers inside `<destination-dir>/<final-name>/` to point to the local copy. Leave `$GARAGE/<shared-dir>` intact for any remaining group members until step 5 checks whether any remain.
 5. **Fix shell pointers**: Anchor any broken relative script invocations step 2 found so they resolve reliably from the skill's base directory.
@@ -96,7 +112,10 @@ Filter out hits inside `$GARAGE/skills/<skill>/` itself.
 
 Present the driven-out copy summary (destination path, files added/modified, license placement, adaptations applied) and any parked callers found in `$GARAGE`. Ask the user to confirm:
 - Remove the parked copy and all remaining symlinks from `$GARAGE`?
-- If parked callers exist: for each caller, either rewrite its mentions to the driven-out skill name/prefix (which marks that caller `forked`), or keep the parked copy in `$GARAGE` for that caller (in which case step 5 leaves the garage copy in place).
+  - For each git-ignored `not saved` file from step 3, compare it with its counterpart in `<destination-dir>/<final-name>` (`cmp` or `diff -rq` for an ignored directory).
+  - When `$GARAGE` has no git repository, compare every file in `$GARAGE/skills/<skill>` — and every file in an unused `<shared-dir>` to be pruned — with its counterpart in `<destination-dir>/<final-name>` (for example, `diff -rq`).
+  - List every file that is missing from the driven-out copy (such as a removed sidecar) or differs (such as an adapted file): removing the parked copy (or shared directory) loses that version for good, so the user has to agree to lose each one or copy it elsewhere first (for an unused `<shared-dir>`, the user may also choose to keep `<shared-dir>`).
+- If parked callers exist: for each caller, either rewrite its mentions to the driven-out skill name/prefix (which marks a third-party caller `forked`), or keep the parked copy in `$GARAGE` for that caller (in which case step 5 leaves the garage copy in place).
 
 If the user cancels here, note that deleting `<destination-dir>/<final-name>` cleanly undoes the entire run.
 
@@ -106,19 +125,28 @@ If the user cancels here, note that deleting `<destination-dir>/<final-name>` cl
    ```sh
    "$GARAGE_CLI" rewrite-mentions --new "<final-name>" --dir "<destination-dir>/<final-name>" [--prefix "<target-plugin>"]
    ```
-   Set `state` to `"forked"` on any parked caller (or `sharedFiles` record) whose files were rewritten, and update each rewritten caller's `shellPointers` from `"$GARAGE_CLI" shell-pointers "<caller>"`.
+   Set `state` to `"forked"` on any third-party parked caller (or `sharedFiles` record) whose files were rewritten, leave `"authored"` callers as they are, and update each rewritten caller's `shellPointers` from `"$GARAGE_CLI" shell-pointers "<caller>"`.
 2. Unless the user chose to keep the parked copy for a remaining caller:
    - Unwire all remaining symlinks for `<skill>` (run it even when none are left, since it also clears the skill's records in `pruned.json`):
      ```sh
      "$GARAGE_CLI" unwire "<skill>" --all
      ```
-   - Remove the garage copy and provenance entry:
+   - Remove the garage copy, passing `--discard` once for each git-ignored `not saved` path (with its `sha256:<hex>` from step 3) that step 4 settled (identical in the driven-out copy, or agreed to). In a `--no-git` garage, re-run the comparison (`diff -rq`) immediately before removal and ask again if any parked file changed since step 4:
      ```sh
-     rm -rf "$GARAGE/skills/<skill>"
+     "$GARAGE_CLI" remove-parked "<skill>" [--discard "<not-saved-path>=sha256:<hex>"]
+     ```
+     Use it rather than `rm`: it commits any edit made since step 3 and verifies each `--discard` digest before deleting. If it exits non-zero, the skill is still parked: report what it printed, compare any new or changed file with the driven-out copy again, ask the user before discarding any missing or differing file, and run it again with the updated `--discard` value before going on. If it prints a `checkpoint` line, the driven-out copy lacks the edit in that commit: tell the user.
+   - Remove the provenance entry:
+     ```sh
      "$GARAGE_CLI" provenance-delete "<skill>"
      ```
-   - **Prune unused license**: If no remaining entry in `$GARAGE/provenance.json` references the same `licensePath`, delete `$GARAGE/licenses/<licensePath>` and any empty parent directories.
-   - **Prune unused shared directory**: If this was the last member of its `sharedFiles` group, delete `$GARAGE/<shared-dir>` and run `"$GARAGE_CLI" provenance-delete-shared "<url>"`.
+   - **Prune unused license**: If the driven-out entry carried `licensePath` and no remaining entry in `$GARAGE/provenance.json` (regardless of `state`) references the same `licensePath`, delete `$GARAGE/licenses/<licensePath>` and any empty parent directories.
+   - **Prune unused shared directory**: If this was the last member of its `sharedFiles` group and the user agreed to remove `$GARAGE/<shared-dir>`, delete it through `remove-parked --shared` (passing `--discard "<not-saved-path>=sha256:<hex>"` for each git-ignored file in `<shared-dir>` that step 4 settled; in a `--no-git` garage, re-run `diff -rq` first and ask again if any file changed), then run `"$GARAGE_CLI" provenance-delete-shared "<url>"`:
+     ```sh
+     "$GARAGE_CLI" remove-parked --shared "<shared-dir>" [--discard "<not-saved-path>=sha256:<hex>"]
+     "$GARAGE_CLI" provenance-delete-shared "<url>"
+     ```
+     If `remove-parked --shared` exits non-zero, `<shared-dir>` is still on disk: report what it printed, compare any new or changed file with `<destination-dir>/<final-name>/<shared-dir>`, ask the user, and either re-run with the updated `--discard` value or keep `$GARAGE/<shared-dir>` (skipping `provenance-delete-shared`). If it prints a `checkpoint` line, the driven-out copy lacks the edit in that commit: tell the user.
    - **Git checkpoint**: Commit the garage cleanup:
      ```sh
      "$GARAGE_CLI" commit "drive-out: <skill> -> <final-name>"
@@ -128,6 +156,6 @@ If the user cancels here, note that deleting `<destination-dir>/<final-name>` cl
 
 Report:
 1. **Where it landed**: `<destination-dir>/<final-name>`, final name, target harness(es), and adaptations/fixes applied.
-2. **License & provenance pin**: where the license landed (and any change notice added), plus the original pin (`url`, `path`, `ref`, `sha`, and any `forge` or `licenseDeclared`) printed cleanly so the user can paste it into their git commit message now that the garage record is gone.
-3. **Garage cleanup**: symlinks removed, callers rewritten (and marked `forked`), and any pruned license or shared directory — or why the parked copy was kept.
+2. **License & provenance pin**: where any carried license landed (and any change notice added), plus the original pin (`url`, `path`, `ref`, `sha`, and any `forge` or `licenseDeclared`) printed cleanly so the user can paste it into their git commit message now that the garage record is gone. An `authored` skill has no pin: print only its `forge`, if recorded.
+3. **Garage cleanup**: symlinks removed, callers rewritten (and which were marked `forked`), and any pruned license or shared directory — or why the parked copy was kept.
 4. **Next step**: if driven out into a git repo or plugin, run that repo's own validation (e.g., `claude plugin validate --strict` / `agy plugin validate --strict`) and commit the new skill.

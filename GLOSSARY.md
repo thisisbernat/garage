@@ -1,6 +1,6 @@
 # Garage
 
-A cross-harness plugin (`garage:*`) for **Claude Code**, **Codex**, **Antigravity**, and **OpenCode** that holds skills written elsewhere in one local, git-tracked garage (`~/.garage`) and exposes them to your harnesses via symlinks so they can be tried, updated, adapted, or driven out.
+A cross-harness plugin (`garage:*`) for **Claude Code**, **Codex**, **Antigravity**, and **OpenCode** that holds third-party and locally authored skills in one local, git-tracked garage (`~/.garage`) and exposes them to your harnesses via symlinks so they can be tried, maintained, updated, adapted, or driven out.
 
 ## Contents
 
@@ -42,14 +42,18 @@ The portable, git-tracked record in `$GARAGE/provenance.json` storing each parke
 _Avoid_: manifest, lockfile, metadata file
 
 **Checkpoint**:
-A git commit in the garage repository that records a workflow action (`park:`, `service:`, `tune:`, `rebadge:`, `unpark:`, `drive-out:`) or commits uncommitted local tweaks (`edit:`) via `scripts/garage checkpoint` before `service-it` or `tune-it` mutates a skill. Keeping raw upstream copies and local adaptations in separate commits makes diffs and reverts clean.
+A git commit in the garage repository that records a workflow action (`park:`, `service:`, `tune:`, `rebadge:`, `unpark:`, `drive-out:`) or commits uncommitted local tweaks (`edit:`) via `scripts/garage checkpoint` before `service-it` or `tune-it` mutates a skill, or `unpark-it` or `drive-it-out` deletes one. Keeping raw upstream copies and local adaptations in separate commits makes diffs and reverts clean.
 _Avoid_: backup commit, autosave, snapshot
 
 ### Parked skills & provenance
 
 **Parked skill**:
-A skill written elsewhere and copied into `$GARAGE/skills/<name>/` to be tried, kept, or changed. It sits outside local authoring conventions, carries its upstream license beside it in `$GARAGE/licenses/`, is `tracked` or `forked`, and reaches harnesses only through **Wiring**. See [docs/garage.md](docs/garage.md).
+A skill stored in `$GARAGE/skills/<name>/` and reaching harnesses only through **Wiring**. A third-party parked skill carries its upstream license in `$GARAGE/licenses/` and is **Tracked** or **Forked**; a user-owned parked skill is **Authored** and may live in the **Garage** permanently or be driven out later. See [docs/garage.md](docs/garage.md).
 _Avoid_: vendored skill, borrowed skill, garage skill
+
+**Authored**:
+The state of a **Parked skill** owned by the user — packaged from a conversation draft or adopted from a local directory — with no upstream **Pin** and no forced upstream license. **Tune** and **Rebadge** preserve `authored`, **Service** skips it, and **Drive out** moves it into a permanent home when it belongs in a project or plugin.
+_Avoid_: own skill, personal skill, custom skill, local-only
 
 **Tracked**:
 The state of a parked skill carrying no local edits to its instructions. Where it sits, what it is called, and which unused foreign sidecars it drops belong to the garage rather than upstream — so flattening it out of an upstream bucket, rebadging it, and removing a foreign sidecar all leave it `tracked`. `Tracked` therefore does not mean byte-identical to upstream, and `service-it` recomputes the state on every run against the recorded base `sha`.
@@ -98,19 +102,19 @@ A line in a skill assuming GitHub is the project's code forge when the work happ
 _Avoid_: GitHub dependency, forge mismatch, host bug
 
 **Foreign sidecar**:
-A whole file inside a skill's directory that only another harness reads, so nothing breaks on it and nothing in the active harness uses it (`agents/openai.yaml` for Codex is the known entry). Recognized strictly by path from the table in [skills/tune-it/references/harness-features.md](skills/tune-it/references/harness-features.md), never by judgement. In `garage`, a sidecar is foreign only when neither `--for` nor any active wire in `wiring.json` uses the harness that owns it. Removing one via `tune-it --remove` is not an edit to instructions and leaves a parked skill `tracked`; once removed, `service-it` keeps it absent unless upstream adds a new sidecar later.
+A whole file inside a skill's directory that only another harness reads, so nothing breaks on it and nothing in the active harness uses it (`agents/openai.yaml` for Codex is the known entry). Recognized strictly by path from the table in [skills/tune-it/references/harness-features.md](skills/tune-it/references/harness-features.md), never by judgement. In `garage`, a sidecar is foreign only when neither `--for` nor any active wire in `wiring.json` uses the harness that owns it. Removing one via `tune-it --remove` is not an edit to instructions and leaves a parked skill's `state` as it is; once removed, `service-it` keeps it absent unless upstream adds a new sidecar later.
 _Avoid_: companion, foreign file, provider file, harness file
 
 **Rebadge**:
-Rename a parked skill inside the garage (`garage:rebadge-it`): move `$GARAGE/skills/<skill>` to `$GARAGE/skills/<new-name>`, update `name:` in `SKILL.md` frontmatter, move its key in `provenance.json`, and repoint all recorded symlinks (and project `.git/info/exclude` entries) in `wiring.json`, carrying any `pruned.json` records to the new name. Rebadging leaves the skill `tracked`; rewriting mentions of the old name in other parked skills or shared files is offered separately and marks any edited entry `forked`.
+Rename a parked skill inside the garage (`garage:rebadge-it`): move `$GARAGE/skills/<skill>` to `$GARAGE/skills/<new-name>`, update `name:` in `SKILL.md` frontmatter, move its key in `provenance.json`, and repoint all recorded symlinks (and project `.git/info/exclude` entries) in `wiring.json`, carrying any `pruned.json` records to the new name. Rebadging leaves the skill's `state` as it is; rewriting mentions of the old name in other parked skills or shared files is offered separately and marks any edited entry `forked`, except an **Authored** one.
 _Avoid_: move skill, alias skill
 
 **Service**:
-Catch up a parked skill (and its **Sharing group**, if any) with upstream's latest commit (`garage:service-it`): checkpoint pending local edits, recompute `tracked`/`forked` state against the base `sha`, three-way merge (`git merge-file`) so local edits survive, check new arrivals for foreign features, stale names, missing companions, and shell pointers, refresh licenses, and commit the update.
+Catch up a third-party parked skill (and its **Sharing group**, if any) with upstream's latest commit (`garage:service-it`): checkpoint pending local edits, recompute `tracked`/`forked` state against the base `sha`, three-way merge (`git merge-file`) so local edits survive, check new arrivals for foreign features, stale names, missing companions, and shell pointers, refresh licenses, and commit the update. **Authored** skills have no upstream and are skipped cleanly.
 _Avoid_: upgrade, pull, sync overwrite
 
 **Tune**:
-Adapt a skill for a target harness (`--for claude|codex|antigravity|opencode|portable`) and/or code forge (`--forge gitlab`) via `garage:tune-it`: substitute `exact` and `approximate` **Foreign features** or **Forge assumptions**, follow surrounding prose, mark silent-failure `none`s (YAML `# tune-it:` comments on misread frontmatter fields; HTML `<!-- tune-it: ... -->` stop-markers on forge `none`s), run frontmatter validation and a residual grep sweep, and flag hollow conversions when a `none` hits the core job in `description`; or remove unused **Foreign sidecars** with `--remove`. Adapting instructions marks a parked skill `forked`; `--remove` leaves it `tracked`.
+Adapt a skill for a target harness (`--for claude|codex|antigravity|opencode|portable`) and/or code forge (`--forge gitlab`) via `garage:tune-it`: substitute `exact` and `approximate` **Foreign features** or **Forge assumptions**, follow surrounding prose, mark silent-failure `none`s (YAML `# tune-it:` comments on misread frontmatter fields; HTML `<!-- tune-it: ... -->` stop-markers on forge `none`s), run frontmatter validation and a residual grep sweep, and flag hollow conversions when a `none` hits the core job in `description`; or remove unused **Foreign sidecars** with `--remove`. Adapting instructions marks a third-party parked skill `forked` and leaves an **Authored** one `authored`; `--remove` leaves `state` as it is.
 _Avoid_: claudify, gitlabify, port, reformat
 
 **Unpark**:
