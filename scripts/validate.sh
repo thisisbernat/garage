@@ -1175,6 +1175,11 @@ run_safe_removal_tests() {
     echo "late" >> "$orig/notes.tmp.md"
     expect_kept "this version of notes.tmp.md" "$orig"
     echo "private" > "$orig/notes.tmp.md"
+    # and never count a garage symlink into the directory being deleted as a backup of it
+    mv "$parked-two/notes.tmp.md" "$tmp_dir/notes.tmp.md"
+    ln -s "$orig/notes.tmp.md" "$parked-two/notes.tmp.md"
+    expect_kept "this version of notes.tmp.md" "$orig" "$link"
+    rm "$parked-two/notes.tmp.md" && mv "$tmp_dir/notes.tmp.md" "$parked-two/notes.tmp.md"
     echo "late" >> "$tmp_dir/lib/lib.md"
     expect_kept "this version of lib/lib.md" "$orig"
     echo "shared" > "$tmp_dir/lib/lib.md"
@@ -1203,14 +1208,29 @@ run_safe_removal_tests() {
     garage remove-adopted solo-two "$copy" --git-tracked >/dev/null
     [ ! -e "$copy" ] && [ -f "$parked-two/SKILL.md" ]
 
-    # remove-parked saves late edits first, and keeps the skill over an ignored file nobody agreed to lose
+    # remove-parked saves late edits first, keeps the skill over an ignored file nobody agreed to lose,
+    # and checks each --discard digest so a late edit to an ignored file cannot be deleted under an old approval
     echo "late" > "$parked-two/late.md"
-    expect_refusal "skills/solo-two/notes.tmp.md" garage remove-parked solo-two
+    expect_refusal "skills/solo-two/notes.tmp.md=sha256:" garage remove-parked solo-two
     [ -f "$parked-two/late.md" ]
+    expect_refusal "Invalid --discard value" garage remove-parked solo-two --discard skills/solo-two/notes.tmp.md
+    local notes_tok new_tok cache_tok
+    notes_tok="$(garage checkpoint solo-two | awk '$3 == "skills/solo-two/notes.tmp.md" {print $3 "=" $4}')"
     echo "later" > "$parked-two/late.md"
     echo "new" > "$parked-two/new.tmp.md"
-    expect_refusal "would lose them: skills/solo-two/new.tmp.md (" garage remove-parked solo-two --discard skills/solo-two/notes.tmp.md
-    garage remove-parked solo-two --discard skills/solo-two/notes.tmp.md --discard skills/solo-two/new.tmp.md >/dev/null
+    echo "cache/" > "$parked-two/.gitignore"
+    mkdir -p "$parked-two/cache"
+    echo "v1" > "$parked-two/cache/item.txt"
+    expect_refusal "unapproved: skills/solo-two/cache=sha256:" garage remove-parked solo-two --discard "$notes_tok"
+    new_tok="$(garage checkpoint solo-two | awk '$3 == "skills/solo-two/new.tmp.md" {print $3 "=" $4}')"
+    cache_tok="$(garage checkpoint solo-two | awk '$3 == "skills/solo-two/cache/" {print $3 "=" $4}')"
+    echo "edited" >> "$parked-two/notes.tmp.md"
+    echo "v2" > "$parked-two/cache/item.txt"
+    expect_refusal "changed since approval: skills/solo-two/cache=sha256:" garage remove-parked solo-two --discard "$notes_tok" --discard "$new_tok" --discard "$cache_tok"
+    [ -f "$parked-two/notes.tmp.md" ]
+    notes_tok="$(garage checkpoint solo-two | awk '$3 == "skills/solo-two/notes.tmp.md" {print $3 "=" $4}')"
+    cache_tok="$(garage checkpoint solo-two | awk '$3 == "skills/solo-two/cache/" {print $3 "=" $4}')"
+    garage remove-parked solo-two --discard "$notes_tok" --discard "$new_tok" --discard "$cache_tok" >/dev/null
     [ ! -e "$parked-two" ]
     [ "$(git -C "$GARAGE_HOME" show HEAD:skills/solo-two/late.md)" = "later" ]
     for name in solo-two .. ""; do
@@ -1218,16 +1238,44 @@ run_safe_removal_tests() {
     done
     [ -d "$GARAGE_HOME/skills" ]
 
-    # A garage without git compares with its working copy
+    # checkpoint --shared and remove-parked --shared give shared directories the same protection
+    mkdir -p "$GARAGE_HOME/scripts"
+    echo "echo ok" > "$GARAGE_HOME/scripts/helper.sh"
+    echo "secret" > "$GARAGE_HOME/scripts/local.tmp.sh"
+    garage provenance-set-shared "https://github.com/example/shared" <<<'{"path": "scripts", "ref": "main", "sha": "0123456789abcdef0123456789abcdef01234567", "state": "tracked"}'
+    local sh_out sh_tok
+    sh_out="$(garage checkpoint --shared scripts)"
+    grep -q "^not saved  *scripts/local.tmp.sh  sha256:" <<<"$sh_out"
+    grep -q "^checkpoint " <<<"$sh_out"
+    sh_tok="$(awk '$3 == "scripts/local.tmp.sh" {print $3 "=" $4}' <<<"$sh_out")"
+    echo "v2" > "$GARAGE_HOME/scripts/helper.sh"
+    expect_refusal "unapproved: scripts/local.tmp.sh=sha256:" garage remove-parked --shared scripts
+    [ -d "$GARAGE_HOME/scripts" ]
+    echo "changed" >> "$GARAGE_HOME/scripts/local.tmp.sh"
+    expect_refusal "changed since approval: scripts/local.tmp.sh=sha256:" garage remove-parked --shared scripts --discard "$sh_tok"
+    sh_tok="$(garage checkpoint --shared scripts | awk '$3 == "scripts/local.tmp.sh" {print $3 "=" $4}')"
+    garage remove-parked --shared scripts --discard "$sh_tok" >/dev/null
+    [ ! -e "$GARAGE_HOME/scripts" ]
+    [ "$(git -C "$GARAGE_HOME" show HEAD:scripts/helper.sh)" = "v2" ]
+    for bad in skills .. not-shared; do
+      expect_failure garage remove-parked --shared "$bad"
+    done
+
+    # A garage without git compares with its working copy (unless it symlinks into the original)
     export GARAGE_HOME="$tmp_dir/plain"
     garage init --no-git >/dev/null
     mkdir -p "$orig"
     cp -p "$tmp_dir/SKILL.md" "$orig/SKILL.md"
     garage adopt "$orig" solo >/dev/null
+    garage checkpoint solo | grep -q "^not saved  *skills/solo (garage is not a git repository)$"
     echo "late" >> "$orig/SKILL.md"
     expect_kept() { expect_refusal "$1" garage remove-adopted solo "$2"; [ -e "$2/SKILL.md" ]; }
     expect_kept "this version of SKILL.md" "$orig"
     cp -p "$tmp_dir/SKILL.md" "$orig/SKILL.md"
+    mv "$GARAGE_HOME/skills/solo/SKILL.md" "$tmp_dir/solo-SKILL.md"
+    ln -s "$orig/SKILL.md" "$GARAGE_HOME/skills/solo/SKILL.md"
+    expect_kept "this version of SKILL.md" "$orig"
+    rm "$GARAGE_HOME/skills/solo/SKILL.md" && mv "$tmp_dir/solo-SKILL.md" "$GARAGE_HOME/skills/solo/SKILL.md"
     garage remove-adopted solo "$orig" >/dev/null
     [ ! -e "$orig" ]
     garage remove-parked solo >/dev/null

@@ -100,7 +100,7 @@ List every finding with:
 When the harness axis is active, list unused foreign sidecars in a separate section: path, owner harness, and why it is unused for the target and active wiring.
 
 - **On `--detect`**: stop here and state explicitly that nothing on disk changed.
-- **On `--remove`**: if invoked directly on a parked skill, first run step 4's `checkpoint`, and leave in place (and report) any sidecar it prints as `not saved`, since no history holds that file. Then delete only the listed unused foreign sidecars and prune any empty parent directory they leave behind (`rm "<dir>/<path>" && rmdir "$(dirname "<dir>/<path>")" 2>/dev/null || true`), then jump to step 6. Leave `SKILL.md` and all instructions untouched.
+- **On `--remove`**: if invoked directly on a parked skill, first run step 4's `checkpoint`. If `checkpoint` exits non-zero, stop and report the error without deleting anything. If it reports that the garage is not a git repository, leave the sidecars in place (or delete them only after the user explicitly agrees they cannot be recovered); otherwise leave in place (and report) any sidecar it prints as `not saved` (including via an ignored parent directory), since no history holds that file. Then delete only the remaining listed unused foreign sidecars and prune any empty parent directory they leave behind (`rm "<dir>/<path>" && rmdir "$(dirname "<dir>/<path>")" 2>/dev/null || true`), then jump to step 6. Leave `SKILL.md` and all instructions untouched.
 
 ## 4. Substitute the lines
 

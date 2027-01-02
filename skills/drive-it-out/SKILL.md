@@ -65,8 +65,15 @@ First save any uncommitted edits to `$GARAGE`'s git history, since this copy may
 python3 "$GARAGE_PY" checkpoint "<skill>"
 ```
 
-- If it exits non-zero, stop and report the error.
-- If it prints `not saved` lines, git ignores those files, so the parked copy may be the only one. Carry them to step 4's prompt.
+If this is the last member of its `sharedFiles` group (no other parked skill with the same `url` reaches `<shared-dir>` via `python3 "$GARAGE_PY" shared-files`), also checkpoint the shared directory:
+
+```sh
+python3 "$GARAGE_PY" checkpoint --shared "<shared-dir>"
+```
+
+- If either exits non-zero, stop and report the error.
+- If either prints `not saved` lines with `(ignored by git)`, carry those paths and their `sha256:<hex>` digests to step 4.
+- If either prints `(garage is not a git repository)`, no history holds any file in the parked skill (or unused shared directory); carry that to step 4 so every parked file is compared with the driven-out copy before removal.
 
 If `<destination-dir>/<final-name>` is a garage symlink for `<skill>`, unwire that symlink first (`python3 "$GARAGE_PY" unwire "<skill>" --path "<destination-dir>/<final-name>"`). `unwire` only removes links recorded in this machine's `wiring.json`, so check the path again: if the symlink is still there, remove it with `rm "<destination-dir>/<final-name>"` (no trailing slash). Copying through it would write into `$GARAGE` itself, and step 5 would then delete the only copy.
 
@@ -104,7 +111,10 @@ python3 "$GARAGE_PY" find-mentions --old "<skill>"
 Filter out hits inside `$GARAGE/skills/<skill>/` itself.
 
 Present the driven-out copy summary (destination path, files added/modified, license placement, adaptations applied) and any parked callers found in `$GARAGE`. Ask the user to confirm:
-- Remove the parked copy and all remaining symlinks from `$GARAGE`? For each `not saved` file from step 3, compare it with the driven-out copy (`cmp`). List those that are missing there (such as a removed sidecar) or differ: removing the parked copy loses that version for good, so the user has to agree to it or copy it elsewhere first.
+- Remove the parked copy and all remaining symlinks from `$GARAGE`?
+  - For each git-ignored `not saved` file from step 3, compare it with its counterpart in `<destination-dir>/<final-name>` (`cmp` or `diff -rq` for an ignored directory).
+  - When `$GARAGE` has no git repository, compare every file in `$GARAGE/skills/<skill>` — and every file in an unused `<shared-dir>` to be pruned — with its counterpart in `<destination-dir>/<final-name>` (for example, `diff -rq`).
+  - List every file that is missing from the driven-out copy (such as a removed sidecar) or differs (such as an adapted file): removing the parked copy (or shared directory) loses that version for good, so the user has to agree to lose each one or copy it elsewhere first (for an unused `<shared-dir>`, the user may also choose to keep `<shared-dir>`).
 - If parked callers exist: for each caller, either rewrite its mentions to the driven-out skill name/prefix (which marks a third-party caller `forked`), or keep the parked copy in `$GARAGE` for that caller (in which case step 5 leaves the garage copy in place).
 
 If the user cancels here, note that deleting `<destination-dir>/<final-name>` cleanly undoes the entire run.
@@ -121,17 +131,22 @@ If the user cancels here, note that deleting `<destination-dir>/<final-name>` cl
      ```sh
      python3 "$GARAGE_PY" unwire "<skill>" --all
      ```
-   - Remove the garage copy, passing `--discard` once for each `not saved` path that step 4 settled (identical in the driven-out copy, or agreed to):
+   - Remove the garage copy, passing `--discard` once for each git-ignored `not saved` path (with its `sha256:<hex>` from step 3) that step 4 settled (identical in the driven-out copy, or agreed to). In a `--no-git` garage, re-run the comparison (`diff -rq`) immediately before removal and ask again if any parked file changed since step 4:
      ```sh
-     python3 "$GARAGE_PY" remove-parked "<skill>" [--discard "<not-saved-path>"]
+     python3 "$GARAGE_PY" remove-parked "<skill>" [--discard "<not-saved-path>=sha256:<hex>"]
      ```
-     Use it rather than `rm`: it commits any edit made since step 3 before deleting. If it exits non-zero, the skill is still parked: report what it printed, ask about any file it names, and run it again before going on. If it prints a `checkpoint` line, the driven-out copy lacks the edit in that commit: tell the user.
+     Use it rather than `rm`: it commits any edit made since step 3 and verifies each `--discard` digest before deleting. If it exits non-zero, the skill is still parked: report what it printed, compare any new or changed file with the driven-out copy again, ask the user before discarding any missing or differing file, and run it again with the updated `--discard` value before going on. If it prints a `checkpoint` line, the driven-out copy lacks the edit in that commit: tell the user.
    - Remove the provenance entry:
      ```sh
      python3 "$GARAGE_PY" provenance-delete "<skill>"
      ```
    - **Prune unused license**: If the driven-out entry carried `licensePath` and no remaining entry in `$GARAGE/provenance.json` (regardless of `state`) references the same `licensePath`, delete `$GARAGE/licenses/<licensePath>` and any empty parent directories.
-   - **Prune unused shared directory**: If this was the last member of its `sharedFiles` group, save any uncommitted edits to it (`python3 "$GARAGE_PY" commit "edit: local changes to <shared-dir>" --path "<shared-dir>"`), delete `$GARAGE/<shared-dir>`, and run `python3 "$GARAGE_PY" provenance-delete-shared "<url>"`.
+   - **Prune unused shared directory**: If this was the last member of its `sharedFiles` group and the user agreed to remove `$GARAGE/<shared-dir>`, delete it through `remove-parked --shared` (passing `--discard "<not-saved-path>=sha256:<hex>"` for each git-ignored file in `<shared-dir>` that step 4 settled; in a `--no-git` garage, re-run `diff -rq` first and ask again if any file changed), then run `python3 "$GARAGE_PY" provenance-delete-shared "<url>"`:
+     ```sh
+     python3 "$GARAGE_PY" remove-parked --shared "<shared-dir>" [--discard "<not-saved-path>=sha256:<hex>"]
+     python3 "$GARAGE_PY" provenance-delete-shared "<url>"
+     ```
+     If `remove-parked --shared` exits non-zero, `<shared-dir>` is still on disk: report what it printed, compare any new or changed file with `<destination-dir>/<final-name>/<shared-dir>`, ask the user, and either re-run with the updated `--discard` value or keep `$GARAGE/<shared-dir>` (skipping `provenance-delete-shared`). If it prints a `checkpoint` line, the driven-out copy lacks the edit in that commit: tell the user.
    - **Git checkpoint**: Commit the garage cleanup:
      ```sh
      python3 "$GARAGE_PY" commit "drive-out: <skill> -> <final-name>"

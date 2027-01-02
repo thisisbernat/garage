@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import hashlib
 import io
 import json
 import os
@@ -539,9 +540,95 @@ def ignored_files(home: Path, target: str) -> list[str]:
     return sorted(p for p in paths if Path(p).name != ".DS_Store")
 
 
+RESERVED_GARAGE_ENTRIES = {
+    ".git",
+    ".gitignore",
+    "skills",
+    "licenses",
+    "provenance.json",
+    "wiring.json",
+    "pruned.json",
+}
+
+
+def path_digest(path: Path) -> str | None:
+    """SHA-256 of a file, symlink, or directory tree without following symlinks, or None if unreadable."""
+    h = hashlib.sha256()
+
+    def hash_entry(rel: str, p: Path) -> bool:
+        try:
+            st = os.lstat(p)
+        except OSError:
+            return False
+        mode = st.st_mode
+        rel_b = os.fsencode(rel)
+        h.update(f"{len(rel_b)}\0".encode() + rel_b + b"\0")
+        if stat.S_ISLNK(mode):
+            try:
+                target_b = os.fsencode(os.readlink(p))
+            except OSError:
+                return False
+            h.update(f"L\0{len(target_b)}\0".encode() + target_b + b"\0")
+            return True
+        if stat.S_ISREG(mode):
+            kind = "X" if (mode & stat.S_IXUSR) else "F"
+            h.update(f"{kind}\0{st.st_size}\0".encode())
+            try:
+                with open(p, "rb") as fh:
+                    while True:
+                        chunk = fh.read(STREAM_CHUNK_SIZE)
+                        if not chunk:
+                            break
+                        h.update(chunk)
+            except OSError:
+                return False
+            h.update(b"\0")
+            return True
+        if stat.S_ISDIR(mode):
+            try:
+                names = sorted(n for n in os.listdir(p) if n != ".DS_Store")
+            except OSError:
+                return False
+            h.update(f"D\0{len(names)}\0".encode())
+            for name in names:
+                child_rel = f"{rel}/{name}" if rel else name
+                if not hash_entry(child_rel, p / name):
+                    return False
+            return True
+        return False
+
+    return h.hexdigest() if hash_entry("", path) else None
+
+
 def report_ignored_files(home: Path, target: str) -> None:
     for path in ignored_files(home, target):
-        print(f"not saved       {path} (ignored by git)")
+        digest = path_digest(home / path.rstrip("/"))
+        token = f"sha256:{digest}" if digest is not None else "unreadable"
+        print(f"not saved       {path}  {token} (ignored by git)")
+
+
+def shared_dir_names(prov: dict[str, Any]) -> set[str]:
+    shared = prov.get("sharedFiles")
+    if not isinstance(shared, dict):
+        return set()
+    names: set[str] = set()
+    for entry in shared.values():
+        if isinstance(entry, dict) and isinstance(entry.get("path"), str) and entry["path"].strip("/"):
+            leaf = Path(entry["path"].rstrip("/")).name
+            if leaf and leaf not in (".", "..") and leaf not in RESERVED_GARAGE_ENTRIES:
+                names.add(leaf)
+    return names
+
+
+def resolve_shared_target(home: Path, name: str) -> str:
+    clean = name.rstrip("/")
+    if not clean or "/" in clean or "\\" in clean or clean in (".", "..") or clean in RESERVED_GARAGE_ENTRIES:
+        raise SystemExit(f"Invalid shared directory name: {name!r}")
+    if clean not in shared_dir_names(read_provenance()):
+        raise SystemExit(f"Shared directory not recorded in provenance.json: {clean}")
+    if not os.path.lexists(home / clean):
+        raise SystemExit(f"Shared directory not found: {clean}")
+    return clean
 
 
 def check_no_nested_git_metadata(
@@ -620,45 +707,94 @@ def cmd_commit(args: argparse.Namespace) -> None:
     print(f"committed       {sha}  {args.message}")
 
 
-def checkpoint_skill(home: Path, skill: str, message: str | None = None) -> None:
-    """Commit what the garage's history lacks of a skill, naming the files git ignores."""
-    target = f"skills/{skill}"
+def checkpoint_target(home: Path, target: str, label: str, message: str | None = None) -> None:
+    """Commit what the garage's history lacks under target, naming the files git ignores."""
     check_no_nested_git_metadata(home, [target])
     report_ignored_files(home, target)
-    status = git_run(home, ["status", "--porcelain", "--untracked-files=all", "--", target])
+    status = git_run(home, ["status", "--porcelain", "--untracked-files=all", "--", literal_pathspec(target)])
     if status.returncode != 0:
         raise SystemExit(f"git status failed: {status.stderr.strip() or 'unknown error'}")
     if not status.stdout.strip():
         return
 
-    msg = message or f"edit: local changes to {skill}"
+    msg = message or f"edit: local changes to {label}"
     sha = git_commit_scoped_paths(home, msg, [literal_pathspec(target)])
     if sha is None:
         return
     print(f"checkpoint      {sha}  {msg}")
 
 
+def parse_discard_specs(specs: list[str]) -> dict[str, str]:
+    agreed: dict[str, str] = {}
+    for spec in specs:
+        if "=" not in spec:
+            raise SystemExit(
+                f"Invalid --discard value {spec!r}: pass <path>=sha256:<hex> from checkpoint or remove-parked output"
+            )
+        raw_path, raw_digest = spec.rsplit("=", 1)
+        digest = raw_digest.lower()
+        if digest.startswith("sha256:"):
+            digest = digest[len("sha256:") :]
+        if not re.fullmatch(r"[0-9a-f]{64}", digest):
+            raise SystemExit(
+                f"Invalid --discard digest in {spec!r}: pass <path>=sha256:<64-hex-chars> from checkpoint or remove-parked output"
+            )
+        agreed[raw_path.rstrip("/")] = digest
+    return agreed
+
+
 def cmd_checkpoint(args: argparse.Namespace) -> None:
     home = garage_home()
-    if is_git_repo(home):
-        checkpoint_skill(home, args.skill, args.message)
+    target = resolve_shared_target(home, args.skill) if args.shared else f"skills/{args.skill}"
+    if not is_git_repo(home):
+        print(f"not saved       {target} (garage is not a git repository)")
+        return
+    checkpoint_target(home, target, args.skill, args.message)
 
 
 def cmd_remove_parked(args: argparse.Namespace) -> None:
     home = garage_home()
-    target = f"skills/{args.skill}"
+    if args.shared:
+        target = resolve_shared_target(home, args.skill)
+    else:
+        target = f"skills/{args.skill}"
+        if not SKILL_NAME_RE.fullmatch(args.skill) or not os.path.lexists(home / target):
+            raise SystemExit(f"Parked skill not found: {args.skill}")
     path = home / target
-    if not SKILL_NAME_RE.fullmatch(args.skill) or not os.path.lexists(path):
-        raise SystemExit(f"Parked skill not found: {args.skill}")
+    agreed = parse_discard_specs(args.discard)
     if is_git_repo(home):
         # Here as well as earlier in the workflow, for edits made while the user was being asked
-        checkpoint_skill(home, args.skill)
-        agreed = {p.rstrip("/") for p in args.discard}
-        lost = [p for p in ignored_files(home, target) if p.rstrip("/") not in agreed]
-        if lost:
+        checkpoint_target(home, target, args.skill)
+        unapproved: list[str] = []
+        changed: list[str] = []
+        unreadable: list[str] = []
+        for p in ignored_files(home, target):
+            key = p.rstrip("/")
+            digest = path_digest(home / key)
+            if digest is None:
+                unreadable.append(p)
+                continue
+            token = f"{key}=sha256:{digest}"
+            if key not in agreed:
+                unapproved.append(token)
+            elif agreed[key] != digest:
+                changed.append(token)
+        problems: list[str] = []
+        if unapproved:
+            problems.append(f"unapproved: {', '.join(unapproved)}")
+        if changed:
+            problems.append(f"changed since approval: {', '.join(changed)}")
+        if unreadable:
+            problems.append(f"unreadable: {', '.join(unreadable)}")
+        if problems:
+            hint = (
+                " (pass --discard <path>=sha256:<hex> for each one the user agrees to lose)"
+                if (unapproved or changed)
+                else " (inspect or remove unreadable ignored files manually)"
+            )
             raise SystemExit(
-                f"Kept {target}: git ignores these files, so deleting it would lose them: {', '.join(lost)} "
-                "(pass --discard <path> for each one the user agrees to lose)"
+                f"Kept {target}: git ignores these files, so deleting it would lose them — "
+                f"{'; '.join(problems)}{hint}"
             )
     if path.is_symlink():
         path.unlink()
@@ -1678,16 +1814,37 @@ def committed_versions(home: Path, target: str) -> set[tuple[str, bool, str]]:
     return versions
 
 
+def _copy_depends_on(copy: Path, skill_root: Path, source: Path) -> bool:
+    """True if copy resolves into source or traverses a symlink pointing inside source."""
+    if is_within(copy, source):
+        return True
+    roots = {source.resolve(), source.parent.resolve() / source.name}
+    cur = skill_root
+    for part in copy.relative_to(skill_root).parts:
+        cur = cur / part
+        if cur.is_symlink():
+            try:
+                raw_target = os.readlink(cur)
+            except OSError:
+                return True
+            link = Path(os.path.normpath(os.path.join(str(cur.parent.resolve()), raw_target)))
+            if any(root == link or root in link.parents for root in roots):
+                return True
+    return False
+
+
 def files_garage_lacks(home: Path, skill: str, source: Path) -> list[str] | None:
     """Files of a local skill whose current version the garage couldn't give back, or None if it can't be read.
 
     The garage's history has to hold each one. Its working copy is enough for a file git ignores, and for
-    all of them in a garage without git. The frontmatter name: is the garage's to change, so it doesn't count.
+    all of them in a garage without git, provided it lies outside source. The frontmatter name: is the
+    garage's to change, so it doesn't count.
     """
     snap = dir_snapshot(source, follow_links=True)
     if snap is None:
         return None
     target = f"skills/{skill}"
+    skill_root = home / target
     in_git = is_git_repo(home)
     versions = committed_versions(home, target) if in_git else set()
     ignored = ignored_files(home, target) if in_git else []
@@ -1707,8 +1864,11 @@ def files_garage_lacks(home: Path, skill: str, source: Path) -> list[str] | None
         copies = skill_mds if rel == "SKILL.md" else []
         if not in_git or any(path == p or (p.endswith("/") and path.startswith(p)) for p in ignored):
             copy = home / path
-            if copy.is_file():
-                copies = [*copies, (copy.read_bytes(), bool(copy.stat().st_mode & stat.S_IXUSR))]
+            if copy.is_file() and not _copy_depends_on(copy, skill_root, source):
+                try:
+                    copies = [*copies, (copy.read_bytes(), bool(copy.stat().st_mode & stat.S_IXUSR))]
+                except OSError:
+                    pass
         if (data, executable) in copies:
             continue
         if rel == "SKILL.md" and (without_frontmatter_name(data), executable) in [
@@ -2967,9 +3127,14 @@ def build_parser() -> argparse.ArgumentParser:
     )
     cm.set_defaults(func=cmd_commit)
 
-    cp = sub.add_parser("checkpoint", help="Commit pending manual edits to a parked skill before mutating it")
-    cp.add_argument("skill")
+    cp = sub.add_parser("checkpoint", help="Commit pending manual edits to a parked skill or shared directory before mutating it")
+    cp.add_argument("skill", metavar="name")
     cp.add_argument("message", nargs="?")
+    cp.add_argument(
+        "--shared",
+        action="store_true",
+        help="Target a recorded shared directory at the garage root instead of skills/<name>",
+    )
     cp.set_defaults(func=cmd_checkpoint)
 
     hi = sub.add_parser("history", help="Show git commit history for the garage or one parked skill")
@@ -3004,9 +3169,20 @@ def build_parser() -> argparse.ArgumentParser:
     ra.add_argument("--discard-git", action="store_true", help="Also delete a directory holding git history of its own")
     ra.set_defaults(func=cmd_remove_adopted)
 
-    rp = sub.add_parser("remove-parked", help="Checkpoint a parked skill, then delete its directory from the garage")
-    rp.add_argument("skill")
-    rp.add_argument("--discard", action="append", default=[], metavar="PATH", help="A `not saved` path that may be lost (repeatable)")
+    rp = sub.add_parser("remove-parked", help="Checkpoint a parked skill or shared directory, then delete it from the garage")
+    rp.add_argument("skill", metavar="name")
+    rp.add_argument(
+        "--shared",
+        action="store_true",
+        help="Target a recorded shared directory at the garage root instead of skills/<name>",
+    )
+    rp.add_argument(
+        "--discard",
+        action="append",
+        default=[],
+        metavar="PATH=sha256:HEX",
+        help="A `not saved` path and its sha256 digest that may be lost (repeatable)",
+    )
     rp.set_defaults(func=cmd_remove_parked)
 
     ws = sub.add_parser("wires", help="List recorded symlink wiring and verify live status")
