@@ -115,10 +115,13 @@ def _ruby_libyaml_version():
     ruby_bin = garage.shutil.which("ruby")
     if not ruby_bin:
         return None
-    res = garage.subprocess.run(
-        [ruby_bin, "-rpsych", "-e", "puts Psych::LIBYAML_VERSION"],
-        capture_output=True, text=True, check=False,
-    )
+    try:
+        res = garage.subprocess.run(
+            [ruby_bin, "-rpsych", "-e", "puts Psych::LIBYAML_VERSION"],
+            capture_output=True, text=True, check=False,
+        )
+    except OSError:
+        return None
     if res.returncode != 0:
         return None
     try:
@@ -213,6 +216,9 @@ uv run --with pyyaml \
   --with rich \
   scripts/continued.py && \
   python3 scripts/after_continued.py
+
+uv run scripts/check_\
+frontmatter.py
 EOF
 
     cat > "$fake_garage/skills/beta/SKILL.md" <<'EOF'
@@ -329,6 +335,7 @@ EOF
     echo "$sp_out" | grep -q "  tool$"
     echo "$sp_out" | grep -q "SKILL\.md:10  scripts/continued\.py$"
     echo "$sp_out" | grep -q "SKILL\.md:13  scripts/after_continued\.py$"
+    echo "$sp_out" | grep -q "SKILL\.md:15  scripts/check_frontmatter\.py$"
     if echo "$sp_out" | grep -q "tests/test_alpha.py"; then
       echo "Unexpected shell-pointer match for tests/test_alpha.py: $sp_out" >&2
       exit 1
@@ -1206,19 +1213,106 @@ if command -v uv >/dev/null 2>&1; then
   echo "  ok: scripts/garage via uv does not execute a .venv found from the working directory"
   # Verify uv settings meant for the caller's own projects do not reach the helper.
   for setting in UV_LOCKED=1 UV_FROZEN=1 UV_ENV_FILE=/nonexistent/.env UV_WORKING_DIR=/ UV_WORKING_DIRECTORY=/ UV_ISOLATED=1; do
-    if ! setting_out="$(cd "$ROOT/skills" && env "$setting" "$GARAGE_BIN" validate-skill ./tune-it 2>&1)"; then
+    if ! setting_out="$(cd "$ROOT/skills" && env "$setting" "$GARAGE_BIN" skill-state ./tune-it ./tune-it 2>&1)" ||
+      [ "$setting_out" != "tracked" ]; then
       echo "scripts/garage is affected by $setting: $setting_out" >&2
       exit 1
     fi
-    case "$setting_out" in
-      "ok: "*"(name=tune-it)"|"Warning:"*"partial: "*"(name=tune-it;"*) ;;
-      *)
-        echo "scripts/garage printed unexpected output under $setting: $setting_out" >&2
-        exit 1
-        ;;
-    esac
   done
   echo "  ok: scripts/garage via uv ignores the caller's project-level UV_* settings"
+  # Verify validate-skill uses python3 when system python3 has PyYAML (and ignores CWD yaml.py),
+  # while non-validate-skill commands still use uv.
+  YAML_WRAP_TMP="$(mktemp -d)"
+  mkdir -p "$YAML_WRAP_TMP/bin" "$YAML_WRAP_TMP/home" "$YAML_WRAP_TMP/site" "$YAML_WRAP_TMP/cwd"
+  for tool in sh dirname readlink uname cat; do
+    if tool_path="$(command -v "$tool" 2>/dev/null)"; then
+      ln -sf "$tool_path" "$YAML_WRAP_TMP/bin/$tool"
+    fi
+  done
+  REAL_PY="$(python3 -c 'import sys; print(sys.executable)')"
+  printf '#!/bin/sh\nexec "%s" -S "$@"\n' "$REAL_PY" > "$YAML_WRAP_TMP/bin/python3"
+  chmod +x "$YAML_WRAP_TMP/bin/python3"
+  if [ -x /usr/bin/xcode-select ]; then
+    ln -sf /usr/bin/xcode-select "$YAML_WRAP_TMP/bin/xcode-select"
+  fi
+  cat > "$YAML_WRAP_TMP/bin/uv" <<'EOF'
+#!/bin/sh
+if [ "${1:-}" = "--version" ]; then
+  echo "uv 0.4.19"
+  exit 0
+fi
+if [ "${1:-}" = "python" ]; then
+  echo /fake/python3
+  exit 0
+fi
+printf '%s\n' "$*" >> "$UV_LOG"
+exit 0
+EOF
+  chmod +x "$YAML_WRAP_TMP/bin/uv"
+  cat > "$YAML_WRAP_TMP/site/yaml.py" <<'EOF'
+class SafeLoader:
+    pass
+class YAMLError(Exception):
+    pass
+class DocumentStartEvent:
+    pass
+class ScalarEvent:
+    def __init__(self, value, style=None):
+        self.anchor = None
+        self.tag = None
+        self.style = style
+        self.value = value
+class AliasEvent:
+    pass
+class MappingStartEvent:
+    def __init__(self):
+        self.anchor = None
+class SequenceStartEvent:
+    pass
+class CollectionEndEvent:
+    pass
+def parse(text, Loader=None):
+    return [
+        DocumentStartEvent(),
+        MappingStartEvent(),
+        ScalarEvent("name"), ScalarEvent("tune-it"),
+        ScalarEvent("description"), ScalarEvent("desc"),
+        CollectionEndEvent(),
+    ]
+EOF
+  cp "$YAML_WRAP_TMP/site/yaml.py" "$YAML_WRAP_TMP/cwd/yaml.py"
+  yaml_vs_out="$(
+    PATH="$YAML_WRAP_TMP/bin" HOME="$YAML_WRAP_TMP/home" XDG_BIN_HOME="" \
+      PYTHONPATH="$YAML_WRAP_TMP/site" UV_LOG="$YAML_WRAP_TMP/uv.log" \
+      "$GARAGE_BIN" validate-skill "$ROOT/skills/tune-it" 2>&1
+  )"
+  if ! echo "$yaml_vs_out" | grep -q "^ok: .*(name=tune-it)$" || [ -e "$YAML_WRAP_TMP/uv.log" ]; then
+    rm -rf "$YAML_WRAP_TMP"
+    echo "Expected validate-skill to use python3 when PyYAML is importable: out=$yaml_vs_out" >&2
+    exit 1
+  fi
+  PATH="$YAML_WRAP_TMP/bin" HOME="$YAML_WRAP_TMP/home" XDG_BIN_HOME="" \
+    PYTHONPATH="$YAML_WRAP_TMP/site" UV_LOG="$YAML_WRAP_TMP/uv.log" \
+    "$GARAGE_BIN" home >/dev/null
+  if ! grep -q " home$" "$YAML_WRAP_TMP/uv.log"; then
+    rm -rf "$YAML_WRAP_TMP"
+    echo "Expected non-validate-skill commands to keep using uv even when PyYAML is installed" >&2
+    exit 1
+  fi
+  rm -f "$YAML_WRAP_TMP/uv.log"
+  (
+    cd "$YAML_WRAP_TMP/cwd"
+    PATH="$YAML_WRAP_TMP/bin" HOME="$YAML_WRAP_TMP/home" XDG_BIN_HOME="" \
+      UV_LOG="$YAML_WRAP_TMP/uv.log" \
+      "$GARAGE_BIN" validate-skill "$ROOT/skills/tune-it" >/dev/null
+  )
+  if ! grep -q "validate-skill" "$YAML_WRAP_TMP/uv.log"; then
+    rm -rf "$YAML_WRAP_TMP"
+    echo "Expected CWD yaml.py not to bypass uv for validate-skill" >&2
+    exit 1
+  fi
+  rm -rf "$YAML_WRAP_TMP"
+  echo "  ok: scripts/garage runs validate-skill via python3 when PyYAML is installed (ignoring CWD yaml.py)"
   # Verify uv falls back to system python3 when uv cannot find a managed runtime offline.
   UV_NOMANAGED_TMP="$(mktemp -d)"
   UV_MANAGED_PYTHON=1 UV_PYTHON_DOWNLOADS=never UV_PYTHON_INSTALL_DIR="$UV_NOMANAGED_TMP" \
@@ -1422,6 +1516,7 @@ cases += [
         ("uv -q run scripts/a.py", ["scripts/a.py"]),
         ("uv --directory sub run scripts/a.py", ["sub/scripts/a.py"]),
         ("uv run --directory sub python scripts/a.py", ["sub/scripts/a.py"]),
+        ("uv run --directory sub --script python scripts/data.py", ["sub/python"]),
         ('uv run --directory "$SKILL_DIR" python scripts/a.py', []),
         ("uv run --with rich[all] scripts/a.py", ["scripts/a.py"]),
         ("uv run --with=mcp[cli] scripts/a.py", ["scripts/a.py"]),
@@ -1472,17 +1567,36 @@ for skill_md in sorted(repo_skills.glob("*/SKILL.md")):
     for line in front:
         assert re.match(r"^[A-Za-z0-9_-]+: [^|>\s]", line), f"{skill_md}: not a single-line field: {line!r}"
 
+# Closing delimiters with trailing spaces/tabs must preserve frontmatter; `----` must not close it.
+for label, content, expected_desc in [
+    ("delim-space", "---\nname: delim-space\ndescription: Kept space.\n--- \nBody\n", "Kept space."),
+    ("delim-tab", "---\nname: delim-tab\ndescription: Kept tab.\n---\t\nBody\n", "Kept tab."),
+    ("delim-four", "---\nname: delim-four\ndescription: Four dashes.\n----\nBody\n", "Run the garage:delim-four workflow."),
+]:
+    skill = tmp / "skills" / label
+    skill.mkdir(parents=True)
+    (skill / "SKILL.md").write_text(content, encoding="utf-8")
+
 js = (
     "const { default: plugin } = await import(process.argv[1]);"
     "const out = {};"
-    "await plugin.setup({ skill: { transform: async (fn) => fn({ add: (r) => { out[r.path] = r.id; } }) } });"
+    "await plugin.setup({ skill: { transform: async (fn) => fn({ add: (r) => { out[r.path] = { id: r.id, description: r.description }; } }) } });"
     "console.log(JSON.stringify(out));"
 )
 run = subprocess.run(
     ["node", "--input-type=module", "-e", js, (tmp / "opencode" / "index.mjs").as_uri()],
     check=True, stdout=subprocess.PIPE, universal_newlines=True, encoding="utf-8",
 )
-registered = {Path(path).parent.name: name[len("garage:"):] for path, name in json.loads(run.stdout).items()}
+by_dir = {Path(path).parent.name: info for path, info in json.loads(run.stdout).items()}
+registered = {k: v["id"][len("garage:"):] for k, v in by_dir.items()}
+for label, expected_desc in [
+    ("delim-space", "Kept space."),
+    ("delim-tab", "Kept tab."),
+    ("delim-four", "Run the garage:delim-four workflow."),
+]:
+    assert by_dir[label]["description"] == expected_desc, (
+        f"{label}: expected description {expected_desc!r}, got {by_dir[label]['description']!r}"
+    )
 for i, raw in enumerate(raws):
     dir_name = f"case-{i:02d}"
     try:

@@ -830,7 +830,7 @@ def _find_uv_run_pointers(line: str) -> tuple[list[tuple[int, str]], list[tuple[
             if not is_quoted:
                 path = path.rstrip(".,:;!?")
             # `uv run --directory X python scripts/a.py` resolves the script from X too.
-            runner = _PLAIN_RUNNER_RE.match(line, cmd_start) if uv_dir else None
+            runner = _PLAIN_RUNNER_RE.match(line, cmd_start) if (uv_dir and not explicit_script) else None
             if runner is not None:
                 path, cmd_end = runner.group(1), runner.end()
             if not is_module and not _URL_RE.match(path) and (
@@ -859,7 +859,7 @@ def _join_continued_lines(lines: list[str]) -> list[tuple[str, list[tuple[int, i
     for lineno, line in enumerate(lines, start=1):
         starts.append((offset, lineno))
         continued = line.endswith("\\") and lineno < len(lines)
-        part = line[:-1] + " " if continued else line
+        part = line[:-1] if continued else line
         parts.append(part)
         offset += len(part)
         if not continued:

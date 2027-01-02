@@ -91,7 +91,7 @@ function parseYamlScalar(raw) {
 }
 
 function parseFrontmatter(content) {
-  const match = content.match(/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/);
+  const match = content.match(/^---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/);
   if (!match) return {};
   const result = {};
   for (const line of match[1].split(/\r?\n/)) {
@@ -103,7 +103,7 @@ function parseFrontmatter(content) {
 }
 
 function stripFrontmatter(content) {
-  return content.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n*/, "");
+  return content.replace(/^---[ \t]*\r?\n[\s\S]*?\r?\n---[ \t]*(?:\r?\n+|$)/, "");
 }
 
 function discoverSkills() {

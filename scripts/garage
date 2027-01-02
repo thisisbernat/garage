@@ -105,6 +105,16 @@ is_usable_python3() {
   "$py" -B -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 9) else 1)' >/dev/null 2>&1
 }
 
+is_usable_python3_with_yaml() {
+  py="$1"
+  resolved_py="$(resolve_path "$py")" || return 1
+  if [ "$MACOS_NO_CLT" -eq 1 ] && [ "$resolved_py" = "/usr/bin/python3" ]; then
+    return 1
+  fi
+  # Drop "" (CWD) from sys.path so a yaml.py in the caller's repo is never imported.
+  "$py" -B -c 'import sys; sys.path = [p for p in sys.path if p != ""]; import yaml; raise SystemExit(0 if sys.version_info >= (3, 9) and hasattr(yaml, "parse") and hasattr(yaml, "SafeLoader") else 1)' >/dev/null 2>&1
+}
+
 # Split on purpose: a list of fixed flags, none of which holds a space.
 UV_FLAGS="--no-config --no-project --no-cache"
 if [ "$MACOS_NO_CLT" -eq 1 ]; then
@@ -129,6 +139,14 @@ exec_uv() {
   shift 2
   exec "$uv_bin" run $UV_FLAGS --python "$uv_python" --script "$GARAGE_PY" "$@"
 }
+
+# `uv run --script` isolates dependencies (`dependencies = []`), which hides any
+# PyYAML installed in system Python. For `validate-skill`, prefer system python3
+# when it is >= 3.9 and can import PyYAML so full YAML validation stays available
+# even when ruby is absent.
+if [ "${1:-}" = "validate-skill" ] && PY_BIN="$(command -v python3 2>/dev/null)" && is_usable_python3_with_yaml "$PY_BIN"; then
+  exec "$PY_BIN" -B "$GARAGE_PY" "$@"
+fi
 
 UV_BIN=""
 if UV_BIN="$(find_uv)" && UV_PY="$(find_uv_python "$UV_BIN")"; then
