@@ -136,6 +136,7 @@ If the user cancels here, note that deleting `<destination-dir>/<final-name>` cl
      ```sh
      "$GARAGE_CLI" unwire "<skill>" --all
      ```
+     If `unwire` exits non-zero, fix the reported error, re-run `"$GARAGE_CLI" unwire "<skill>" --all` directly, and then continue with the remaining cleanup steps below (restarting `drive-it-out` from step 1 stops once the parked copy is gone).
    - Remove the provenance entry:
      ```sh
      "$GARAGE_CLI" provenance-delete "<skill>"

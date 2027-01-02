@@ -100,7 +100,11 @@ List every finding with:
 When the harness axis is active, list unused foreign sidecars in a separate section: path, owner harness, and why it is unused for the target and active wiring.
 
 - **On `--detect`**: stop here and state explicitly that nothing on disk changed.
-- **On `--remove`**: if invoked directly on a parked skill, first run step 4's `checkpoint`. If `checkpoint` exits non-zero, stop and report the error without deleting anything. If it prints `not saved` (because the garage is not a git repository, or git ignores the sidecar or a parent directory), no history holds those files: leave any affected sidecar in place and report it, or delete it only after the user explicitly agrees it cannot be recovered. Then delete the remaining listed unused foreign sidecars and prune any empty parent directory they leave behind (`rm "<dir>/<path>" && rmdir "$(dirname "<dir>/<path>")" 2>/dev/null || true`), then jump to step 6. Leave `SKILL.md` and all instructions untouched.
+- **On `--remove`**: when invoked directly, check whether git history holds each listed sidecar before deleting it:
+  - **Parked skill**: run step 4's `checkpoint`. If `checkpoint` exits non-zero, stop and report the error without deleting anything. Any sidecar covered by a `not saved` line (whether because the garage is not a git repository, or because git ignores the sidecar or a parent directory) has no git history.
+  - **Local non-parked directory**: for each sidecar `<path>`, check that `git -C "<dir>" ls-files --error-unmatch -- "<path>"` exits 0 and `git -C "<dir>" status --porcelain -- "<path>"` prints nothing; otherwise that sidecar has no clean committed copy in git history.
+
+  Leave any sidecar without git history in place and report it, or delete it only after the user explicitly agrees it cannot be recovered. Then delete the remaining listed unused foreign sidecars and prune any empty parent directory they leave behind (`rm "<dir>/<path>" && rmdir "$(dirname "<dir>/<path>")" 2>/dev/null || true`), then jump to step 6. Leave `SKILL.md` and all instructions untouched.
 
 ## 4. Substitute the lines
 

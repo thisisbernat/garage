@@ -76,7 +76,7 @@ Otherwise (full unpark):
    ```sh
    "$GARAGE_CLI" unwire "<skill>" --all
    ```
-   `garage unwire` verifies that each recorded link is actually a symlink pointing to `$GARAGE/skills/<skill>` before unlinking it, skips any non-symlink file or directory with a warning, and removes any matching entry from `<project>/.git/info/exclude`.
+   `garage unwire` verifies that each recorded link is actually a symlink pointing to `$GARAGE/skills/<skill>` before unlinking it, skips any non-symlink file or directory with a warning, and removes any matching entry from `<project>/.git/info/exclude`. If `unwire` exits non-zero, fix the reported error, re-run `"$GARAGE_CLI" unwire "<skill>" --all` directly, and finish the remaining cleanup steps below (restarting `unpark-it` from step 1 stops once the parked copy is gone).
 3. Remove the entry from `$GARAGE/provenance.json`:
    ```sh
    "$GARAGE_CLI" provenance-delete "<skill>"
