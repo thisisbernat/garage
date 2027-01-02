@@ -1,7 +1,7 @@
 ---
 name: park-it
 argument-hint: "[url-or-path] [--scope user|project] [--as <name>]"
-description: "Park a third-party skill in the local garage (~/.garage): fetch it whole at a pinned upstream commit, keep its license beside it, check for shared files, foreign harness features, stale names, missing companions and broken shell pointers, and symlink it into Claude Code, Codex, Antigravity, or OpenCode at user or project scope. Use when a user wants to try out a skill from a URL, repository, or local path, or when asked to park a skill in the garage."
+description: "Parks a third-party skill in ~/.garage at a pinned commit and wires it into harnesses at user or project scope. Use when trying a skill from a URL, repo, or local path, or when asked to park a skill."
 ---
 
 # Park it in the garage
@@ -16,7 +16,7 @@ GARAGE="$("$GARAGE_CLI" home)"
 "$GARAGE_CLI" init
 ```
 
-Nothing in a parked skill is rewritten to satisfy local style rules. Only two changes are ever offered, and neither is taken without asking: adapting lines written for another harness (`tune-it`) and rewriting stale names that point at a skill already rebadged in the garage. Removing a foreign sidecar file is offered separately and leaves the skill `tracked`.
+Leave parked instructions verbatim. Offer edits only for foreign harness features (`tune-it`), forge assumptions (`tune-it --forge`), and stale names pointing at a skill already rebadged in the garage, and apply none without asking. Removing an unused foreign sidecar file is offered separately and leaves the skill `tracked`.
 
 If the same `url` and `path` are already recorded in `$GARAGE/provenance.json`, do not park a second copy. Offer to update it with `garage:service-it` (`<this-skill-base-dir>/../service-it/SKILL.md`) or add/change its symlinks with `garage:wire-it` (`<this-skill-base-dir>/../wire-it/SKILL.md`).
 
@@ -68,6 +68,8 @@ Fetch the license from the same commit by walking upward from `<path>` to the re
 
 Note the exact repo-relative path where the license was found for step 4. If none exists anywhere in the walk, check `README.md`, `package.json`, and `SKILL.md` frontmatter for a declared license name.
 
+If `git ls-remote`, `curl`, or `git clone` fails (missing path, auth failure, or network error), stop and report the error rather than falling back to a partial `SKILL.md`-only fetch.
+
 ## 3. Place it flat and check shared files
 
 Copy the fetched bundle into `$GARAGE/skills/<name>/`, where `<name>` is the last segment of `<path>` (or the `--as` name if supplied). Drop any upstream taxonomy buckets (for example, `skills/engineering/domain-modeling` becomes `$GARAGE/skills/domain-modeling/`).
@@ -99,46 +101,47 @@ If no license file exists upstream:
 
 ## 5. Run detection passes and ask once
 
-Before wiring, check what arrived:
+Before wiring or editing, inspect what arrived:
 
-1. **Harness compatibility & sidecars**: Follow `tune-it` (`<this-skill-base-dir>/../tune-it/SKILL.md`) in `--detect` mode against `$GARAGE/skills/<name>` for the target harness(es). Nothing on disk changes yet.
-2. **Stale names**: Check whether the newly parked skill (and any newly placed shared directory) references a sibling that has been rebadged in the garage:
+1. **Detect available harnesses on this machine**:
+   ```sh
+   "$GARAGE_CLI" detect-harnesses
+   ```
+2. **Harness compatibility & sidecars**: Read `tune-it` (`<this-skill-base-dir>/../tune-it/SKILL.md` and its `references/harness-features.md`) and run it in `--detect` mode against `$GARAGE/skills/<name>`. If target harnesses were not specified up front, default `--for` to `portable` when multiple harnesses were detected, or to the single detected/active harness. When `--scope project` is already selected for Antigravity, pass `--scope project` to `scripts/garage sidecars` because project-scoped Antigravity wires share `.agents/skills` with Codex. Nothing on disk changes yet.
+3. **Forge assumptions (when relevant)**: Determine whether a GitLab project is in scope before deciding to skip:
+   - Run `tune-it` with `--forge gitlab --detect` against `$GARAGE/skills/<name>` if the user asked to check forge compatibility, if `--scope project` (or `both`) targets a repository on GitLab (by the check under `tune-it`'s **Forge axis**), or if `--scope` was omitted and the current working directory is a repository on GitLab (since project-scoped wiring into it is an option in the prompt below).
+   - Otherwise skip this pass for now (for `--scope user`, GitHub-hosted projects, or non-GitLab directories when `--scope` is omitted) and note in step 7 that it was skipped — unless the user's scope answer below selects a different project directory that is on GitLab, in which case run `tune-it` with `--forge gitlab --detect` then and ask before applying forge edits if it finds hits.
+4. **Stale names**: Check whether the newly parked skill (and any newly placed shared directory) references a sibling that has been rebadged in the garage:
    ```sh
    "$GARAGE_CLI" find-mentions --in "$GARAGE/skills/<name>"
    ```
    (Include the shared directory with a second `--in` if step 3 placed one.)
-3. **Detect available harnesses on this machine**:
-   ```sh
-   "$GARAGE_CLI" detect-harnesses
-   ```
 
 Ask the user in a single concise prompt (using your question tool if available, or directly in chat):
 
 - **Where to wire the skill** (unless already specified via `--scope`):
   - **User-level** (available in every project) — specify which detected harnesses (`claude`, `codex`, `antigravity`, `opencode`, or all detected).
-  - **Project-scoped** (symlinked into the current project's `.claude/skills/<name>`, `.agents/skills/<name>`, and/or `.opencode/skills/<name>`, with an option to add the symlink path to `.git/info/exclude` so git ignores it locally).
-  - **Both**, or **garage only** (park without symlinking yet).
+  - **Project-scoped** (wired into the current project's `.claude/skills/<name>`, `.agents/skills/<name>`, and/or `.opencode/skills/<name>`, with an option to add the wire path to `.git/info/exclude` so git ignores it locally).
+  - **Both**, or **garage only** (park without wiring yet).
 - **Only for passes that actually found something** (skip any pass that came back clean — never ask a question whose only answer is no):
   - Adapt foreign harness features with `tune-it`? (Explain that adapting instructions marks the skill `forked`.)
-  - Remove foreign sidecar files that are unused by the wired harness(es)? (Leaves the skill `tracked`; never offer to remove `agents/openai.yaml` if Codex is wired or targeted.)
+  - Adapt GitHub forge assumptions for GitLab with `tune-it --forge gitlab`? (Keep this separate from harness adaptation so the user can accept one without the other; marks the skill `forked` and records `"forge": "gitlab"` in `provenance.json`.)
+  - Remove foreign sidecar files that are unused by the wired harness(es)? (Leaves the skill `tracked`; keep `agents/openai.yaml` whenever Codex is wired or targeted, or a project-scoped Antigravity wire is planned since project-scoped Antigravity shares `.agents/skills` with Codex.)
   - Rewrite stale names found by `find-mentions`? (Marks any edited skill `forked`, or marks the `sharedFiles` record `forked` if in a shared file.)
 
-Apply only what the user approved:
-- Adaptation yes -> run `tune-it` on `$GARAGE/skills/<name>`.
-- Sidecar removal yes -> run `tune-it --remove` on `$GARAGE/skills/<name>`.
-- Stale-name rewrite yes -> pipe the reviewed lines to `"$GARAGE_CLI" rewrite-mentions`.
+Hold the approved instruction edits for step 6 so the raw upstream copy is committed before any adaptation mutates it.
 
-## 6. Record provenance, commit checkpoints, and create symlinks
+## 6. Record provenance, commit checkpoints, apply approved edits, and wire
 
-Inspect `$GARAGE/skills/<name>/SKILL.md` for missing companions (other skills named in the body that are not in `$GARAGE/skills/` and were not already matched as rebadged stale names) and run the shell-pointer check:
+Inspect `$GARAGE/skills/<name>` (`SKILL.md` and sibling `.md` files) for missing companions (other skills the body routes work to that are not in `$GARAGE/skills/` and were not matched as rebadged stale names) and run the shell-pointer check:
 
 ```sh
 "$GARAGE_CLI" shell-pointers "<name>"
 ```
 
-Dismiss any shell-pointer hit that clearly runs a command in the user's own project (e.g., `node scripts/build.js`) rather than inside the skill bundle. Keep the remaining relative paths for `shellPointers` — do not fix them automatically, as repairing an upstream bug is the user's call and forks the copy.
+Dismiss any shell-pointer hit that clearly runs a command in the user's own project (e.g., `node scripts/build.js`) rather than inside the skill bundle. Keep the remaining relative paths for `shellPointers` — leave them as written, since repairing an upstream bug is the user's call and forks the copy.
 
-Write the skill's portable entry to `$GARAGE/provenance.json` using `"$GARAGE_CLI" provenance-set "<name>"` (piping the JSON object on stdin — symlink wiring is stored separately in `wiring.json` so `provenance.json` stays clean in git):
+Write the skill's portable entry to `$GARAGE/provenance.json` with `"state": "tracked"` using `"$GARAGE_CLI" provenance-set "<name>"` (piping the JSON object on stdin — machine-local wires live separately in gitignored `wiring.json`):
 
 ```json
 {
@@ -155,17 +158,33 @@ Write the skill's portable entry to `$GARAGE/provenance.json` using `"$GARAGE_CL
 }
 ```
 
-If step 3 placed a new shared directory, record it with `"$GARAGE_CLI" provenance-set-shared "<url>"`.
+If step 3 placed a new shared directory, record it with `"$GARAGE_CLI" provenance-set-shared "<url>"`, piping:
 
-**Git checkpointing**:
-- If step 5 made no edits to the skill instructions (or only removed sidecars), commit once:
-  ```sh
-  "$GARAGE_CLI" commit "park: <name> @ <short-sha>"
-  ```
-  (Use `park: <name> (unpinned)` when there is no `sha`.)
-- If step 5 is going to run `tune-it` or stale-name rewrites, commit the unedited upstream snapshot **before** applying those edits (`park: <name> @ <short-sha>`), then apply the approved adaptations, set `"state": "forked"` in `provenance.json`, and commit the adaptation separately (`tune: <name> for <target>` or `park: rewrite stale names in <name>`). That keeps the exact diff between raw upstream and your adaptation in git history.
+```json
+{
+  "path": "<upstream-shared-path>",
+  "ref": "<ref>",
+  "sha": "<sha>",
+  "state": "tracked"
+}
+```
 
-Create the requested symlink(s) with `garage wire` (recorded in gitignored `$GARAGE/wiring.json`):
+(`path` is the upstream repo-relative directory whose leaf name matches `$GARAGE/<shared-dir>` — `find-mentions` reads `path` to locate shared directories.)
+
+**Commit the raw park first, then apply approved adaptations**:
+Determine the selected `--for <target>` from the user's wiring choice in step 5 (`portable` when multiple harnesses were selected, that single harness when one was selected, or the active harness if parked in the garage only). Whenever the planned wires include a project-scoped Antigravity wire, pass `--scope project` to `scripts/garage sidecars` so `agents/openai.yaml` stays preserved for Codex through `<project>/.agents/skills/<name>`. If that target or planned project scope differs from step 5's `--detect` pass, re-run `tune-it --detect --for "<target>"` (passing `--scope project` to `sidecars` when applicable); if the findings or removable sidecars differ from what the user already approved in step 5, show the delta and confirm before applying.
+1. If step 5 approved no instruction edits (no harness or forge adaptation, no stale-name rewrites): run `tune-it --remove --for "<target>"` (with `--scope project` on `sidecars` when applicable) on `$GARAGE/skills/<name>` if removal was approved and removable sidecars remain, then commit once:
+   ```sh
+   "$GARAGE_CLI" commit "park: <name> @ <short-sha>"
+   ```
+   (Use `park: <name> (unpinned)` when there is no `sha`.)
+2. If step 5 approved harness adaptation, forge adaptation, or stale-name rewrites:
+   - Commit the unedited upstream copy **first** (`"$GARAGE_CLI" commit "park: <name> @ <short-sha>"`).
+   - Apply the approved edits (one `tune-it` run with `--for "<target>"` if harness adaptation was approved and `--forge gitlab` if forge adaptation was, `tune-it --remove --for "<target>"` with `--scope project` on `sidecars` when applicable if approved and removable sidecars remain, and/or piping reviewed lines to `"$GARAGE_CLI" rewrite-mentions`).
+   - Re-run `"$GARAGE_CLI" shell-pointers "<name>"` if the skill's instructions changed, and update `shellPointers` in its entry to match.
+   - Update `"state"` to `"forked"` in `provenance.json` on every edited record (the parked skill if its instructions changed, and the `sharedFiles` record if a shared file was rewritten), add `"forge": "gitlab"` to the skill's entry if `tune-it --forge gitlab` edited it, and commit the adaptation separately (`tune: <name> for <target-summary>`, such as `portable`, `gitlab`, or `codex+gitlab`, or `park: rewrite stale names in <name>`). That keeps the exact diff between raw upstream and your adaptation in git history.
+
+Create the requested wires with `scripts/garage wire` (recorded in gitignored `$GARAGE/wiring.json`):
 
 ```sh
 # User-level example:
@@ -179,9 +198,9 @@ Clean up temporary `/tmp/park-<sha>*` files.
 
 ## 7. Report
 
-Summarize clearly:
+Report:
 - What was parked (`$GARAGE/skills/<name>`), its pinned source (`url`, `ref`, `sha`, or `origin`), its license, its state (`tracked` or `forked`), and the git checkpoint commit(s) created in `$GARAGE`.
-- Every symlink created (and any `.git/info/exclude` entries added), plus when it becomes active (next session or skill reload) and that `garage:wire-it` can add, remove, or move symlinks anytime later.
+- Every wire created (and any `.git/info/exclude` entries added), plus when it becomes active (next session or skill reload) and that `garage:wire-it` can add, remove, or move wires anytime later.
 - Which step 5 passes ran, which came back clean (named in one line so the user knows they were checked), and what changed.
 - Any shared files placed and where they landed.
 - Any `companionsMissing` and `shellPointers` found (or explicitly state that both checks were clean).

@@ -26,8 +26,10 @@ const YAML_SIMPLE_ESCAPES = {
   P: "\u2029",
 };
 const YAML_HEX_ESCAPES = { x: 2, u: 4, U: 8 };
+const YAML_NON_PRINTABLE_RE = /[^\t\n\r\x20-\x7e\x85\xa0-\ud7ff\ue000-\ufffd\u{10000}-\u{10ffff}]/u;
 
 function parseYamlScalar(raw) {
+  if (YAML_NON_PRINTABLE_RE.test(raw)) return "";
   const s = raw.replace(/^[ \t]+|[ \t]+$/g, "");
   if (!s || s.startsWith("#")) return "";
   if (s[0] === "'") {

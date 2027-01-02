@@ -2,12 +2,19 @@
 
 A cross-harness plugin (`garage:*`) for **Claude Code**, **Codex**, **Antigravity**, and **OpenCode** that holds skills written elsewhere in one local, git-tracked garage (`~/.garage`) and exposes them to your harnesses via symlinks so they can be tried, updated, adapted, or driven out.
 
+## Contents
+
+- [Store & wiring](#store--wiring)
+- [Parked skills & provenance](#parked-skills--provenance)
+- [Adaptation & lifecycle](#adaptation--lifecycle)
+- [Workflow mechanics](#workflow-mechanics)
+
 ## Language
 
 ### Store & wiring
 
 **Garage**:
-The canonical local directory (`~/.garage` by default, or `$GARAGE_HOME` when set) holding `skills/`, `licenses/`, git-tracked `provenance.json`, gitignored `wiring.json`, and any shared directories. Initialized as a git repository by default so every park, manual edit, service, tune, rebadge, unpark, and drive-out is recorded in history.
+The canonical local directory (`~/.garage` by default, or `$GARAGE_HOME` when set) holding `skills/`, `licenses/`, git-tracked `provenance.json`, gitignored `wiring.json` and `pruned.json`, and any shared directories. Initialized as a git repository by default so every park, manual edit, service, tune, rebadge, unpark, and drive-out is recorded in history.
 _Avoid_: skill cache, local registry, plugin store
 
 **Harness**:
@@ -23,19 +30,19 @@ A symlink from a harness's user-level or project-scoped skill directory to `$GAR
 _Avoid_: mount, install, link copy
 
 **Unwire**:
-Remove one or more symlinks pointing to a parked skill (and any matching `.git/info/exclude` lines) while leaving the skill parked in `$GARAGE/skills/` and tracked in `provenance.json`. Distinct from **Unpark**, which deletes the parked skill from the garage altogether.
+Remove one or more symlinks pointing to a parked skill (and any matching `.git/info/exclude` lines) while leaving the skill parked in `$GARAGE/skills/` and tracked in `provenance.json`. Distinct from a prune (`unwire --prune`), which drops only links that are missing or dangling and records them in `pruned.json`, and from **Unpark**, which deletes the parked skill from the garage altogether.
 _Avoid_: unmount, uninstall, remove skill
 
 **Wiring**:
-The machine-local record in gitignored `$GARAGE/wiring.json` listing every symlink path and scope currently exposing each parked skill. Kept out of git so adding, moving, or pruning symlinks never dirties the garage's history or leaks host-specific paths when syncing the garage across machines.
+The machine-local record in gitignored `$GARAGE/wiring.json` listing every symlink path and scope currently exposing each parked skill. Kept out of git so adding, moving, or pruning symlinks never dirties the garage's history or leaks host-specific paths when syncing the garage across machines. Links dropped by `unwire --prune` are listed beside it in gitignored `pruned.json`, so a stale link can be told apart from an unwired one.
 _Avoid_: mounts, `mounts.json`, link table
 
 **Provenance**:
-The portable, git-tracked record in `$GARAGE/provenance.json` storing each parked skill's **Pin** (or `origin` string), license metadata, `state`, `takenAt`, `companionsMissing`, `shellPointers`, and any `sharedFiles` records. Never stores machine-local symlink paths, credentials, or access tokens.
+The portable, git-tracked record in `$GARAGE/provenance.json` storing each parked skill's **Pin** (or `origin` string), license metadata, `state`, optional `forge`, `takenAt`, `companionsMissing`, `shellPointers`, and any `sharedFiles` records. Never stores machine-local symlink paths, credentials, or access tokens.
 _Avoid_: manifest, lockfile, metadata file
 
 **Checkpoint**:
-A git commit in the garage repository that records a workflow action (`park:`, `service:`, `tune:`, `rebadge:`, `unpark:`, `drive-out:`) or snapshots uncommitted local tweaks (`edit:`) via `scripts/garage checkpoint` before `service-it` or `tune-it` mutates a skill. Keeping raw upstream snapshots and local adaptations in separate commits makes diffs and reverts clean.
+A git commit in the garage repository that records a workflow action (`park:`, `service:`, `tune:`, `rebadge:`, `unpark:`, `drive-out:`) or commits uncommitted local tweaks (`edit:`) via `scripts/garage checkpoint` before `service-it` or `tune-it` mutates a skill. Keeping raw upstream copies and local adaptations in separate commits makes diffs and reverts clean.
 _Avoid_: backup commit, autosave, snapshot
 
 ### Parked skills & provenance
@@ -49,7 +56,7 @@ The state of a parked skill carrying no local edits to its instructions. Where i
 _Avoid_: original, unmodified, verbatim, pristine
 
 **Forked**:
-The state of a parked skill carrying local edits to its instructions — whether made by hand, by `tune-it` adapting foreign features, or by rewriting stale names. Upstream stays a source rather than history: `service-it` merges upstream updates three ways (`git merge-file`) with the recorded `sha` as the merge base so local work survives. A `sharedFiles` record carries its own `tracked`/`forked` state independently of the skills that use it.
+The state of a parked skill carrying local edits to its instructions — whether made by hand, by `tune-it` adapting **Foreign features** or **Forge assumptions**, or by rewriting stale names. Upstream stays a source rather than history: `service-it` merges upstream updates three ways (`git merge-file`) with the recorded `sha` as the merge base so local work survives. A `sharedFiles` record carries its own `tracked`/`forked` state independently of the skills that use it.
 _Avoid_: modified, adapted, adopted, diverged
 
 **Pin**:
@@ -83,15 +90,19 @@ _Avoid_: command path, script path, unanchored path
 ### Adaptation & lifecycle
 
 **Foreign feature**:
-A line in a skill assuming a harness other than the target: an agent-invocation parameter, model identifier, tool name, MCP discovery pattern, misread frontmatter field, or hook/slash-command/state-path convention that the target harness rejects or acts on differently. `tune-it` checks all six kinds and tiers each substitute as `exact`, `approximate` (stating the shortfall), or `none`. Ordinary English words, an MCP server that is merely not connected, and an inert frontmatter field the target harness ignores are never foreign features.
+A line in a skill assuming a harness other than the target: an agent-invocation parameter, model identifier, tool name, MCP discovery pattern, misread frontmatter field, or hook/slash-command/state-path convention that the target harness rejects or acts on differently. `tune-it` checks all six kinds and tiers each substitute as `exact`, `approximate` (stating the shortfall), or `none`. Ordinary English words, an MCP server that is merely not connected, and an inert frontmatter field the target harness ignores are never foreign features, except a field the skill relies on for safety or isolation.
 _Avoid_: incompatibility, harness mismatch, unsupported feature
+
+**Forge assumption**:
+A line in a skill assuming GitHub is the project's code forge when the work happens on another forge (such as GitLab), so the step runs silently against the wrong host, auth, API, reference syntax, or vocabulary. `tune-it --forge gitlab` checks seven kinds (CLI invocations, API paths and fields, vocabulary, reference syntax, review and approval model, CI and checks, and repository conventions and URLs) using [skills/tune-it/references/forge-assumptions.md](skills/tune-it/references/forge-assumptions.md). Because forge assumptions fail silently rather than being rejected by a harness, every `none` keeps its line intact for three-way merges and gains a `<!-- tune-it: ... -->` stop-marker above it (in files other than Markdown and in `SKILL.md` frontmatter, the same text in that file's comment syntax; for JSON, above the instruction that reads the file), and the run closes with a residual grep sweep. A skill reading GitHub as its subject (like `park-it`), ordinary English words, and names identical on both forges are not forge assumptions (though differing semantics behind shared names are still tiered).
+_Avoid_: GitHub dependency, forge mismatch, host bug
 
 **Foreign sidecar**:
 A whole file inside a skill's directory that only another harness reads, so nothing breaks on it and nothing in the active harness uses it (`agents/openai.yaml` for Codex is the known entry). Recognized strictly by path from the table in [skills/tune-it/references/harness-features.md](skills/tune-it/references/harness-features.md), never by judgement. In `garage`, a sidecar is foreign only when neither `--for` nor any active wire in `wiring.json` uses the harness that owns it. Removing one via `tune-it --remove` is not an edit to instructions and leaves a parked skill `tracked`; once removed, `service-it` keeps it absent unless upstream adds a new sidecar later.
 _Avoid_: companion, foreign file, provider file, harness file
 
 **Rebadge**:
-Rename a parked skill inside the garage (`garage:rebadge-it`): move `$GARAGE/skills/<skill>` to `$GARAGE/skills/<new-name>`, update `name:` in `SKILL.md` frontmatter, move its key in `provenance.json`, and repoint all recorded symlinks (and project `.git/info/exclude` entries) in `wiring.json`. Rebadging leaves the skill `tracked`; rewriting mentions of the old name in other parked skills or shared files is offered separately and marks any edited entry `forked`.
+Rename a parked skill inside the garage (`garage:rebadge-it`): move `$GARAGE/skills/<skill>` to `$GARAGE/skills/<new-name>`, update `name:` in `SKILL.md` frontmatter, move its key in `provenance.json`, and repoint all recorded symlinks (and project `.git/info/exclude` entries) in `wiring.json`, carrying any `pruned.json` records to the new name. Rebadging leaves the skill `tracked`; rewriting mentions of the old name in other parked skills or shared files is offered separately and marks any edited entry `forked`.
 _Avoid_: move skill, alias skill
 
 **Service**:
@@ -99,8 +110,8 @@ Catch up a parked skill (and its **Sharing group**, if any) with upstream's late
 _Avoid_: upgrade, pull, sync overwrite
 
 **Tune**:
-Adapt a skill for a specific harness — `claude`, `codex`, `antigravity`, `opencode`, or `portable` (`garage:tune-it`) — by substituting `exact` and `approximate` **Foreign features**, updating surrounding prose that defended the old setting, and marking unsubstitutable misread frontmatter fields; or remove unused **Foreign sidecars** with `--remove`. Adapting instructions marks a parked skill `forked`; `--remove` leaves it `tracked`.
-_Avoid_: claudify, port, reformat
+Adapt a skill for a target harness (`--for claude|codex|antigravity|opencode|portable`) and/or code forge (`--forge gitlab`) via `garage:tune-it`: substitute `exact` and `approximate` **Foreign features** or **Forge assumptions**, follow surrounding prose, mark silent-failure `none`s (YAML `# tune-it:` comments on misread frontmatter fields; HTML `<!-- tune-it: ... -->` stop-markers on forge `none`s), run frontmatter validation and a residual grep sweep, and flag hollow conversions when a `none` hits the core job in `description`; or remove unused **Foreign sidecars** with `--remove`. Adapting instructions marks a parked skill `forked`; `--remove` leaves it `tracked`.
+_Avoid_: claudify, gitlabify, port, reformat
 
 **Unpark**:
 Remove a parked skill from the garage completely (`garage:unpark-it`): unwire all recorded symlinks, delete `$GARAGE/skills/<name>` and its entry in `provenance.json`, prune any license or shared directory no longer used by another parked skill, and commit the removal. Distinct from **Unwire** (which leaves the skill parked) and **Drive out** (which moves a settled skill into a permanent home).
@@ -113,8 +124,8 @@ _Avoid_: graduate, unpark, eject
 ### Workflow mechanics
 
 **Gate**:
-A question a skill puts to the user before making a write it will not make unasked, and the user's answer to it. Nothing is written until the gate is answered. When a skill such as `tune-it` is called mid-flow by `park-it` or `service-it`, the caller holds the gate so the user is asked once; when the user invokes `tune-it` directly, the invocation itself is the gate.
-_Avoid_: confirmation dialog, prompt, checkpoint, are-you-sure
+A decision point where a skill stops and asks the user before performing a write it will not make unasked (for example, `drive-it-out` confirming destination and cleanup, `unpark-it` confirming deletion, or `park-it`/`service-it` asking before applying optional `tune-it` adaptations or stale-name rewrites). That guarded write does not happen until the user approves. When `tune-it` is called mid-flow by another garage skill, the caller holds the gate so the user is asked once; when invoked directly, the invocation itself is the gate.
+_Avoid_: confirmation dialog, confirmation prompt, checkpoint, are-you-sure
 
 **Pass**:
 One inspection over a skill or set of skills — such as `tune-it --detect`, `find-mentions`, or `shell-pointers`. In `park-it` and `service-it`, only a pass that found something is put to the user at a **Gate**; a pass that came back clean is named in the report instead.
