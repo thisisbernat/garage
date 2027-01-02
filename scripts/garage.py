@@ -919,6 +919,7 @@ _UV_RUN_VALUE_OPTS = frozenset(
         "--link-mode",
         "-C",
         "--config-setting",
+        "--config-settings",
         "--config-settings-package",
         "--no-build-isolation-package",
         "--no-build-package",
@@ -928,7 +929,9 @@ _UV_RUN_VALUE_OPTS = frozenset(
         "--python-preference",
         "--python-fetch",
         "--allow-insecure-host",
+        "--trusted-host",
         "--tls-ca-store",
+        "--preview-features",
         "--color",
     }
 )

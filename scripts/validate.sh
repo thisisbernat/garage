@@ -705,8 +705,10 @@ HOOK
     cp -R "$fake_garage/skills/alpha" "$base_alpha"
     # Removing a known sidecar and renaming frontmatter name: keep state tracked
     rm -rf "$fake_garage/skills/alpha/agents"
-    sed 's/^name: alpha$/name: alpha-renamed/' "$fake_garage/skills/alpha/SKILL.md" > "$tmp_dir/renamed.md"
+    sed 's/^name: alpha$/name: alpha-renamed/; s/^name: alpha\([[:blank:]]\)/name: alpha-renamed\1/' \
+      "$fake_garage/skills/alpha/SKILL.md" > "$tmp_dir/renamed.md"
     mv "$tmp_dir/renamed.md" "$fake_garage/skills/alpha/SKILL.md"
+    grep -q "^name: alpha-renamed" "$fake_garage/skills/alpha/SKILL.md"
     # Bare parked name must not be shadowed by a matching folder in cwd
     mkdir -p "$fake_project/alpha"
     echo "unrelated project file" > "$fake_project/alpha/README.md"
@@ -1841,6 +1843,7 @@ EOF
   fi
   rm -f "$YAML_WRAP_TMP/uv.log"
   (
+    unset PYTHONPATH
     cd "$YAML_WRAP_TMP/cwd"
     PATH="$YAML_WRAP_TMP/bin" HOME="$YAML_WRAP_TMP/home" XDG_BIN_HOME="" \
       UV_LOG="$YAML_WRAP_TMP/uv.log" \
@@ -1969,8 +1972,52 @@ PATH="$CLT_TMP/bin" HOME="$CLT_TMP/home" XDG_BIN_HOME="" UV_LOG="$CLT_TMP/uv_clt
   "$GARAGE_BIN" home >/dev/null
 grep -q "^python find .*--system" "$CLT_TMP/uv_clt.log"
 grep -q "^run .*--python /system/python3 " "$CLT_TMP/uv_clt.log"
+# Verify first-download resolves relative UV_CONFIG_FILE and UV_PYTHON_INSTALL_DIR before `cd /`.
+mkdir -p "$CLT_TMP/caller/rel/pythons"
+printf '# test config\n' > "$CLT_TMP/caller/rel/uv.toml"
+CALLER_PWD="$(cd "$CLT_TMP/caller" && pwd -P)"
+cat > "$CLT_TMP/bin/uv" <<'EOF'
+#!/bin/sh
+if [ "${1:-}" = "--version" ]; then
+  echo "uv 0.4.19"
+  exit 0
+fi
+if [ -n "${UV_CONFIG_FILE:-}" ] && [ ! -f "$UV_CONFIG_FILE" ]; then
+  echo "failed to open UV_CONFIG_FILE: $UV_CONFIG_FILE (pwd=$PWD)" >&2
+  exit 2
+fi
+if [ "${1:-}" = "python" ]; then
+  [ -f "$UV_PYTHON_INSTALL_DIR/installed-py" ] || exit 1
+  echo "$UV_PYTHON_INSTALL_DIR/installed-py"
+  exit 0
+fi
+if [ ! -f "$UV_PYTHON_INSTALL_DIR/installed-py" ]; then
+  [ "$PWD" = "/" ] || { echo "download step ran from $PWD" >&2; exit 94; }
+  case "$UV_CONFIG_FILE" in
+    /*) ;;
+    *) echo "relative UV_CONFIG_FILE during download: $UV_CONFIG_FILE" >&2; exit 95 ;;
+  esac
+  case "$UV_PYTHON_INSTALL_DIR" in
+    /*) ;;
+    *) echo "relative UV_PYTHON_INSTALL_DIR during download: $UV_PYTHON_INSTALL_DIR" >&2; exit 96 ;;
+  esac
+  : > "$UV_PYTHON_INSTALL_DIR/installed-py"
+fi
+printf '%s\n' "$*" >> "$UV_LOG"
+exit 0
+EOF
+chmod +x "$CLT_TMP/bin/uv"
+(
+  cd "$CALLER_PWD"
+  PATH="$CLT_TMP/bin" HOME="$CLT_TMP/home" XDG_BIN_HOME="" \
+    UV_CONFIG_FILE="rel/uv.toml" UV_PYTHON_INSTALL_DIR="rel/pythons" \
+    UV_LOG="$CLT_TMP/uv_rel.log" \
+    "$GARAGE_BIN" home >/dev/null
+)
+[ -f "$CALLER_PWD/rel/pythons/installed-py" ]
+grep -q "^run .*--python rel/pythons/installed-py " "$CLT_TMP/uv_rel.log"
 rm -rf "$CLT_TMP"
-echo "  ok: scripts/garage restricts uv discovery when macOS CLT is absent and preserves it when CLT exists"
+echo "  ok: scripts/garage restricts uv discovery when macOS CLT is absent, preserves it when CLT exists, and resolves relative UV paths before download"
 
 # On macOS, verify symlinked /usr/bin/python3 is still skipped when xcode-select fails (with and without uv).
 if [ "$(uname -s)" = "Darwin" ] && [ -x /usr/bin/python3 ]; then
@@ -2065,6 +2112,12 @@ cases += [
         ("uv run --with rich[all] scripts/a.py", ["scripts/a.py"]),
         ("uv run --with=mcp[cli] scripts/a.py", ["scripts/a.py"]),
         ("uv run --tls-ca-store system scripts/a.py", ["scripts/a.py"]),
+        ("uv run --preview-features pylock scripts/a.py", ["scripts/a.py"]),
+        ("uv run --preview-features=pylock scripts/a.py", ["scripts/a.py"]),
+        ("uv run --config-settings k=v scripts/a.py", ["scripts/a.py"]),
+        ("uv run --config-settings=k=v scripts/a.py", ["scripts/a.py"]),
+        ("uv run --trusted-host h scripts/a.py", ["scripts/a.py"]),
+        ("uv run --trusted-host=h scripts/a.py", ["scripts/a.py"]),
         ("Run uv run check.py.", ["check.py"]),
         ("uv run scripts/a.py, then stop", ["scripts/a.py"]),
         ("uv run file:///opt/a.py", []),

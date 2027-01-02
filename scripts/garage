@@ -166,6 +166,14 @@ if [ -n "$UV_BIN" ]; then
   esac
   (
     unset VIRTUAL_ENV CONDA_PREFIX
+    case "${UV_CONFIG_FILE:-}" in
+      ''|/*) ;;
+      *) UV_CONFIG_FILE="$PWD/$UV_CONFIG_FILE" ;;
+    esac
+    case "${UV_PYTHON_INSTALL_DIR:-}" in
+      ''|/*) ;;
+      *) UV_PYTHON_INSTALL_DIR="$PWD/$UV_PYTHON_INSTALL_DIR" ;;
+    esac
     cd /
     "$UV_BIN" run $UV_FLAGS --python '>=3.9' --script "$GARAGE_PY" home >/dev/null
   ) || exit $?
