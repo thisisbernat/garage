@@ -180,7 +180,7 @@ Ask the user in a single concise prompt (using your question tool if available, 
   - **User-level** (available in every project) — specify which detected harnesses (`claude`, `codex`, `antigravity`, `opencode`, or all detected).
   - **Project-scoped** (wired into the current project's `.claude/skills/<name>`, `.agents/skills/<name>`, and/or `.opencode/skills/<name>`, with an option to add the wire path to `.git/info/exclude` so git ignores it locally).
   - **Both**, or **garage only** (park without wiring yet).
-  - For Branch B, default to the scope and every harness the candidate's `harness` lists when its original goes. A path where the original or a sibling stays can't be wired under the same name, only after parking with `--as <new-name>`.
+  - For Branch B, default to the scope and every harness the candidate's `harness` lists when its original goes, plus the scope and harness of each **Replaceable** sibling being replaced. A path where the original or a sibling stays can't be wired under the same name, only after parking with `--as <new-name>`.
 - **Only for passes that actually found something** (skip any pass that came back clean — never ask a question whose only answer is no):
   - Adapt foreign harness features with `tune-it`? (Explain that adapting instructions marks a third-party skill `forked`; an `authored` one stays `authored`.)
   - Adapt GitHub forge assumptions for GitLab with `tune-it --forge gitlab`? (Keep this separate from harness adaptation so the user can accept one without the other; changes `state` the same way and records `"forge": "gitlab"` in `provenance.json`.)
@@ -192,7 +192,7 @@ Hold the approved instruction edits for step 6 so the raw copy is committed befo
 
 ## 6. Record provenance, commit checkpoints, apply approved edits, and wire
 
-Inspect `$GARAGE/skills/<name>` (`SKILL.md` and sibling `.md` files) for missing companions (other skills the body routes work to that are not in `$GARAGE/skills/` and were not matched as rebadged stale names) and run the shell-pointer check:
+Inspect `$GARAGE/skills/<name>` (`SKILL.md` and sibling `.md` files) for missing companions (other skills the body routes work to that are not in `$GARAGE/skills/` and were not matched as rebadged stale names) and run the shell-pointer check (skip if step 5 already ran it on an `authored` skill):
 
 ```sh
 "$GARAGE_CLI" shell-pointers "<name>"

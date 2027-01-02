@@ -52,7 +52,7 @@ Check that `<destination-dir>/<final-name>` does not already exist as a real (no
 
 ## 2. Detect adaptations and inspect the body
 
-Read `tune-it` (`<this-skill-base-dir>/../tune-it/SKILL.md` and the reference for each axis it runs) and run it in `--detect` mode for the chosen target harness(es) — and `--forge gitlab` if selected in step 1 — against `$GARAGE/skills/<skill>`. Review:
+Read `tune-it` (`<this-skill-base-dir>/../tune-it/SKILL.md` and the reference for each axis it runs) and run it in `--detect` mode for the chosen target harness(es) — and `--forge gitlab` if selected in step 1 — against `$GARAGE/skills/<skill>`. Pass `--ignore-wiring` to `garage sidecars` so active garage wiring does not retain foreign sidecars unused at the destination, and pass `--scope project` when driving out to a project's `.agents/skills/` directory for Antigravity (since Codex shares `.agents/skills/`). Review:
 - Any foreign harness features or forge assumptions to adapt in step 3.
 - Any foreign sidecars unused by the chosen target harness(es) to remove in step 3.
 - Any hit from `"$GARAGE_CLI" shell-pointers "<skill>"` (run it even when the entry records none, since later edits can change them) to fix in step 3 so commands resolve relative to the skill's own directory rather than the user's working directory.
@@ -72,7 +72,7 @@ If this is the last member of its `sharedFiles` group (no other parked skill wit
 ```
 
 - If either exits non-zero, stop and report the error.
-- If either prints `not saved` lines with `(ignored by git)`, carry those paths and their `sha256:<hex>` digests to step 4.
+- If either prints `not saved` lines with `(ignored by git)`, carry each `<path>=sha256:<hex>` token to step 4.
 - If either prints `(garage is not a git repository)`, no history holds any file in the parked skill (or unused shared directory); carry that to step 4 so every parked file is compared with the driven-out copy before removal.
 
 If `<destination-dir>/<final-name>` is a garage symlink for `<skill>`, unwire that symlink first (`"$GARAGE_CLI" unwire "<skill>" --path "<destination-dir>/<final-name>"`). `unwire` only removes links recorded in this machine's `wiring.json`, so check the path again: if the symlink is still there, remove it with `rm "<destination-dir>/<final-name>"` (no trailing slash). Copying through it would write into `$GARAGE` itself, and step 5 would then delete the only copy.
@@ -90,7 +90,7 @@ If `<destination-dir>/<final-name>` is a garage symlink for `<skill>`, unwire th
 4. **Copy shared files (do not move them)**:
    - If the skill uses a shared directory under `$GARAGE/<shared-dir>`, copy `$GARAGE/<shared-dir>` whole into `<destination-dir>/<final-name>/<shared-dir>` and update the escaping `../..` pointers inside `<destination-dir>/<final-name>/` to point to the local copy. Leave `$GARAGE/<shared-dir>` intact for any remaining group members until step 5 checks whether any remain.
 5. **Fix shell pointers**: Anchor any broken relative script invocations step 2 found so they resolve reliably from the skill's base directory.
-6. **Tune for target harness(es) and forge**: Run `tune-it` on `<destination-dir>/<final-name>` with the chosen `--for` and/or `--forge gitlab` flags if step 2 found findings, and run `tune-it --remove` if step 2 found unused foreign sidecars.
+6. **Tune for target harness(es) and forge**: Run `tune-it` on `<destination-dir>/<final-name>` with the chosen `--for` and/or `--forge gitlab` flags if step 2 found findings, and run `tune-it --remove` (passing `--scope project` to `garage sidecars` when driving out to a project's `.agents/skills/` directory for Antigravity) if step 2 found unused foreign sidecars.
 
 Validate the driven-out copy before continuing:
 
@@ -127,26 +127,27 @@ If the user cancels here, note that deleting `<destination-dir>/<final-name>` cl
    ```
    Set `state` to `"forked"` on any third-party parked caller (or `sharedFiles` record) whose files were rewritten, leave `"authored"` callers as they are, and update each rewritten caller's `shellPointers` from `"$GARAGE_CLI" shell-pointers "<caller>"`.
 2. Unless the user chose to keep the parked copy for a remaining caller:
-   - Unwire all remaining symlinks for `<skill>` (run it even when none are left, since it also clears the skill's records in `pruned.json`):
+   - Remove the garage copy **first**, passing `--discard` once for each git-ignored `<path>=sha256:<hex>` token from step 3 that step 4 settled (identical in the driven-out copy, or agreed to). In a `--no-git` garage, re-run the comparison (`diff -rq`) immediately before removal and ask again if any parked file changed since step 4:
+     ```sh
+     "$GARAGE_CLI" remove-parked "<skill>" [--discard "<path>=sha256:<hex>"]
+     ```
+     Use it rather than `rm`: it commits any edit made since step 3 and verifies each `--discard` digest before deleting. If it exits non-zero, the skill stays parked and wired: report what it printed, compare any new or changed file with the driven-out copy again, ask the user before discarding any missing or differing file, and run it again with the updated `--discard` token before going on. If it prints a `checkpoint` line, the driven-out copy lacks the edit in that commit: tell the user.
+   - Once `remove-parked` succeeds, unwire all remaining symlinks for `<skill>` (run it even when none are left, since it also clears the skill's records in `pruned.json`):
      ```sh
      "$GARAGE_CLI" unwire "<skill>" --all
      ```
-   - Remove the garage copy, passing `--discard` once for each git-ignored `not saved` path (with its `sha256:<hex>` from step 3) that step 4 settled (identical in the driven-out copy, or agreed to). In a `--no-git` garage, re-run the comparison (`diff -rq`) immediately before removal and ask again if any parked file changed since step 4:
-     ```sh
-     "$GARAGE_CLI" remove-parked "<skill>" [--discard "<not-saved-path>=sha256:<hex>"]
-     ```
-     Use it rather than `rm`: it commits any edit made since step 3 and verifies each `--discard` digest before deleting. If it exits non-zero, the skill is still parked: report what it printed, compare any new or changed file with the driven-out copy again, ask the user before discarding any missing or differing file, and run it again with the updated `--discard` value before going on. If it prints a `checkpoint` line, the driven-out copy lacks the edit in that commit: tell the user.
+     If `unwire` exits non-zero, fix the reported error, re-run `"$GARAGE_CLI" unwire "<skill>" --all` directly, and then continue with the remaining cleanup steps below (restarting `drive-it-out` from step 1 stops once the parked copy is gone).
    - Remove the provenance entry:
      ```sh
      "$GARAGE_CLI" provenance-delete "<skill>"
      ```
    - **Prune unused license**: If the driven-out entry carried `licensePath` and no remaining entry in `$GARAGE/provenance.json` (regardless of `state`) references the same `licensePath`, delete `$GARAGE/licenses/<licensePath>` and any empty parent directories.
-   - **Prune unused shared directory**: If this was the last member of its `sharedFiles` group and the user agreed to remove `$GARAGE/<shared-dir>`, delete it through `remove-parked --shared` (passing `--discard "<not-saved-path>=sha256:<hex>"` for each git-ignored file in `<shared-dir>` that step 4 settled; in a `--no-git` garage, re-run `diff -rq` first and ask again if any file changed), then run `"$GARAGE_CLI" provenance-delete-shared "<url>"`:
+   - **Prune unused shared directory**: If this was the last member of its `sharedFiles` group and the user agreed to remove `$GARAGE/<shared-dir>`, delete it through `remove-parked --shared` (passing `--discard "<path>=sha256:<hex>"` for each git-ignored token in `<shared-dir>` that step 4 settled; in a `--no-git` garage, re-run `diff -rq` first and ask again if any file changed), then run `"$GARAGE_CLI" provenance-delete-shared "<url>"`:
      ```sh
-     "$GARAGE_CLI" remove-parked --shared "<shared-dir>" [--discard "<not-saved-path>=sha256:<hex>"]
+     "$GARAGE_CLI" remove-parked --shared "<shared-dir>" [--discard "<path>=sha256:<hex>"]
      "$GARAGE_CLI" provenance-delete-shared "<url>"
      ```
-     If `remove-parked --shared` exits non-zero, `<shared-dir>` is still on disk: report what it printed, compare any new or changed file with `<destination-dir>/<final-name>/<shared-dir>`, ask the user, and either re-run with the updated `--discard` value or keep `$GARAGE/<shared-dir>` (skipping `provenance-delete-shared`). If it prints a `checkpoint` line, the driven-out copy lacks the edit in that commit: tell the user.
+     If `remove-parked --shared` exits non-zero, `<shared-dir>` is still on disk: report what it printed, compare any new or changed file with `<destination-dir>/<final-name>/<shared-dir>`, ask the user, and either re-run with the updated `--discard` token or keep `$GARAGE/<shared-dir>` (skipping `provenance-delete-shared`). If it prints a `checkpoint` line, the driven-out copy lacks the edit in that commit: tell the user.
    - **Git checkpoint**: Commit the garage cleanup:
      ```sh
      "$GARAGE_CLI" commit "drive-out: <skill> -> <final-name>"
