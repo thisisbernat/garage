@@ -102,7 +102,7 @@ When the harness axis is active, list unused foreign sidecars in a separate sect
 - **On `--detect`**: stop here and state explicitly that nothing on disk changed.
 - **On `--remove`**: when invoked directly, check whether git history holds each listed sidecar before deleting it:
   - **Parked skill**: run step 4's `checkpoint`. If `checkpoint` exits non-zero, stop and report the error without deleting anything. Any sidecar covered by a `not saved` line (whether because the garage is not a git repository, or because git ignores the sidecar or a parent directory) has no git history.
-  - **Local non-parked directory**: for each sidecar `<path>`, check that `git -C "<dir>" ls-files --error-unmatch -- "<path>"` exits 0 and `git -C "<dir>" status --porcelain -- "<path>"` prints nothing; otherwise that sidecar has no clean committed copy in git history.
+  - **Local non-parked directory**: for each sidecar `<path>`, compare the blob IDs from `git -C "<dir>" rev-parse --verify "HEAD:./<path>"` and `git -C "<dir>" hash-object -- "<path>"`; treat the sidecar as recoverable only when both commands exit 0 and the IDs match.
 
   Leave any sidecar without git history in place and report it, or delete it only after the user explicitly agrees it cannot be recovered. Then delete the remaining listed unused foreign sidecars and prune any empty parent directory they leave behind (`rm "<dir>/<path>" && rmdir "$(dirname "<dir>/<path>")" 2>/dev/null || true`), then jump to step 6. Leave `SKILL.md` and all instructions untouched.
 
