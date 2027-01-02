@@ -11,9 +11,9 @@ The garage holds third-party skills, pinned to the upstream commit they came fro
 Locate the helper script once from this skill's base directory:
 
 ```sh
-GARAGE_PY="<this-skill-base-dir>/../../scripts/garage.py"
-GARAGE="$(python3 "$GARAGE_PY" home)"
-python3 "$GARAGE_PY" init
+GARAGE_CLI="<this-skill-base-dir>/../../scripts/garage"
+GARAGE="$("$GARAGE_CLI" home)"
+"$GARAGE_CLI" init
 ```
 
 Leave parked instructions verbatim. Offer edits only for foreign harness features (`tune-it`), forge assumptions (`tune-it --forge`), and stale names pointing at a skill already rebadged in the garage, and apply none without asking. For an `authored` skill, which has no upstream to repair it, also offer to fix its broken shell pointers and frontmatter. Removing an unused foreign sidecar file is offered separately and leaves the skill's `state` as it is.
@@ -46,7 +46,7 @@ Resolve a pin. A pin is four fields: `url`, `path`, `ref`, and `sha` — enough 
 Inspect it before copying anything:
 
 ```sh
-python3 "$GARAGE_PY" inspect-local "<path-or-name>" --project "<cwd>" --json
+"$GARAGE_CLI" inspect-local "<path-or-name>" --project "<cwd>" --json
 ```
 
 Settle which candidate to adopt, then apply the remaining rules to that one:
@@ -116,7 +116,7 @@ If `git ls-remote`, `curl`, or `git clone` fails (missing path, auth failure, or
 - **Branch A**: copy the fetched bundle into `$GARAGE/skills/<name>/`. Drop any upstream taxonomy buckets (for example, `skills/engineering/domain-modeling` becomes `$GARAGE/skills/domain-modeling/`).
 - **Branch B**: pass the candidate's absolute `path`:
   ```sh
-  python3 "$GARAGE_PY" adopt "<path>" "<name>"
+  "$GARAGE_CLI" adopt "<path>" "<name>"
   ```
   It copies the files that symlinks point to rather than the links, leaves out `.git`, and parks nothing unless it could copy everything. If it exits non-zero, report what it printed and stop, leaving the original alone. Carry each `not saved` line to step 5's prompt: git ignores that file, so the garage's history won't hold it.
 - **Branch C**: write the drafted files into `$GARAGE/skills/<name>/`.
@@ -126,7 +126,7 @@ When parking under a different name than the source directory, update `name:` in
 Next, check whether the parked bundle reaches shared files outside its own directory:
 
 ```sh
-python3 "$GARAGE_PY" shared-files "<name>"
+"$GARAGE_CLI" shared-files "<name>"
 ```
 
 If it prints nothing, there are no shared files — move to step 4. For Branch B or C, an escaping pointer doesn't resolve from the garage: report it so the user can move those files inside the skill, recommend in step 5's prompt keeping a Branch B original until that is fixed, and move to step 4. For Branch A, check four rules before placing anything:
@@ -154,21 +154,21 @@ Before wiring or editing, inspect what arrived:
 
 1. **Detect available harnesses on this machine**:
    ```sh
-   python3 "$GARAGE_PY" detect-harnesses
+   "$GARAGE_CLI" detect-harnesses
    ```
-2. **Harness compatibility & sidecars**: Read `tune-it` (`<this-skill-base-dir>/../tune-it/SKILL.md` and its `references/harness-features.md`) and run it in `--detect` mode against `$GARAGE/skills/<name>`. If target harnesses were not specified up front, default `--for` to `portable` when multiple harnesses were detected, or to the single detected/active harness. When `--scope project` is already selected for Antigravity, pass `--scope project` to `garage.py sidecars` because project-scoped Antigravity wires share `.agents/skills` with Codex. Nothing on disk changes yet.
+2. **Harness compatibility & sidecars**: Read `tune-it` (`<this-skill-base-dir>/../tune-it/SKILL.md` and its `references/harness-features.md`) and run it in `--detect` mode against `$GARAGE/skills/<name>`. If target harnesses were not specified up front, default `--for` to `portable` when multiple harnesses were detected, or to the single detected/active harness. When `--scope project` is already selected for Antigravity, pass `--scope project` to `scripts/garage sidecars` because project-scoped Antigravity wires share `.agents/skills` with Codex. Nothing on disk changes yet.
 3. **Forge assumptions (when relevant)**: Determine whether a GitLab project is in scope before deciding to skip:
    - Run `tune-it` with `--forge gitlab --detect` against `$GARAGE/skills/<name>` if the user asked to check forge compatibility, if `--scope project` (or `both`) targets a repository on GitLab (by the check under `tune-it`'s **Forge axis**), or if `--scope` was omitted and the current working directory is a repository on GitLab (since project-scoped wiring into it is an option in the prompt below).
    - Otherwise skip this pass for now (for `--scope user`, GitHub-hosted projects, or non-GitLab directories when `--scope` is omitted) and note in step 7 that it was skipped — unless the user's scope answer below selects a different project directory that is on GitLab, in which case run `tune-it` with `--forge gitlab --detect` then and ask before applying forge edits if it finds hits.
 4. **Stale names**: Check whether the newly parked skill (and any newly placed shared directory) references a sibling that has been rebadged in the garage:
    ```sh
-   python3 "$GARAGE_PY" find-mentions --in "$GARAGE/skills/<name>"
+   "$GARAGE_CLI" find-mentions --in "$GARAGE/skills/<name>"
    ```
    (Include the shared directory with a second `--in` if step 3 placed one.)
 5. **Authored skills only**: check the frontmatter and shell pointers now, since fixing them is on offer. Dismiss the shell-pointer hits that step 6 says to dismiss.
    ```sh
-   python3 "$GARAGE_PY" validate-skill "<name>"
-   python3 "$GARAGE_PY" shell-pointers "<name>"
+   "$GARAGE_CLI" validate-skill "<name>"
+   "$GARAGE_CLI" shell-pointers "<name>"
    ```
 
 Ask the user in a single concise prompt (using your question tool if available, or directly in chat). If they call the park off, remove what steps 3 and 4 placed in `$GARAGE` and stop; nothing outside it has changed yet.
@@ -195,12 +195,12 @@ Hold the approved instruction edits for step 6 so the raw copy is committed befo
 Inspect `$GARAGE/skills/<name>` (`SKILL.md` and sibling `.md` files) for missing companions (other skills the body routes work to that are not in `$GARAGE/skills/` and were not matched as rebadged stale names) and run the shell-pointer check (skip if step 5 already ran it on an `authored` skill):
 
 ```sh
-python3 "$GARAGE_PY" shell-pointers "<name>"
+"$GARAGE_CLI" shell-pointers "<name>"
 ```
 
 Dismiss any shell-pointer hit that clearly runs a command in the user's own project (e.g., `node scripts/build.js`) rather than inside the skill bundle. Keep the remaining relative paths for `shellPointers` — leave them as written, since repairing an upstream bug is the user's call and forks the copy (for an `authored` skill, step 5 already asked).
 
-Write the skill's portable entry to `$GARAGE/provenance.json` using `python3 "$GARAGE_PY" provenance-set "<name>"` (piping the JSON object on stdin — machine-local wires live separately in gitignored `wiring.json`).
+Write the skill's portable entry to `$GARAGE/provenance.json` using `"$GARAGE_CLI" provenance-set "<name>"` (piping the JSON object on stdin — machine-local wires live separately in gitignored `wiring.json`).
 
 For a third-party skill:
 
@@ -231,7 +231,7 @@ For an `authored` skill, leave out the pin and license fields, and add `origin` 
 }
 ```
 
-If step 3 placed a new shared directory, record it with `python3 "$GARAGE_PY" provenance-set-shared "<url>"`, piping:
+If step 3 placed a new shared directory, record it with `"$GARAGE_CLI" provenance-set-shared "<url>"`, piping:
 
 ```json
 {
@@ -245,39 +245,39 @@ If step 3 placed a new shared directory, record it with `python3 "$GARAGE_PY" pr
 (`path` is the upstream repo-relative directory whose leaf name matches `$GARAGE/<shared-dir>` — `find-mentions` reads `path` to locate shared directories.)
 
 **Commit the raw park first, then apply approved adaptations**:
-Determine the selected `--for <target>` from the user's wiring choice in step 5 (`portable` when multiple harnesses were selected, that single harness when one was selected, or the active harness if parked in the garage only). Whenever the planned wires include a project-scoped Antigravity wire, pass `--scope project` to `garage.py sidecars` so `agents/openai.yaml` stays preserved for Codex through `<project>/.agents/skills/<name>`. If that target or planned project scope differs from step 5's `--detect` pass, re-run `tune-it --detect --for "<target>"` (passing `--scope project` to `sidecars` when applicable); if the findings or removable sidecars differ from what the user already approved in step 5, show the delta and confirm before applying.
+Determine the selected `--for <target>` from the user's wiring choice in step 5 (`portable` when multiple harnesses were selected, that single harness when one was selected, or the active harness if parked in the garage only). Whenever the planned wires include a project-scoped Antigravity wire, pass `--scope project` to `scripts/garage sidecars` so `agents/openai.yaml` stays preserved for Codex through `<project>/.agents/skills/<name>`. If that target or planned project scope differs from step 5's `--detect` pass, re-run `tune-it --detect --for "<target>"` (passing `--scope project` to `sidecars` when applicable); if the findings or removable sidecars differ from what the user already approved in step 5, show the delta and confirm before applying.
 1. If step 5 approved no instruction edits (no harness or forge adaptation, no stale-name rewrites, no fixes to an `authored` skill), and no sidecar removal from an `authored` skill (no upstream keeps that file, so item 2 commits it first): run `tune-it --remove --for "<target>"` (with `--scope project` on `sidecars` when applicable) on `$GARAGE/skills/<name>` if removal was approved and removable sidecars remain, then commit once:
    ```sh
-   python3 "$GARAGE_PY" commit "park: <name> @ <short-sha>"
+   "$GARAGE_CLI" commit "park: <name> @ <short-sha>"
    ```
    (Use `park: <name> (authored)` for an `authored` skill, or `park: <name> (unpinned)` for a third-party one with no `sha`.)
 2. If step 5 approved any instruction edit, or a sidecar removal from an `authored` skill:
    - Commit the unedited copy **first**, with the same message as in item 1.
-   - Apply the approved edits (one `tune-it` run with `--for "<target>"` if harness adaptation was approved and `--forge gitlab` if forge adaptation was, `tune-it --remove --for "<target>"` with `--scope project` on `sidecars` when applicable if approved and removable sidecars remain, piping reviewed lines to `python3 "$GARAGE_PY" rewrite-mentions`, and/or the fixes to an `authored` skill, which end with `python3 "$GARAGE_PY" validate-skill "<name>"` exiting 0).
-   - Re-run `python3 "$GARAGE_PY" shell-pointers "<name>"` if the skill's instructions changed, and update `shellPointers` in its entry to match.
+   - Apply the approved edits (one `tune-it` run with `--for "<target>"` if harness adaptation was approved and `--forge gitlab` if forge adaptation was, `tune-it --remove --for "<target>"` with `--scope project` on `sidecars` when applicable if approved and removable sidecars remain, piping reviewed lines to `"$GARAGE_CLI" rewrite-mentions`, and/or the fixes to an `authored` skill, which end with `"$GARAGE_CLI" validate-skill "<name>"` exiting 0).
+   - Re-run `"$GARAGE_CLI" shell-pointers "<name>"` if the skill's instructions changed, and update `shellPointers` in its entry to match.
    - Update `"state"` to `"forked"` in `provenance.json` on every edited record (a third-party skill if its instructions changed — an `authored` one stays `"authored"` — and the `sharedFiles` record if a shared file was rewritten), add `"forge": "gitlab"` to the skill's entry if `tune-it --forge gitlab` edited it, and commit the adaptation separately (`tune: <name> for <target-summary>`, such as `portable`, `gitlab`, or `codex+gitlab`, `tune: remove unused sidecars from <name>`, `park: rewrite stale names in <name>`, or `park: fix <name>`). That keeps the exact diff between the raw copy and your adaptation in git history.
 
 **Remove the approved originals (Branch B only)**, once the park is committed. Use `remove-adopted` rather than `rm`: any of them may have changed while the user was answering, and it compares each one with what the garage saved right before deleting it. For a symlink, it removes only the link.
 
 ```sh
 # The approved Replaceable siblings, and no other sibling:
-python3 "$GARAGE_PY" remove-adopted "<name>" "<sibling-path>" ["<sibling-path>"...]
+"$GARAGE_CLI" remove-adopted "<name>" "<sibling-path>" ["<sibling-path>"...]
 # The original, if its removal was approved:
-python3 "$GARAGE_PY" remove-adopted "<name>" "<path>" [--git-tracked] [--discard-git]
+"$GARAGE_CLI" remove-adopted "<name>" "<path>" [--git-tracked] [--discard-git]
 ```
 
 Pass `--git-tracked` only if step 5's prompt said that git tracks the original, and `--discard-git` only if it said that the original holds git history of its own.
 
 It exits non-zero and prints a `kept` line for each path it left in place, with the reason. Don't delete those another way: report the reason, ask the user again, and until that is settled treat the path as one the original or a sibling keeps.
 
-Create the requested wires with `garage.py wire` (recorded in gitignored `$GARAGE/wiring.json`). For Branch B, leave out every harness whose `<name>` path the original or a sibling keeps: `wire` refuses the whole call over a real file or directory, and silently replaces a symlink that points elsewhere.
+Create the requested wires with `scripts/garage wire` (recorded in gitignored `$GARAGE/wiring.json`). For Branch B, leave out every harness whose `<name>` path the original or a sibling keeps: `wire` refuses the whole call over a real file or directory, and silently replaces a symlink that points elsewhere.
 
 ```sh
 # User-level example:
-python3 "$GARAGE_PY" wire "<name>" --scope user --harness claude,codex,antigravity,opencode
+"$GARAGE_CLI" wire "<name>" --scope user --harness claude,codex,antigravity,opencode
 
 # Project-scoped example (with local git exclude):
-python3 "$GARAGE_PY" wire "<name>" --scope project --harness claude,codex,antigravity,opencode --project "<project-dir>" --exclude
+"$GARAGE_CLI" wire "<name>" --scope project --harness claude,codex,antigravity,opencode --project "<project-dir>" --exclude
 ```
 
 Clean up temporary `/tmp/park-<sha>*` files.

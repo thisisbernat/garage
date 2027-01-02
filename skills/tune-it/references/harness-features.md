@@ -78,7 +78,7 @@ When a skill relies on a Claude-only safety or isolation field (such as `context
 
 ## Foreign sidecars
 
-Whole files inside a skill directory that only one harness reads. `scripts/garage.py sidecars` and `scripts/garage.py skill-state` enforce this same list (`KNOWN_SIDECARS`): `tune-it --remove` deletes only rows whose owner harness is not targeted by `--for` and not wired in `wiring.json`, and `service-it` keeps removed sidecars from flipping a skill to `forked`.
+Whole files inside a skill directory that only one harness reads. `scripts/garage sidecars` and `scripts/garage skill-state` enforce this same list (`KNOWN_SIDECARS`): `tune-it --remove` deletes only rows whose owner harness is not targeted by `--for` and not wired in `wiring.json`, and `service-it` keeps removed sidecars from flipping a skill to `forked`.
 
 | Path | Source |
 | --- | --- |

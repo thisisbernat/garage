@@ -1,4 +1,8 @@
 #!/usr/bin/env python3
+# /// script
+# requires-python = ">=3.9"
+# dependencies = []
+# ///
 """garage helper CLI (Python 3.9+ stdlib only; macOS & Linux)."""
 from __future__ import annotations
 
@@ -8,6 +12,7 @@ import hashlib
 import io
 import json
 import os
+import posixpath
 import re
 import shlex
 import shutil
@@ -838,7 +843,7 @@ def cmd_remove_parked(args: argparse.Namespace) -> None:
 def cmd_history(args: argparse.Namespace) -> None:
     home = garage_home()
     if not is_git_repo(home):
-        print(f"Garage at {home} is not a git repository (run 'garage.py init' to enable git tracking)")
+        print(f"Garage at {home} is not a git repository (run 'garage init' to enable git tracking)")
         return
     git_args = ["log", f"-n{args.limit}", "--oneline"]
     if args.stat:
@@ -886,13 +891,256 @@ def cmd_detect_harnesses(args: argparse.Namespace) -> None:
         )
 
 
+_UV_RUN_VALUE_OPTS = frozenset(
+    {
+        "-w",
+        "--with",
+        "--with-editable",
+        "--with-requirements",
+        "-p",
+        "--python",
+        "--group",
+        "--no-group",
+        "--only-group",
+        "--extra",
+        "--no-extra",
+        "--from",
+        "--package",
+        "--no-editable-package",
+        "--env-file",
+        "--directory",
+        "--project",
+        "--cache-dir",
+        "--config-file",
+        "--index",
+        "--default-index",
+        "-i",
+        "--index-url",
+        "--extra-index-url",
+        "-f",
+        "--find-links",
+        "--index-strategy",
+        "--keyring-provider",
+        "-P",
+        "--upgrade-package",
+        "--upgrade-group",
+        "--resolution",
+        "--prerelease",
+        "--prerelease-package",
+        "--fork-strategy",
+        "--exclude-newer",
+        "--exclude-newer-package",
+        "--no-sources-package",
+        "--reinstall-package",
+        "--link-mode",
+        "-C",
+        "--config-setting",
+        "--config-settings",
+        "--config-settings-package",
+        "--no-build-isolation-package",
+        "--no-build-package",
+        "--no-binary-package",
+        "--refresh-package",
+        "--python-platform",
+        "--python-preference",
+        "--python-fetch",
+        "--allow-insecure-host",
+        "--trusted-host",
+        "--tls-ca-store",
+        "--preview-features",
+        "--color",
+    }
+)
+_PLAIN_RUNNER_RE = re.compile(
+    r"""(?<![\w./-])(?:python3|python|node|bash|sh|ruby|perl)[ \t]+([^\s`'";|&()\[\]]*/[^\s`'";|&()\[\]]*)"""
+)
+_UV_RE = re.compile(r"(?<![\w./-])uv(?=[ \t])")
+_UV_EXTRAS_RE = re.compile(r"\[[\w.,-]*\]")
+_URL_RE = re.compile(r"^[a-z][a-z0-9+.-]*://", re.IGNORECASE)
+_UV_STOP_CHARS = frozenset("`';|&()[]\"")
+_UV_OPT_PREFIX_RE = re.compile(r"^--?[A-Za-z0-9-]+$")
+_UV_FLAG_RE = re.compile(r"^--?[A-Za-z0-9-]+(?:=.*)?$")
+_ANCHOR_RE = re.compile(r"^[\$\{<~/]")
+
+
+def _read_quoted_token(
+    line: str, pos: int, unclosed_at: dict[str, int]
+) -> tuple[str, int] | None:
+    quote = line[pos]
+    if pos >= unclosed_at[quote]:
+        return None
+    n = len(line)
+    i = pos + 1
+    if quote == "'":
+        end = line.find("'", i)
+        if end == -1:
+            unclosed_at[quote] = pos
+            return None
+        return line[i:end], end + 1
+    out: list[str] = []
+    while i < n:
+        ch = line[i]
+        if ch == "\\" and i + 1 < n and line[i + 1] in ('"', "\\"):
+            out.append(line[i + 1])
+            i += 2
+            continue
+        if ch == '"':
+            return "".join(out), i + 1
+        out.append(ch)
+        i += 1
+    unclosed_at[quote] = pos
+    return None
+
+
+def _next_uv_token(
+    line: str, pos: int, unclosed_at: dict[str, int]
+) -> tuple[str, int, int, bool] | None:
+    n = len(line)
+    while pos < n and line[pos] in (" ", "\t"):
+        pos += 1
+    if pos >= n:
+        return None
+    ch = line[pos]
+    if ch in ("'", '"'):
+        quoted = _read_quoted_token(line, pos, unclosed_at)
+        if quoted is None:
+            return None
+        text, end = quoted
+        return text, pos, end, True
+    if ch in _UV_STOP_CHARS:
+        return None
+    start = pos
+    while pos < n and line[pos] not in (" ", "\t") and line[pos] not in _UV_STOP_CHARS:
+        if (
+            line[pos] == "="
+            and pos + 1 < n
+            and line[pos + 1] in ("'", '"')
+            and _UV_OPT_PREFIX_RE.match(line[start:pos])
+        ):
+            quoted = _read_quoted_token(line, pos + 1, unclosed_at)
+            if quoted is None:
+                return None
+            q_text, q_end = quoted
+            return f"{line[start:pos + 1]}{q_text}", start, q_end, False
+        pos += 1
+        if pos < n and line[pos] == "[":
+            extras = _UV_EXTRAS_RE.match(line, pos)
+            if extras:
+                pos = extras.end()
+    return line[start:pos], start, pos, False
+
+
+def _is_uv_script_path(path: str) -> bool:
+    if "/" in path:
+        return True
+    low = path.lower()
+    return (low.endswith(".py") and len(path) > 3) or (low.endswith(".pyw") and len(path) > 4)
+
+
+def _find_uv_run_pointers(line: str) -> tuple[list[tuple[int, str]], list[tuple[int, int]]]:
+    """Return the scripts `uv run` runs on a line, and the spans already accounted for."""
+    matches: list[tuple[int, str]] = []
+    consumed_spans: list[tuple[int, int]] = []
+    unclosed_at = {"'": len(line), '"': len(line)}
+    scan_pos = 0
+    while True:
+        m = _UV_RE.search(line, scan_pos)
+        if m is None:
+            break
+        cur = m.end()
+        in_run = False
+        is_module = False
+        explicit_script = False
+        uv_dir: str | None = None
+        cmd_tok: tuple[str, int, int, bool] | None = None
+        # uv takes its global options on either side of `run`.
+        while True:
+            tok_info = _next_uv_token(line, cur, unclosed_at)
+            if tok_info is None:
+                break
+            tok, _, tok_end, _ = tok_info
+            if tok == "run" and not in_run:
+                in_run = True
+                cur = tok_end
+                continue
+            if tok == "--" and in_run:
+                cur = tok_end
+                cmd_tok = _next_uv_token(line, cur, unclosed_at)
+                break
+            if tok in _UV_RUN_VALUE_OPTS:
+                cur = tok_end
+                val_info = _next_uv_token(line, cur, unclosed_at)
+                if val_info is None:
+                    break
+                if tok == "--directory":
+                    uv_dir = val_info[0]
+                cur = val_info[2]
+                continue
+            if len(tok) > 2 and tok[:2] in _UV_RUN_VALUE_OPTS:
+                cur = tok_end
+                continue
+            if _UV_FLAG_RE.match(tok):
+                if tok in ("-m", "--module"):
+                    is_module = True
+                elif tok in ("-s", "--script", "--gui-script"):
+                    explicit_script = True
+                elif tok.startswith("--directory="):
+                    uv_dir = tok.split("=", 1)[1]
+                cur = tok_end
+                continue
+            cmd_tok = tok_info
+            break
+
+        scan_pos = cur
+        if not in_run:
+            continue
+        span_end = cur
+        if cmd_tok is not None:
+            path, cmd_start, cmd_end, is_quoted = cmd_tok
+            if not is_quoted:
+                path = path.rstrip(".,:;!?")
+            # `uv run --directory X python scripts/a.py` resolves the script from X too.
+            runner = _PLAIN_RUNNER_RE.match(line, cmd_start) if (uv_dir and not explicit_script) else None
+            if runner is not None:
+                path, cmd_end = runner.group(1), runner.end()
+            if not is_module and not _URL_RE.match(path) and (
+                _is_uv_script_path(path) or (explicit_script and path and path != "-")
+            ):
+                if not (uv_dir and _ANCHOR_RE.match(uv_dir)):
+                    reported = (
+                        posixpath.normpath(posixpath.join(uv_dir, path))
+                        if uv_dir and not _ANCHOR_RE.match(path)
+                        else path
+                    )
+                    matches.append((m.start(), reported))
+                span_end = scan_pos = cmd_end
+            elif is_quoted:
+                scan_pos = cmd_end
+        consumed_spans.append((m.start(), span_end))
+    return matches, consumed_spans
+
+
+def _join_continued_lines(lines: list[str]) -> list[tuple[str, list[tuple[int, int]]]]:
+    """Join backslash-continued lines, each with (offset, line number) per source line."""
+    joined: list[tuple[str, list[tuple[int, int]]]] = []
+    parts: list[str] = []
+    starts: list[tuple[int, int]] = []
+    offset = 0
+    for lineno, line in enumerate(lines, start=1):
+        starts.append((offset, lineno))
+        continued = line.endswith("\\") and lineno < len(lines)
+        part = line[:-1] if continued else line
+        parts.append(part)
+        offset += len(part)
+        if not continued:
+            joined.append(("".join(parts), starts))
+            parts, starts, offset = [], [], 0
+    return joined
+
+
 def cmd_shell_pointers(args: argparse.Namespace) -> None:
     home = garage_home()
-    runner_re = re.compile(
-        r"""(?<![\w./-])(?:python3|python|node|bash|sh|ruby|perl)[ \t]+([^\s`'";|&()\[\]]*/[^\s`'";|&()\[\]]*)"""
-    )
     dotslash_re = re.compile(r"""(?<![\w./-])(\./[^\s`'";|&()\[\]]*/[^\s`'";|&()\[\]]*)""")
-    anchor_re = re.compile(r"^[\$\{<~/]")
     dotslash_anchor_re = re.compile(r"^\./[\$\{<~/]")
     cmd_start_re = re.compile(r"^[\s>]*(?:[-*+]|\d+\.)?[ \t]*`?$")
     cmd_op_re = re.compile(r"(?:\||;|&&|\$\()[ \t]*`?$")
@@ -904,18 +1152,33 @@ def cmd_shell_pointers(args: argparse.Namespace) -> None:
                 lines = md.read_text(encoding="utf-8", errors="replace").splitlines()
             except OSError:
                 continue
-            for lineno, line in enumerate(lines, start=1):
-                for m in runner_re.finditer(line):
-                    path = m.group(1)
-                    if not anchor_re.match(path):
-                        print(f"{rel}:{lineno}  {path}")
-                for m in dotslash_re.finditer(line):
-                    path = m.group(1)
-                    if dotslash_anchor_re.match(path):
+            for command, starts in _join_continued_lines(lines):
+                uv_matches, consumed_spans = _find_uv_run_pointers(command)
+                runner_matches = list(uv_matches)
+                span_idx = 0
+                for m in _PLAIN_RUNNER_RE.finditer(command):
+                    while span_idx < len(consumed_spans) and consumed_spans[span_idx][1] <= m.start():
+                        span_idx += 1
+                    if span_idx < len(consumed_spans) and consumed_spans[span_idx][0] <= m.start():
                         continue
-                    before = line[: m.start()]
-                    if cmd_start_re.search(before) or cmd_op_re.search(before):
-                        print(f"{rel}:{lineno}  {path}")
+                    runner_matches.append((m.start(), m.group(1)))
+                runner_matches.sort(key=lambda item: item[0])
+                next_match = 0
+                for idx, (_, lineno) in enumerate(starts):
+                    line_end = starts[idx + 1][0] if idx + 1 < len(starts) else len(command) + 1
+                    while next_match < len(runner_matches) and runner_matches[next_match][0] < line_end:
+                        path = runner_matches[next_match][1]
+                        next_match += 1
+                        if not _ANCHOR_RE.match(path):
+                            print(f"{rel}:{lineno}  {path}")
+                    line = lines[lineno - 1]
+                    for m in dotslash_re.finditer(line):
+                        path = m.group(1)
+                        if dotslash_anchor_re.match(path):
+                            continue
+                        before = line[: m.start()]
+                        if cmd_start_re.search(before) or cmd_op_re.search(before):
+                            print(f"{rel}:{lineno}  {path}")
 
 
 def cmd_shared_files(args: argparse.Namespace) -> None:
@@ -2864,7 +3127,12 @@ class BasicYamlParser:
             return i + 1
         width = _YAML_HEX_ESCAPES.get(esc, 0)
         digits = self.text[i + 1 : i + 1 + width]
-        if not width or not re.fullmatch(f"[0-9a-fA-F]{{{width}}}", digits) or int(digits, 16) > 0x10FFFF:
+        if (
+            not width
+            or not re.fullmatch(f"[0-9a-fA-F]{{{width}}}", digits)
+            or int(digits, 16) > 0x10FFFF
+            or 0xD800 <= int(digits, 16) <= 0xDFFF
+        ):
             self.fail(f"invalid escape '\\{esc}' in double-quoted string", i)
         out.append(chr(int(digits, 16)))
         return i + 1 + width
@@ -3107,7 +3375,6 @@ def cmd_validate_skill(args: argparse.Namespace) -> None:
             break
     if end_idx is None:
         raise SystemExit(f"{skill_md}: missing closing '---' YAML frontmatter delimiter")
-
     fm_lines = lines[1:end_idx]
     check_quoted_comment_spacing(fm_lines, skill_md)
     parsed, is_full = parse_yaml_frontmatter(fm_lines, skill_md)
@@ -3133,7 +3400,7 @@ def cmd_validate_skill(args: argparse.Namespace) -> None:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(prog="garage.py", description="garage helper CLI")
+    p = argparse.ArgumentParser(prog="garage", description="garage helper CLI")
     sub = p.add_subparsers(dest="command", required=True)
 
     sub.add_parser("home", help="Print the garage home directory").set_defaults(func=cmd_home)

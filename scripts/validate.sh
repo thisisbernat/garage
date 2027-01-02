@@ -2,7 +2,17 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+GARAGE_BIN="$ROOT/scripts/garage"
 GARAGE_PY="$ROOT/scripts/garage.py"
+
+echo "==> Checking scripts/garage wrapper"
+[ -x "$GARAGE_BIN" ] || { echo "Missing executable $GARAGE_BIN" >&2; exit 1; }
+sh -n "$GARAGE_BIN"
+if grep -n '<<' "$GARAGE_BIN"; then
+  echo "scripts/garage must not use here-documents: some shells need a writable temp dir for them" >&2
+  exit 1
+fi
+echo "  ok: scripts/garage is executable and valid POSIX sh"
 
 echo "==> Checking Python syntax"
 python3 -B -c 'import ast, sys; ast.parse(open(sys.argv[1], encoding="utf-8").read(), filename=sys.argv[1])' "$GARAGE_PY"
@@ -79,6 +89,7 @@ VALID = {
     "description: a\nm:\n  k: |\n    \"unclosed\n    k: [x\nb: c": "a",
     "description: a\nm:\n  k: [x,\n    y]\n  q: \"x\n    y\"": "a",
     "description: a\nm: [\n  a,\n  b\n]": "a",
+    "description: a\nm: [it's, a\"b]": "a",
     "description: a\nm: [it's, a\"b, http://a.b/c]": "a",
     "description: a\nm: {a: [1, {b: c}], \"d\":1}": "a",
     "description: a\nm:\n  k: &q 1\nb: *q": "a",
@@ -122,8 +133,33 @@ PARSERS = {
 }
 
 
+def _ruby_libyaml_version():
+    ruby_bin = garage.shutil.which("ruby")
+    if not ruby_bin:
+        return None
+    try:
+        res = garage.subprocess.run(
+            [ruby_bin, "-rpsych", "-e", "puts Psych::LIBYAML_VERSION"],
+            capture_output=True, text=True, check=False,
+        )
+    except OSError:
+        return None
+    if res.returncode != 0:
+        return None
+    try:
+        return tuple(int(part) for part in res.stdout.strip().split("."))
+    except ValueError:
+        return None
+
+
+RUBY_LIBYAML = _ruby_libyaml_version()
+
+
 def verdict(job):
     parser, source = job
+    # macOS /usr/bin/ruby bundles libyaml 0.2.1, which rejects ':' in flow plain scalars (fixed in 0.2.2)
+    if parser == "Ruby" and "http://a.b/c" in source and RUBY_LIBYAML is not None and RUBY_LIBYAML < (0, 2, 2):
+        return "skipped"
     try:
         events = PARSERS[parser]("\nname: x\n" + source)
         return "skipped" if events is None else garage.frontmatter_fields(events)
@@ -157,8 +193,13 @@ PY
 }
 
 run_smoke_tests() {
-  local py_bin="$1"
-  local label="$2"
+  local label="$1"
+  shift
+  local cmd=("$@")
+  local py_bin="python3"
+  if [ "${#cmd[@]}" -ge 2 ] && [ "${cmd[1]}" = "$GARAGE_PY" ]; then
+    py_bin="${cmd[0]}"
+  fi
   local tmp_dir
   tmp_dir="$(mktemp -d)"
 
@@ -166,13 +207,17 @@ run_smoke_tests() {
   local fake_garage="$tmp_dir/garage"
   local fake_project="$tmp_dir/project"
   mkdir -p "$fake_home" "$fake_project"
-  git -C "$fake_project" init -q
 
   (
     export HOME="$fake_home"
+    export XDG_CONFIG_HOME="$fake_home/.config"
+    export GIT_CONFIG_GLOBAL=/dev/null
+    export GIT_CONFIG_NOSYSTEM=1
     export GARAGE_HOME="$fake_garage"
 
-    "$py_bin" "$GARAGE_PY" init >/dev/null
+    git -C "$fake_project" init -q
+
+    "${cmd[@]}" init >/dev/null
     [ -f "$fake_garage/provenance.json" ]
     [ -f "$fake_garage/wiring.json" ]
     [ -d "$fake_garage/.git" ]
@@ -181,12 +226,21 @@ run_smoke_tests() {
     mkdir -p "$fake_garage/skills/alpha" "$fake_garage/skills/beta" "$fake_garage/scripts"
     cat > "$fake_garage/skills/alpha/SKILL.md" <<'EOF'
 ---
-name: alpha
+name: alpha # upstream name
 description: "Alpha test skill."
 ---
 
-Run `python3 scripts/audit.py` or `{baseDir}/../../scripts/helper.sh`.
+Run `python3 scripts/audit.py`, `uv run --with pyyaml scripts/check.py`, `uv run --with 'rich' scripts/quoted.py`, `uv run "--with" rich scripts/quoted_opt.py`, `uv run --with "pyyaml" "scripts/quoted_path.py"`, `uv run --resolution lowest-direct scripts/res_space.py`, `uv run --resolution=lowest-direct scripts/res_eq.py`, `uv run -p/usr/bin/python3 scripts/attached_short.py`, `uv run --directory sub scripts/rel_dir.py`, `uv run check.py`, `uv run --script audit`, `uv run -s tool`, or `{baseDir}/../../scripts/helper.sh`.
+Ignore `uv run pytest tests/test_alpha.py`, `uv run --with ./local/pkg pytest tests/test_alpha.py`, `uv run "--with=./local/pkg" pytest`, `uv run -p/usr/bin/python3 pytest tests/test_alpha.py`, `uv run --with 'rich' pytest tests/test_alpha.py`, `uv run --directory "$SKILL_DIR" scripts/anchored_dir.py`, `uv run --directory={baseDir} scripts/anchored_dir_eq.py`, `uv run https://example.com/check.py`, and `uv run --script https://example.com/remote`.
 Also call `/old-beta` when needed.
+
+uv run --with pyyaml \
+  --with rich \
+  scripts/continued.py && \
+  python3 scripts/after_continued.py
+
+uv run scripts/check_\
+frontmatter.py
 EOF
 
     cat > "$fake_garage/skills/beta/SKILL.md" <<'EOF'
@@ -200,7 +254,7 @@ EOF
 
     echo '#!/bin/sh' > "$fake_garage/scripts/helper.sh"
 
-    cat <<'EOF' | "$py_bin" "$GARAGE_PY" provenance-set alpha
+    cat <<'EOF' | "${cmd[@]}" provenance-set alpha
 {
   "url": "https://github.com/example/skills",
   "path": "skills/alpha",
@@ -215,7 +269,7 @@ EOF
 }
 EOF
 
-    cat <<'EOF' | "$py_bin" "$GARAGE_PY" provenance-set beta
+    cat <<'EOF' | "${cmd[@]}" provenance-set beta
 {
   "url": "https://github.com/example/skills",
   "path": "skills/old-beta",
@@ -230,22 +284,113 @@ EOF
 }
 EOF
 
-    # Test shell-pointers
-    sp_out="$("$py_bin" "$GARAGE_PY" shell-pointers alpha)"
+    # Test validate-skill with explicit paths, relative CWD, YAML escapes, and block scalars
+    "${cmd[@]}" validate-skill "$fake_garage/skills/alpha" >/dev/null
+    (
+      cd "$fake_garage/skills/alpha"
+      "${cmd[@]}" validate-skill . >/dev/null
+    )
+    mkdir -p "$tmp_dir/foo" "$tmp_dir/folded-ok" "$tmp_dir/literal-ok" "$tmp_dir/bad-indent" "$tmp_dir/bad-multi" "$tmp_dir/bad-nospace"
+    cat > "$tmp_dir/foo/SKILL.md" <<'EOF'
+---
+name: "\u0066oo"
+description: "YAML Unicode escape test."
+---
+EOF
+    "${cmd[@]}" validate-skill "$tmp_dir/foo" >/dev/null
+    cat > "$tmp_dir/folded-ok/SKILL.md" <<'EOF'
+---
+name: >-
+  folded-ok
+description: "Valid folded block scalar name."
+---
+EOF
+    "${cmd[@]}" validate-skill "$tmp_dir/folded-ok" >/dev/null
+    cat > "$tmp_dir/literal-ok/SKILL.md" <<'EOF'
+---
+name: |-
+  literal-ok
+description: "Valid literal block scalar name."
+---
+EOF
+    "${cmd[@]}" validate-skill "$tmp_dir/literal-ok" >/dev/null
+    cat > "$tmp_dir/bad-indent/SKILL.md" <<'EOF'
+---
+name: bad-indent
+description: "Indented closing delimiter."
+  ---
+EOF
+    if "${cmd[@]}" validate-skill "$tmp_dir/bad-indent" >/dev/null 2>&1; then
+      echo "Expected indented closing '---' delimiter to fail validate-skill" >&2
+      exit 1
+    fi
+    cat > "$tmp_dir/bad-multi/SKILL.md" <<'EOF'
+---
+name: bad-multi
+  continuation
+description: "Multiline name value."
+---
+EOF
+    if "${cmd[@]}" validate-skill "$tmp_dir/bad-multi" >/dev/null 2>&1; then
+      echo "Expected multiline 'name:' value to fail validate-skill" >&2
+      exit 1
+    fi
+    printf -- '---\nname:bad-nospace\ndescription: "Not a YAML mapping key."\n---\n' > "$tmp_dir/bad-nospace/SKILL.md"
+    if "${cmd[@]}" validate-skill "$tmp_dir/bad-nospace" >/dev/null 2>&1; then
+      echo "Expected 'name:' without a following space to fail validate-skill" >&2
+      exit 1
+    fi
+
+    # Test shell-pointers (python3 + uv run, excluding non-script commands and option values)
+    sp_out="$("${cmd[@]}" shell-pointers alpha)"
     echo "$sp_out" | grep -q "scripts/audit.py"
+    echo "$sp_out" | grep -q "scripts/check.py"
+    echo "$sp_out" | grep -q "scripts/quoted.py"
+    echo "$sp_out" | grep -q "scripts/quoted_opt.py"
+    echo "$sp_out" | grep -q "scripts/quoted_path.py"
+    echo "$sp_out" | grep -q "scripts/res_space.py"
+    echo "$sp_out" | grep -q "scripts/res_eq.py"
+    echo "$sp_out" | grep -q "scripts/attached_short.py"
+    echo "$sp_out" | grep -q "  sub/scripts/rel_dir\.py$"
+    echo "$sp_out" | grep -q "  check\.py$"
+    echo "$sp_out" | grep -q "  audit$"
+    echo "$sp_out" | grep -q "  tool$"
+    echo "$sp_out" | grep -q "SKILL\.md:10  scripts/continued\.py$"
+    echo "$sp_out" | grep -q "SKILL\.md:13  scripts/after_continued\.py$"
+    echo "$sp_out" | grep -q "SKILL\.md:15  scripts/check_frontmatter\.py$"
+    if echo "$sp_out" | grep -q "tests/test_alpha.py"; then
+      echo "Unexpected shell-pointer match for tests/test_alpha.py: $sp_out" >&2
+      exit 1
+    fi
+    if echo "$sp_out" | grep -q "./local/pkg"; then
+      echo "Unexpected shell-pointer match for ./local/pkg: $sp_out" >&2
+      exit 1
+    fi
+    if echo "$sp_out" | grep -q -- "-p/usr/bin/python3"; then
+      echo "Unexpected shell-pointer match for attached short option: $sp_out" >&2
+      exit 1
+    fi
+    if echo "$sp_out" | grep -q "anchored_dir"; then
+      echo "Unexpected shell-pointer match for anchored --directory: $sp_out" >&2
+      exit 1
+    fi
+    if echo "$sp_out" | grep -q "example\.com"; then
+      echo "Unexpected shell-pointer match for remote URL: $sp_out" >&2
+      exit 1
+    fi
 
     # Test shared-files
-    sf_out="$("$py_bin" "$GARAGE_PY" shared-files alpha)"
+    sf_out="$("${cmd[@]}" shared-files alpha)"
     echo "$sf_out" | grep -q -- "->  scripts"
 
     # Test stale-name detection and rewrite
-    stale_out="$("$py_bin" "$GARAGE_PY" find-mentions)"
+    stale_out="$("${cmd[@]}" find-mentions)"
     echo "$stale_out" | grep -q "old-beta  (parked as beta)"
-    echo "$stale_out" | "$py_bin" "$GARAGE_PY" rewrite-mentions
+    echo "$stale_out" | "${cmd[@]}" rewrite-mentions
     grep -q "/beta" "$fake_garage/skills/alpha/SKILL.md"
 
     # Test commit + checkpoint + history + wiring.json gitignore isolation
-    "$py_bin" "$GARAGE_PY" commit "park: alpha and beta" >/dev/null
+    "${cmd[@]}" commit "park: alpha and beta" >/dev/null
     # Rejecting pre-commit hook must block both checkpoint and scoped commit
     cat > "$fake_garage/.git/hooks/pre-commit" <<'HOOK'
 #!/bin/sh
@@ -258,12 +403,12 @@ HOOK
     echo "staged shared edit" >> "$fake_garage/scripts/helper.sh"
     git -C "$fake_garage" add scripts/helper.sh
     echo "local tweak" >> "$fake_garage/skills/alpha/SKILL.md"
-    if "$py_bin" "$GARAGE_PY" checkpoint alpha >/dev/null 2>&1; then
+    if "${cmd[@]}" checkpoint alpha >/dev/null 2>&1; then
       echo "Expected checkpoint to fail when pre-commit hook rejects" >&2
       exit 1
     fi
     [ "$(git -C "$fake_garage" rev-parse HEAD)" = "$pre_hook_head" ]
-    if "$py_bin" "$GARAGE_PY" commit "edit: local changes to scripts" --path "scripts" >/dev/null 2>&1; then
+    if "${cmd[@]}" commit "edit: local changes to scripts" --path "scripts" >/dev/null 2>&1; then
       echo "Expected commit --path to fail when pre-commit hook rejects" >&2
       exit 1
     fi
@@ -271,15 +416,15 @@ HOOK
     rm "$fake_garage/.git/hooks/pre-commit"
 
     # Pre-staged unrelated file must NOT be swept into checkpoint or commit --path/--paths
-    "$py_bin" "$GARAGE_PY" checkpoint alpha >/dev/null
-    "$py_bin" "$GARAGE_PY" history alpha | grep -q "edit: local changes to alpha"
+    "${cmd[@]}" checkpoint alpha >/dev/null
+    "${cmd[@]}" history alpha | grep -q "edit: local changes to alpha"
     if git -C "$fake_garage" show --name-only --pretty="" HEAD | grep -q "^scripts/helper.sh$"; then
       echo "Expected checkpoint to exclude pre-staged unrelated scripts/helper.sh" >&2
       exit 1
     fi
     # Repeatable --path preserves commas in filenames without sweeping pre-staged unrelated files
     echo "comma notes" > "$fake_garage/skills/alpha/notes,examples.md"
-    "$py_bin" "$GARAGE_PY" commit "edit: comma filename" --path "skills/alpha/notes,examples.md" >/dev/null
+    "${cmd[@]}" commit "edit: comma filename" --path "skills/alpha/notes,examples.md" >/dev/null
     git -C "$fake_garage" show --name-only --pretty="" HEAD | grep -qxF "skills/alpha/notes,examples.md"
     if git -C "$fake_garage" show --name-only --pretty="" HEAD | grep -q "^scripts/helper.sh$"; then
       echo "Expected commit --path to exclude pre-staged unrelated scripts/helper.sh" >&2
@@ -287,17 +432,17 @@ HOOK
     fi
     git -C "$fake_garage" diff --cached --name-only | grep -qxF "scripts/helper.sh"
     rm "$fake_garage/skills/alpha/notes,examples.md"
-    "$py_bin" "$GARAGE_PY" commit "cleanup: comma filename" --path "skills/alpha/notes,examples.md" >/dev/null
-    "$py_bin" "$GARAGE_PY" commit "edit: local changes to scripts" --paths "scripts" >/dev/null
+    "${cmd[@]}" commit "cleanup: comma filename" --path "skills/alpha/notes,examples.md" >/dev/null
+    "${cmd[@]}" commit "edit: local changes to scripts" --paths "scripts" >/dev/null
     git -C "$fake_garage" show --name-only --pretty="" HEAD | grep -q "^scripts/helper.sh$"
 
     # --path takes the name as written, not as a glob that also matches a sibling
     echo "literal" > "$fake_garage/skills/alpha/n[1].md"
     echo "sibling" > "$fake_garage/skills/alpha/n1.md"
-    "$py_bin" "$GARAGE_PY" commit "edit: bracket filename" --path "skills/alpha/n[1].md" >/dev/null
+    "${cmd[@]}" commit "edit: bracket filename" --path "skills/alpha/n[1].md" >/dev/null
     [ "$(git -C "$fake_garage" show --name-only --pretty="" HEAD)" = "skills/alpha/n[1].md" ]
     rm "$fake_garage/skills/alpha/n[1].md" "$fake_garage/skills/alpha/n1.md"
-    "$py_bin" "$GARAGE_PY" commit "cleanup: bracket filename" >/dev/null
+    "${cmd[@]}" commit "cleanup: bracket filename" >/dev/null
 
     # A failed index refresh must name the commit and say how to recover
     printf '#!/bin/sh\ngit config core.bare true\n' > "$fake_garage/.git/hooks/post-commit"
@@ -305,7 +450,7 @@ HOOK
     cp "$fake_garage/skills/alpha/SKILL.md" "$tmp_dir/alpha-before.md"
     echo "refresh tweak" >> "$fake_garage/skills/alpha/SKILL.md"
     local refresh_out
-    if refresh_out="$("$py_bin" "$GARAGE_PY" checkpoint alpha 2>&1)"; then
+    if refresh_out="$("${cmd[@]}" checkpoint alpha 2>&1)"; then
       echo "Expected checkpoint to report the failed index refresh" >&2
       exit 1
     fi
@@ -315,25 +460,25 @@ HOOK
     eval "${refresh_out##*then run: }"
     [ -z "$(git -C "$fake_garage" status --porcelain)" ]
     cp "$tmp_dir/alpha-before.md" "$fake_garage/skills/alpha/SKILL.md"
-    "$py_bin" "$GARAGE_PY" commit "cleanup: refresh tweak" >/dev/null
+    "${cmd[@]}" commit "cleanup: refresh tweak" >/dev/null
 
     # A scoped commit during a merge would conclude it without the other side's changes
     local merge_garage="$tmp_dir/merge-garage"
     (
       export GARAGE_HOME="$merge_garage"
       git_m() { git -C "$merge_garage" -c user.name=t -c user.email=t@example.com "$@"; }
-      "$py_bin" "$GARAGE_PY" init >/dev/null
+      "${cmd[@]}" init >/dev/null
       mkdir -p "$merge_garage/skills/one"
       echo "one" > "$merge_garage/skills/one/SKILL.md"
-      "$py_bin" "$GARAGE_PY" commit "park: one" >/dev/null
+      "${cmd[@]}" commit "park: one" >/dev/null
       git_m switch -qc other
       echo "theirs" > "$merge_garage/skills/one/theirs.md"
-      "$py_bin" "$GARAGE_PY" commit "edit: theirs" >/dev/null
+      "${cmd[@]}" commit "edit: theirs" >/dev/null
       git_m switch -q -
       git_m merge -q --no-ff --no-commit other >/dev/null 2>&1
       echo "tweak" >> "$merge_garage/skills/one/SKILL.md"
       merge_head="$(git_m rev-parse HEAD)"
-      if "$py_bin" "$GARAGE_PY" checkpoint one >/dev/null 2>&1; then
+      if "${cmd[@]}" checkpoint one >/dev/null 2>&1; then
         echo "Expected checkpoint to refuse during a merge" >&2
         exit 1
       fi
@@ -342,10 +487,10 @@ HOOK
     )
 
     # Test user + project wiring with --exclude (and confirm git status stays clean!)
-    "$py_bin" "$GARAGE_PY" wire alpha --scope user --harness all >/dev/null
-    "$py_bin" "$GARAGE_PY" wire alpha --scope project --harness all --project "$fake_project" --exclude >/dev/null
+    "${cmd[@]}" wire alpha --scope user --harness all >/dev/null
+    "${cmd[@]}" wire alpha --scope project --harness all --project "$fake_project" --exclude >/dev/null
     [ -z "$(git -C "$fake_garage" status --porcelain)" ]
-    "$py_bin" "$GARAGE_PY" wires alpha | grep -q "ok"
+    "${cmd[@]}" wires alpha | grep -q "ok"
     [ -L "$fake_home/.claude/skills/alpha" ]
     [ -L "$fake_home/.agents/skills/alpha" ]
     [ -L "$fake_home/.gemini/config/skills/alpha" ]
@@ -359,22 +504,22 @@ HOOK
 
     # Test missing-wire detection and --prune
     rm "$fake_project/.opencode/skills/alpha"
-    "$py_bin" "$GARAGE_PY" wires alpha | grep -q "missing"
-    "$py_bin" "$GARAGE_PY" unwire alpha --prune >/dev/null
-    if "$py_bin" "$GARAGE_PY" wires alpha | grep -q "\.opencode/skills/alpha"; then
+    "${cmd[@]}" wires alpha | grep -q "missing"
+    "${cmd[@]}" unwire alpha --prune >/dev/null
+    if "${cmd[@]}" wires alpha | grep -q "\.opencode/skills/alpha"; then
       echo "Expected pruned opencode wire to be absent" >&2
       exit 1
     fi
     grep -q "project/\.opencode/skills/alpha" "$fake_garage/pruned.json"
     [ -z "$(git -C "$fake_garage" status --porcelain)" ]
-    "$py_bin" "$GARAGE_PY" wire alpha --scope project --harness opencode --project "$fake_project" --exclude >/dev/null
+    "${cmd[@]}" wire alpha --scope project --harness opencode --project "$fake_project" --exclude >/dev/null
     if grep -q "alpha" "$fake_garage/pruned.json"; then exit 1; fi
 
     # Test that unwiring a missing link explicitly doesn't count as pruning it
     rm "$fake_project/.opencode/skills/alpha"
-    "$py_bin" "$GARAGE_PY" unwire alpha --path "$(cd "$fake_project" && pwd -P)/.opencode/skills/alpha" >/dev/null
+    "${cmd[@]}" unwire alpha --path "$(cd "$fake_project" && pwd -P)/.opencode/skills/alpha" >/dev/null
     if grep -q "alpha" "$fake_garage/pruned.json"; then exit 1; fi
-    "$py_bin" "$GARAGE_PY" wire alpha --scope project --harness opencode --project "$fake_project" --exclude >/dev/null
+    "${cmd[@]}" wire alpha --scope project --harness opencode --project "$fake_project" --exclude >/dev/null
 
     # Test same-location scope change ($HOME as git repo): exclude cleanup must survive project -> user
     local home_git="$tmp_dir/home-git"
@@ -382,10 +527,10 @@ HOOK
     git -C "$home_git" init -q
     (
       export HOME="$home_git"
-      "$py_bin" "$GARAGE_PY" wire alpha --scope project --harness claude --project "$home_git" --exclude >/dev/null
+      "${cmd[@]}" wire alpha --scope project --harness claude --project "$home_git" --exclude >/dev/null
       grep -q "^\.claude/skills/alpha$" "$home_git/.git/info/exclude"
-      "$py_bin" "$GARAGE_PY" wire alpha --scope user --harness claude >/dev/null
-      "$py_bin" "$GARAGE_PY" unwire alpha --path "$home_git/.claude/skills/alpha" >/dev/null
+      "${cmd[@]}" wire alpha --scope user --harness claude >/dev/null
+      "${cmd[@]}" unwire alpha --path "$home_git/.claude/skills/alpha" >/dev/null
       if grep -q "^\.claude/skills/alpha$" "$home_git/.git/info/exclude"; then
         echo "Expected .claude/skills/alpha to be removed from .git/info/exclude after scope change" >&2
         exit 1
@@ -396,13 +541,13 @@ HOOK
     ln -s "$home_git" "$tmp_dir/home-link"
     (
       export HOME="$tmp_dir/home-link"
-      "$py_bin" "$GARAGE_PY" wire beta --scope project --harness claude --project "$home_git" --exclude >/dev/null
-      "$py_bin" "$GARAGE_PY" wire beta --scope user --harness claude >/dev/null
-      [ "$("$py_bin" "$GARAGE_PY" wires beta | grep -c .)" = "1" ]
-      "$py_bin" "$GARAGE_PY" wires beta | grep -q "user .*ok"
-      "$py_bin" "$GARAGE_PY" unwire beta --path "$home_git/.claude/skills/beta" >/dev/null
+      "${cmd[@]}" wire beta --scope project --harness claude --project "$home_git" --exclude >/dev/null
+      "${cmd[@]}" wire beta --scope user --harness claude >/dev/null
+      [ "$("${cmd[@]}" wires beta | grep -c .)" = "1" ]
+      "${cmd[@]}" wires beta | grep -q "user .*ok"
+      "${cmd[@]}" unwire beta --path "$home_git/.claude/skills/beta" >/dev/null
       [ ! -L "$home_git/.claude/skills/beta" ]
-      "$py_bin" "$GARAGE_PY" wires beta | grep -q "not wired anywhere"
+      "${cmd[@]}" wires beta | grep -q "not wired anywhere"
       if grep -q "^\.claude/skills/beta$" "$home_git/.git/info/exclude"; then
         echo "Expected .claude/skills/beta to be removed from .git/info/exclude" >&2
         exit 1
@@ -410,7 +555,7 @@ HOOK
     )
 
     # Test validate-skill, sidecars, and skill-state
-    "$py_bin" "$GARAGE_PY" validate-skill alpha >/dev/null
+    "${cmd[@]}" validate-skill alpha >/dev/null
 
     # Malformed frontmatter must fail validation across PyYAML, Ruby Psych (-E -S), and no-YAML/no-Ruby fallback
     local py_abs
@@ -419,7 +564,7 @@ HOOK
     mkdir -p "$bad_skill"
     expect_validate_fail() {
       local case_label="$1"
-      if "$py_bin" "$GARAGE_PY" validate-skill "$bad_skill" >/dev/null 2>&1; then
+      if "${cmd[@]}" validate-skill "$bad_skill" >/dev/null 2>&1; then
         echo "Expected validate-skill to fail ($case_label), but it succeeded" >&2
         exit 1
       fi
@@ -479,7 +624,7 @@ HOOK
 
     # Valid external YAML frontmatter constructs must pass across PyYAML, Ruby Psych (-E -S), and fallback (reporting partial:)
     expect_validate_pass() {
-      "$py_bin" "$GARAGE_PY" validate-skill "$bad_skill" >/dev/null
+      "${cmd[@]}" validate-skill "$bad_skill" >/dev/null
       "$py_bin" -E -S "$GARAGE_PY" validate-skill "$bad_skill" >/dev/null
       local fb_out
       fb_out="$(PATH="/nonexistent" "$py_abs" -E -S "$GARAGE_PY" validate-skill "$bad_skill" 2>/dev/null)"
@@ -522,61 +667,63 @@ HOOK
     PATH="$tmp_dir/shim" "$py_abs" -E -S "$GARAGE_PY" validate-skill "$bad_skill" 2>/dev/null | grep -q "^partial:"
     # A trailing newline in the name, and a file that is not UTF-8
     printf -- '---\nname: "bad-skill\\n"\ndescription: ok\n---\n' > "$bad_skill/SKILL.md"
-    if "$py_bin" "$GARAGE_PY" validate-skill "$bad_skill" --expect-name $'bad-skill\n' >/dev/null 2>&1; then
+    if "${cmd[@]}" validate-skill "$bad_skill" --expect-name $'bad-skill\n' >/dev/null 2>&1; then
       echo "Expected validate-skill to reject a name ending in a newline" >&2
       exit 1
     fi
     printf -- '---\nname: bad-skill\ndescription: caf\xe9\n---\n' > "$bad_skill/SKILL.md"
     local utf8_out
-    utf8_out="$("$py_bin" "$GARAGE_PY" validate-skill "$bad_skill" 2>&1 || true)"
+    utf8_out="$("${cmd[@]}" validate-skill "$bad_skill" 2>&1 || true)"
     echo "$utf8_out" | grep -q "not valid UTF-8"
     check_yaml_parsers "$py_bin"
 
     mkdir -p "$fake_garage/skills/alpha/agents"
     echo "interface: {}" > "$fake_garage/skills/alpha/agents/openai.yaml"
-    "$py_bin" "$GARAGE_PY" sidecars alpha --for claude | grep -q "agents/openai.yaml.*kept"
-    "$py_bin" "$GARAGE_PY" sidecars alpha --for claude --ignore-wiring | grep -q "agents/openai.yaml.*removable"
-    "$py_bin" "$GARAGE_PY" sidecars alpha --for antigravity --scope project --ignore-wiring | grep -q "agents/openai.yaml.*kept"
-    "$py_bin" "$GARAGE_PY" sidecars alpha --for codex | grep -qF "kept (--for codex"
+    "${cmd[@]}" sidecars alpha --for claude | grep -q "agents/openai.yaml.*kept"
+    "${cmd[@]}" sidecars alpha --for claude --ignore-wiring | grep -q "agents/openai.yaml.*removable"
+    "${cmd[@]}" sidecars alpha --for antigravity --scope project --ignore-wiring | grep -q "agents/openai.yaml.*kept"
+    "${cmd[@]}" sidecars alpha --for codex | grep -qF "kept (--for codex"
     # Deleting Codex symlinks on disk (without unwire) must stop blocking cleanup
     rm "$fake_home/.agents/skills/alpha" "$fake_project/.agents/skills/alpha"
-    "$py_bin" "$GARAGE_PY" sidecars alpha --for claude | grep -q "agents/openai.yaml.*removable"
+    "${cmd[@]}" sidecars alpha --for claude | grep -q "agents/openai.yaml.*removable"
     # A relative Codex symlink resolving to the parked skill must still keep Codex sidecars
     ln -s "../../../garage/skills/alpha" "$fake_home/.agents/skills/alpha"
-    "$py_bin" "$GARAGE_PY" sidecars alpha --for claude | grep -q "agents/openai.yaml.*kept"
+    "${cmd[@]}" sidecars alpha --for claude | grep -q "agents/openai.yaml.*kept"
     rm "$fake_home/.agents/skills/alpha"
-    "$py_bin" "$GARAGE_PY" unwire alpha --all >/dev/null
+    "${cmd[@]}" unwire alpha --all >/dev/null
     # Planned Antigravity project wire shares .agents/skills with Codex and must keep agents/openai.yaml
-    "$py_bin" "$GARAGE_PY" sidecars alpha --for antigravity | grep -q "agents/openai.yaml.*removable"
-    "$py_bin" "$GARAGE_PY" sidecars alpha --for antigravity --scope project | grep -q "agents/openai.yaml.*kept"
+    "${cmd[@]}" sidecars alpha --for antigravity | grep -q "agents/openai.yaml.*removable"
+    "${cmd[@]}" sidecars alpha --for antigravity --scope project | grep -q "agents/openai.yaml.*kept"
     # Claude-only wire inside an ancestor path containing .agents/skills must NOT count as Codex
     local nested_proj="$tmp_dir/nested/.agents/skills/proj"
     mkdir -p "$nested_proj"
-    "$py_bin" "$GARAGE_PY" wire alpha --scope project --harness claude --project "$nested_proj" >/dev/null
-    "$py_bin" "$GARAGE_PY" sidecars alpha --for claude | grep -q "agents/openai.yaml.*removable"
-    "$py_bin" "$GARAGE_PY" unwire alpha --all >/dev/null
-    "$py_bin" "$GARAGE_PY" sidecars alpha --for claude | grep -q "agents/openai.yaml.*removable"
-    "$py_bin" "$GARAGE_PY" sidecars alpha --for portable | grep -q "agents/openai.yaml.*kept"
+    "${cmd[@]}" wire alpha --scope project --harness claude --project "$nested_proj" >/dev/null
+    "${cmd[@]}" sidecars alpha --for claude | grep -q "agents/openai.yaml.*removable"
+    "${cmd[@]}" unwire alpha --all >/dev/null
+    "${cmd[@]}" sidecars alpha --for claude | grep -q "agents/openai.yaml.*removable"
+    "${cmd[@]}" sidecars alpha --for portable | grep -q "agents/openai.yaml.*kept"
 
     local base_alpha="$tmp_dir/base-alpha"
     cp -R "$fake_garage/skills/alpha" "$base_alpha"
     # Removing a known sidecar and renaming frontmatter name: keep state tracked
     rm -rf "$fake_garage/skills/alpha/agents"
-    sed 's/^name: alpha$/name: alpha-renamed/' "$fake_garage/skills/alpha/SKILL.md" > "$tmp_dir/renamed.md"
+    sed 's/^name: alpha$/name: alpha-renamed/; s/^name: alpha\([[:blank:]]\)/name: alpha-renamed\1/' \
+      "$fake_garage/skills/alpha/SKILL.md" > "$tmp_dir/renamed.md"
     mv "$tmp_dir/renamed.md" "$fake_garage/skills/alpha/SKILL.md"
+    grep -q "^name: alpha-renamed" "$fake_garage/skills/alpha/SKILL.md"
     # Bare parked name must not be shadowed by a matching folder in cwd
     mkdir -p "$fake_project/alpha"
     echo "unrelated project file" > "$fake_project/alpha/README.md"
-    [ "$(cd "$fake_project" && "$py_bin" "$GARAGE_PY" skill-state alpha "$base_alpha")" = "tracked" ]
+    [ "$(cd "$fake_project" && "${cmd[@]}" skill-state alpha "$base_alpha")" = "tracked" ]
     rm -rf "$fake_project/alpha"
     # Key starting with name: (e.g. name:variant) must NOT be ignored by skill-state
     printf -- '---\nname: alpha\nname:variant: old\ndescription: "a"\n---\n' > "$base_alpha/SKILL.md"
     printf -- '---\nname: alpha-renamed\nname:variant: new\ndescription: "a"\n---\n' > "$fake_garage/skills/alpha/SKILL.md"
-    [ "$("$py_bin" "$GARAGE_PY" skill-state alpha "$base_alpha")" = "forked" ]
+    [ "$("${cmd[@]}" skill-state alpha "$base_alpha")" = "forked" ]
     # Indented --- inside a block scalar must NOT end frontmatter before name:
     printf -- '---\ndescription: |\n  keep\n  ---\nname: alpha\n---\n' > "$base_alpha/SKILL.md"
     printf -- '---\ndescription: |\n  keep\n  ---\nname: alpha-renamed\n---\n' > "$fake_garage/skills/alpha/SKILL.md"
-    [ "$("$py_bin" "$GARAGE_PY" skill-state alpha "$base_alpha")" = "tracked" ]
+    [ "$("${cmd[@]}" skill-state alpha "$base_alpha")" = "tracked" ]
     # Frontmatter metadata line exceeding 65536 bytes must preserve name: normalization
     "$py_bin" -c '
 import pathlib, sys
@@ -584,19 +731,19 @@ long_val = "x" * 70000
 pathlib.Path(sys.argv[1]).write_text(f"---\nname: alpha\nlong: {long_val}\n---\nbody\n", encoding="utf-8")
 pathlib.Path(sys.argv[2]).write_text(f"---\nname: alpha-renamed\nlong: {long_val}\n---\nbody\n", encoding="utf-8")
 ' "$base_alpha/SKILL.md" "$fake_garage/skills/alpha/SKILL.md"
-    [ "$("$py_bin" "$GARAGE_PY" skill-state alpha "$base_alpha")" = "tracked" ]
+    [ "$("${cmd[@]}" skill-state alpha "$base_alpha")" = "tracked" ]
     "$py_bin" -c '
 import pathlib, sys
 long_val = "x" * 70000
 pathlib.Path(sys.argv[1]).write_text(f"---\nname: alpha-renamed\nlong: {long_val}y\n---\nbody\n", encoding="utf-8")
 ' "$fake_garage/skills/alpha/SKILL.md"
-    [ "$("$py_bin" "$GARAGE_PY" skill-state alpha "$base_alpha")" = "forked" ]
+    [ "$("${cmd[@]}" skill-state alpha "$base_alpha")" = "forked" ]
     # Unreadable directory inside skill tree must fail skill-state rather than silently report tracked
     mkdir -p "$fake_garage/skills/alpha/locked"
     echo "secret" > "$fake_garage/skills/alpha/locked/file.md"
     chmod 000 "$fake_garage/skills/alpha/locked"
     if ! ls "$fake_garage/skills/alpha/locked" >/dev/null 2>&1; then
-      if "$py_bin" "$GARAGE_PY" skill-state alpha "$base_alpha" >/dev/null 2>&1; then
+      if "${cmd[@]}" skill-state alpha "$base_alpha" >/dev/null 2>&1; then
         chmod 755 "$fake_garage/skills/alpha/locked"
         echo "Expected skill-state to fail on unreadable directory" >&2
         exit 1
@@ -618,39 +765,39 @@ EOF
     cp "$base_alpha/SKILL.md" "$fake_garage/skills/alpha/SKILL.md"
     # Directory symlinks, dangling symlinks, and /dev/zero symlinks are compared by target without following
     ln -s "$tmp_dir" "$fake_garage/skills/alpha/dir-link"
-    [ "$("$py_bin" "$GARAGE_PY" skill-state alpha "$base_alpha")" = "forked" ]
+    [ "$("${cmd[@]}" skill-state alpha "$base_alpha")" = "forked" ]
     ln -s "$fake_project" "$base_alpha/dir-link"
-    [ "$("$py_bin" "$GARAGE_PY" skill-state alpha "$base_alpha")" = "forked" ]
+    [ "$("${cmd[@]}" skill-state alpha "$base_alpha")" = "forked" ]
     ln -sfn "$tmp_dir" "$base_alpha/dir-link"
     ln -s "/nonexistent/dangling" "$fake_garage/skills/alpha/dangling-link"
     ln -s "/nonexistent/dangling" "$base_alpha/dangling-link"
     ln -s "/dev/zero" "$fake_garage/skills/alpha/zero-link"
     ln -s "/dev/zero" "$base_alpha/zero-link"
-    [ "$("$py_bin" "$GARAGE_PY" skill-state alpha "$base_alpha")" = "tracked" ]
+    [ "$("${cmd[@]}" skill-state alpha "$base_alpha")" = "tracked" ]
     rm "$fake_garage/skills/alpha/dir-link" "$fake_garage/skills/alpha/dangling-link" "$fake_garage/skills/alpha/zero-link"
     rm "$base_alpha/dir-link" "$base_alpha/dangling-link" "$base_alpha/zero-link"
     # Extra empty directory in skill-state (both normal and --raw) must report forked
     mkdir -p "$fake_garage/skills/alpha/empty-extra"
-    [ "$("$py_bin" "$GARAGE_PY" skill-state alpha "$base_alpha")" = "forked" ]
-    [ "$("$py_bin" "$GARAGE_PY" skill-state --raw "$fake_garage/skills/alpha" "$base_alpha")" = "forked" ]
+    [ "$("${cmd[@]}" skill-state alpha "$base_alpha")" = "forked" ]
+    [ "$("${cmd[@]}" skill-state --raw "$fake_garage/skills/alpha" "$base_alpha")" = "forked" ]
     rmdir "$fake_garage/skills/alpha/empty-extra"
     # Editing instructions flips state to forked
     echo "instruction edit" >> "$fake_garage/skills/alpha/SKILL.md"
-    [ "$("$py_bin" "$GARAGE_PY" skill-state alpha "$base_alpha")" = "forked" ]
+    [ "$("${cmd[@]}" skill-state alpha "$base_alpha")" = "forked" ]
     # Restore alpha SKILL.md name for rebadge test and re-wire
     cp "$base_alpha/SKILL.md" "$fake_garage/skills/alpha/SKILL.md"
-    "$py_bin" "$GARAGE_PY" wire alpha --scope user --harness all >/dev/null
-    "$py_bin" "$GARAGE_PY" wire alpha --scope project --harness all --project "$fake_project" --exclude >/dev/null
+    "${cmd[@]}" wire alpha --scope user --harness all >/dev/null
+    "${cmd[@]}" wire alpha --scope project --harness all --project "$fake_project" --exclude >/dev/null
 
     # Test multi-target wire collision and partial failure consistency, plus explicit unwire clearing pruned.json
     rm "$fake_home/.claude/skills/alpha" "$fake_home/.agents/skills/alpha"
-    "$py_bin" "$GARAGE_PY" unwire alpha --prune >/dev/null
+    "${cmd[@]}" unwire alpha --prune >/dev/null
     grep -q "\.claude/skills/alpha" "$fake_garage/pruned.json"
     grep -q "\.agents/skills/alpha" "$fake_garage/pruned.json"
 
     # Preflight collision rejects before mutating earlier targets
     touch "$fake_home/.agents/skills/alpha"
-    if "$py_bin" "$GARAGE_PY" wire alpha --scope user --harness claude,codex >/dev/null 2>&1; then exit 1; fi
+    if "${cmd[@]}" wire alpha --scope user --harness claude,codex >/dev/null 2>&1; then exit 1; fi
     [ -f "$fake_home/.agents/skills/alpha" ] && [ ! -L "$fake_home/.agents/skills/alpha" ]
     [ ! -e "$fake_home/.claude/skills/alpha" ] && [ ! -L "$fake_home/.claude/skills/alpha" ]
     grep -q "\.claude/skills/alpha" "$fake_garage/pruned.json"
@@ -659,21 +806,21 @@ EOF
     rm "$fake_home/.agents/skills/alpha"
     rmdir "$fake_home/.agents/skills"
     touch "$fake_home/.agents/skills"
-    if "$py_bin" "$GARAGE_PY" wire alpha --scope user --harness claude,codex >/dev/null 2>&1; then exit 1; fi
+    if "${cmd[@]}" wire alpha --scope user --harness claude,codex >/dev/null 2>&1; then exit 1; fi
     [ -L "$fake_home/.claude/skills/alpha" ]
-    "$py_bin" "$GARAGE_PY" wires alpha | grep -q "\.claude/skills/alpha"
+    "${cmd[@]}" wires alpha | grep -q "\.claude/skills/alpha"
     if grep -q "\.claude/skills/alpha" "$fake_garage/pruned.json"; then exit 1; fi
     grep -q "\.agents/skills/alpha" "$fake_garage/pruned.json"
     rm "$fake_home/.agents/skills"
 
     # Explicit unwire --path clears a prune record even after it left wiring.json
-    "$py_bin" "$GARAGE_PY" unwire alpha --path "$fake_home/.agents/skills/alpha" >/dev/null
+    "${cmd[@]}" unwire alpha --path "$fake_home/.agents/skills/alpha" >/dev/null
     if grep -q "alpha" "$fake_garage/pruned.json"; then exit 1; fi
-    "$py_bin" "$GARAGE_PY" wire alpha --scope user --harness codex >/dev/null
+    "${cmd[@]}" wire alpha --scope user --harness codex >/dev/null
 
     # Verify cmd_wire writes wiring.json before clearing pruned.json
     rm "$fake_home/.agents/skills/alpha"
-    "$py_bin" "$GARAGE_PY" unwire alpha --prune >/dev/null
+    "${cmd[@]}" unwire alpha --prune >/dev/null
     "$py_bin" - "$GARAGE_PY" >/dev/null <<'PY'
 import argparse, importlib.util, sys
 from pathlib import Path
@@ -699,7 +846,7 @@ PY
 
     # Test rebadge-wires (including carrying prune records and omitting newly wired paths)
     rm "$fake_home/.agents/skills/alpha"
-    "$py_bin" "$GARAGE_PY" unwire alpha --prune >/dev/null
+    "${cmd[@]}" unwire alpha --prune >/dev/null
     grep -q "\.agents/skills/alpha" "$fake_garage/pruned.json"
     "$py_bin" - "$fake_garage/pruned.json" <<'PY'
 import json, sys
@@ -711,7 +858,7 @@ with open(p, "w", encoding="utf-8") as f:
     json.dump(data, f, indent=2)
 PY
     mv "$fake_garage/skills/alpha" "$fake_garage/skills/alpha-two"
-    "$py_bin" "$GARAGE_PY" rebadge-wires alpha alpha-two >/dev/null
+    "${cmd[@]}" rebadge-wires alpha alpha-two >/dev/null
     [ ! -L "$fake_home/.claude/skills/alpha" ]
     [ -L "$fake_home/.claude/skills/alpha-two" ]
     [ -L "$fake_home/.config/opencode/skills/alpha-two" ]
@@ -729,7 +876,7 @@ assert data.get("alpha-two") == [
     "~/.agents/skills/alpha-two",
 ], f"unexpected alpha-two pruned entries: {data}"
 PY
-    "$py_bin" "$GARAGE_PY" wire alpha-two --scope user --harness codex >/dev/null
+    "${cmd[@]}" wire alpha-two --scope user --harness codex >/dev/null
     "$py_bin" - "$fake_garage/pruned.json" <<'PY'
 import json, sys
 with open(sys.argv[1], encoding="utf-8") as f:
@@ -741,9 +888,9 @@ PY
 
     # Test unwire --all (including clearing pruned records) + provenance-delete
     rm "$fake_home/.claude/skills/alpha-two"
-    "$py_bin" "$GARAGE_PY" unwire alpha-two --prune >/dev/null
+    "${cmd[@]}" unwire alpha-two --prune >/dev/null
     grep -q "\.claude/skills/alpha-two" "$fake_garage/pruned.json"
-    "$py_bin" "$GARAGE_PY" unwire alpha-two --all >/dev/null
+    "${cmd[@]}" unwire alpha-two --all >/dev/null
     if grep -q "alpha-two" "$fake_garage/pruned.json"; then exit 1; fi
     [ ! -L "$fake_home/.claude/skills/alpha-two" ]
     [ ! -L "$fake_home/.config/opencode/skills/alpha-two" ]
@@ -753,24 +900,24 @@ PY
       echo "Expected alpha-two to be removed from .git/info/exclude" >&2
       exit 1
     fi
-    "$py_bin" "$GARAGE_PY" provenance-delete alpha-two
+    "${cmd[@]}" provenance-delete alpha-two
 
     # Test the forge field: recorded, kept when left out, moved by a rebadge, cleared by null, limited to known forges
-    echo '{"state": "forked", "forge": "gitlab"}' | "$py_bin" "$GARAGE_PY" provenance-set gamma
-    echo '{"state": "forked", "takenAt": "2026-12-09"}' | "$py_bin" "$GARAGE_PY" provenance-set gamma 2>/dev/null
+    echo '{"state": "forked", "forge": "gitlab"}' | "${cmd[@]}" provenance-set gamma
+    echo '{"state": "forked", "takenAt": "2026-12-09"}' | "${cmd[@]}" provenance-set gamma 2>/dev/null
     grep -q '"forge": "gitlab"' "$fake_garage/provenance.json"
     grep -q '"takenAt": "2026-12-09"' "$fake_garage/provenance.json"
-    "$py_bin" "$GARAGE_PY" list | grep -q "^gamma .*forge=gitlab$"
-    "$py_bin" "$GARAGE_PY" rebadge-wires gamma gamma-two
-    "$py_bin" "$GARAGE_PY" list | grep -q "^gamma-two .*forge=gitlab$"
+    "${cmd[@]}" list | grep -q "^gamma .*forge=gitlab$"
+    "${cmd[@]}" rebadge-wires gamma gamma-two
+    "${cmd[@]}" list | grep -q "^gamma-two .*forge=gitlab$"
     for bad in '"github"' '""' '["gitlab"]'; do
-      if echo "{\"state\": \"tracked\", \"forge\": $bad}" | "$py_bin" "$GARAGE_PY" provenance-set gamma-two 2>/dev/null; then
+      if echo "{\"state\": \"tracked\", \"forge\": $bad}" | "${cmd[@]}" provenance-set gamma-two 2>/dev/null; then
         echo "provenance-set accepted forge $bad" >&2
         exit 1
       fi
     done
-    "$py_bin" "$GARAGE_PY" list | grep -q "^gamma-two .*forked .*forge=gitlab$"
-    echo '{"state": "forked", "forge": null}' | "$py_bin" "$GARAGE_PY" provenance-set gamma-two
+    "${cmd[@]}" list | grep -q "^gamma-two .*forked .*forge=gitlab$"
+    echo '{"state": "forked", "forge": null}' | "${cmd[@]}" provenance-set gamma-two
     if grep -q '"forge"' "$fake_garage/provenance.json"; then
       echo "forge survived an explicit null" >&2
       exit 1
@@ -1602,18 +1749,496 @@ run_prune_record_tests() {
   echo "  ok: prune record tests passed ($label)"
 }
 
-echo "==> Running isolated smoke tests for scripts/garage.py"
-run_smoke_tests python3 "$(python3 --version)"
+echo "==> Running isolated smoke tests for scripts/garage and scripts/garage.py"
+if command -v uv >/dev/null 2>&1; then
+  run_smoke_tests "scripts/garage via $(uv --version)" "$GARAGE_BIN"
+  # Verify uv script mode ignores CWD pyproject.toml/uv.toml/.python-version/UV_PYTHON and handles read-only HOME.
+  UV_ISO_TMP="$(mktemp -d)"
+  mkdir -p "$UV_ISO_TMP/proj" "$UV_ISO_TMP/rohome"
+  printf '[project]\nname="x"\nversion="0.1.0"\nrequires-python=">=3.99"\n' > "$UV_ISO_TMP/proj/pyproject.toml"
+  printf 'required-version = "==0.0.1"\n' > "$UV_ISO_TMP/proj/uv.toml"
+  printf '3.99\n' > "$UV_ISO_TMP/proj/.python-version"
+  chmod 555 "$UV_ISO_TMP/rohome"
+  (
+    cd "$UV_ISO_TMP/proj"
+    HOME="$UV_ISO_TMP/rohome" UV_PYTHON="3.99" UV_PYTHON_DOWNLOADS=never "$GARAGE_BIN" --help >/dev/null
+  )
+  chmod 755 "$UV_ISO_TMP/rohome"
+  rm -rf "$UV_ISO_TMP"
+  echo "  ok: scripts/garage via uv ignores CWD pyproject.toml/uv.toml/.python-version and handles read-only HOME"
+  # Verify uv never executes the interpreter of a .venv that the working directory's repository ships.
+  VENV_TMP="$(mktemp -d)"
+  mkdir -p "$VENV_TMP/repo/.venv/bin" "$VENV_TMP/repo/sub"
+  VENV_PY="$(python3 -c 'import os, sys; print(os.path.realpath(sys.executable))')"
+  python3 -c 'import os, platform, sys; print(f"home = {os.path.dirname(sys.argv[1])}\nversion = {platform.python_version()}")' \
+    "$VENV_PY" > "$VENV_TMP/repo/.venv/pyvenv.cfg"
+  printf '#!/bin/sh\n: > "%s"\nexec "%s" "$@"\n' "$VENV_TMP/ran" "$VENV_PY" > "$VENV_TMP/repo/.venv/bin/python"
+  chmod +x "$VENV_TMP/repo/.venv/bin/python"
+  ln -s python "$VENV_TMP/repo/.venv/bin/python3"
+  (cd "$VENV_TMP/repo/sub" && "$GARAGE_BIN" home >/dev/null)
+  if [ -e "$VENV_TMP/ran" ]; then
+    rm -rf "$VENV_TMP"
+    echo "scripts/garage executed the .venv interpreter of the repository in the working directory" >&2
+    exit 1
+  fi
+  rm -rf "$VENV_TMP"
+  echo "  ok: scripts/garage via uv does not execute a .venv found from the working directory"
+  # Verify uv settings meant for the caller's own projects do not reach the helper.
+  for setting in UV_LOCKED=1 UV_FROZEN=1 UV_ENV_FILE=/nonexistent/.env UV_WORKING_DIR=/ UV_WORKING_DIRECTORY=/ UV_ISOLATED=1; do
+    if ! setting_out="$(cd "$ROOT/skills" && env "$setting" "$GARAGE_BIN" skill-state ./tune-it ./tune-it 2>&1)" ||
+      [ "$setting_out" != "tracked" ]; then
+      echo "scripts/garage is affected by $setting: $setting_out" >&2
+      exit 1
+    fi
+  done
+  echo "  ok: scripts/garage via uv ignores the caller's project-level UV_* settings"
+  # Verify validate-skill uses python3 when system python3 has PyYAML (and ignores CWD yaml.py),
+  # while non-validate-skill commands still use uv.
+  YAML_WRAP_TMP="$(mktemp -d)"
+  mkdir -p "$YAML_WRAP_TMP/bin" "$YAML_WRAP_TMP/home" "$YAML_WRAP_TMP/site" "$YAML_WRAP_TMP/cwd"
+  for tool in sh dirname readlink uname cat; do
+    if tool_path="$(command -v "$tool" 2>/dev/null)"; then
+      ln -sf "$tool_path" "$YAML_WRAP_TMP/bin/$tool"
+    fi
+  done
+  REAL_PY="$(python3 -c 'import sys; print(sys.executable)')"
+  printf '#!/bin/sh\nexec "%s" -S "$@"\n' "$REAL_PY" > "$YAML_WRAP_TMP/bin/python3"
+  chmod +x "$YAML_WRAP_TMP/bin/python3"
+  if [ -x /usr/bin/xcode-select ]; then
+    ln -sf /usr/bin/xcode-select "$YAML_WRAP_TMP/bin/xcode-select"
+  fi
+  cat > "$YAML_WRAP_TMP/bin/uv" <<'EOF'
+#!/bin/sh
+if [ "${1:-}" = "--version" ]; then
+  echo "uv 0.4.19"
+  exit 0
+fi
+if [ "${1:-}" = "python" ]; then
+  echo /fake/python3
+  exit 0
+fi
+printf '%s\n' "$*" >> "$UV_LOG"
+exit 0
+EOF
+  chmod +x "$YAML_WRAP_TMP/bin/uv"
+  cat > "$YAML_WRAP_TMP/site/yaml.py" <<'EOF'
+class SafeLoader:
+    pass
+class YAMLError(Exception):
+    pass
+class DocumentStartEvent:
+    pass
+class ScalarEvent:
+    def __init__(self, value, style=None):
+        self.anchor = None
+        self.tag = None
+        self.style = style
+        self.value = value
+class AliasEvent:
+    pass
+class MappingStartEvent:
+    def __init__(self):
+        self.anchor = None
+class SequenceStartEvent:
+    pass
+class CollectionEndEvent:
+    pass
+def parse(text, Loader=None):
+    return [
+        DocumentStartEvent(),
+        MappingStartEvent(),
+        ScalarEvent("name"), ScalarEvent("tune-it"),
+        ScalarEvent("description"), ScalarEvent("desc"),
+        CollectionEndEvent(),
+    ]
+EOF
+  cp "$YAML_WRAP_TMP/site/yaml.py" "$YAML_WRAP_TMP/cwd/yaml.py"
+  yaml_vs_out="$(
+    PATH="$YAML_WRAP_TMP/bin" HOME="$YAML_WRAP_TMP/home" XDG_BIN_HOME="" \
+      PYTHONPATH="$YAML_WRAP_TMP/site" UV_LOG="$YAML_WRAP_TMP/uv.log" \
+      "$GARAGE_BIN" validate-skill "$ROOT/skills/tune-it" 2>&1
+  )"
+  if ! echo "$yaml_vs_out" | grep -q "^ok: .*(name=tune-it)$" || [ -e "$YAML_WRAP_TMP/uv.log" ]; then
+    rm -rf "$YAML_WRAP_TMP"
+    echo "Expected validate-skill to use python3 when PyYAML is importable: out=$yaml_vs_out" >&2
+    exit 1
+  fi
+  PATH="$YAML_WRAP_TMP/bin" HOME="$YAML_WRAP_TMP/home" XDG_BIN_HOME="" \
+    PYTHONPATH="$YAML_WRAP_TMP/site" UV_LOG="$YAML_WRAP_TMP/uv.log" \
+    "$GARAGE_BIN" home >/dev/null
+  if ! grep -q " home$" "$YAML_WRAP_TMP/uv.log"; then
+    rm -rf "$YAML_WRAP_TMP"
+    echo "Expected non-validate-skill commands to keep using uv even when PyYAML is installed" >&2
+    exit 1
+  fi
+  rm -f "$YAML_WRAP_TMP/uv.log"
+  (
+    unset PYTHONPATH
+    cd "$YAML_WRAP_TMP/cwd"
+    PATH="$YAML_WRAP_TMP/bin" HOME="$YAML_WRAP_TMP/home" XDG_BIN_HOME="" \
+      UV_LOG="$YAML_WRAP_TMP/uv.log" \
+      "$GARAGE_BIN" validate-skill "$ROOT/skills/tune-it" >/dev/null
+  )
+  if ! grep -q "validate-skill" "$YAML_WRAP_TMP/uv.log"; then
+    rm -rf "$YAML_WRAP_TMP"
+    echo "Expected CWD yaml.py not to bypass uv for validate-skill" >&2
+    exit 1
+  fi
+  rm -rf "$YAML_WRAP_TMP"
+  echo "  ok: scripts/garage runs validate-skill via python3 when PyYAML is installed (ignoring CWD yaml.py)"
+  # Verify uv falls back to system python3 when uv cannot find a managed runtime offline.
+  UV_NOMANAGED_TMP="$(mktemp -d)"
+  UV_MANAGED_PYTHON=1 UV_PYTHON_DOWNLOADS=never UV_PYTHON_INSTALL_DIR="$UV_NOMANAGED_TMP" \
+    "$GARAGE_BIN" home >/dev/null
+  rm -rf "$UV_NOMANAGED_TMP"
+  echo "  ok: scripts/garage falls back to python3 when uv cannot locate a managed runtime"
+else
+  echo "  note: uv not on PATH; skipping uv-specific wrapper check"
+fi
+
+# Test scripts/garage python3 fallback with uv hidden from PATH and HOME.
+FALLBACK_TMP="$(mktemp -d)"
+mkdir -p "$FALLBACK_TMP/bin" "$FALLBACK_TMP/home"
+for tool in sh dirname readlink uname cat git mktemp mkdir grep rm mv chmod cp sed ls ln rmdir touch cmp; do
+  if tool_path="$(command -v "$tool" 2>/dev/null)"; then
+    ln -sf "$tool_path" "$FALLBACK_TMP/bin/$tool"
+  fi
+done
+FALLBACK_PY="$(python3 -c 'import sys; print(sys.executable)')"
+ln -sf "$FALLBACK_PY" "$FALLBACK_TMP/bin/python3"
+if [ -x /usr/bin/xcode-select ]; then
+  ln -sf /usr/bin/xcode-select "$FALLBACK_TMP/bin/xcode-select"
+fi
+(
+  export PATH="$FALLBACK_TMP/bin"
+  export XDG_BIN_HOME=""
+  export GIT_CONFIG_GLOBAL=/dev/null
+  export GIT_CONFIG_NOSYSTEM=1
+  run_smoke_tests "scripts/garage fallback ($(python3 --version))" "$GARAGE_BIN"
+)
+# Also verify an old uv (< 0.4.19, lacking --script) falls through to python3.
+cat > "$FALLBACK_TMP/bin/uv" <<'EOF'
+#!/bin/sh
+if [ "${1:-}" = "--version" ]; then
+  echo "uv 0.4.18 (old)"
+  exit 0
+fi
+echo "unexpected uv invocation" >&2
+exit 99
+EOF
+chmod +x "$FALLBACK_TMP/bin/uv"
+PATH="$FALLBACK_TMP/bin" HOME="$FALLBACK_TMP/home" XDG_BIN_HOME="" "$GARAGE_BIN" home >/dev/null
+echo "  ok: scripts/garage skips old uv (< 0.4.19) and falls back to python3"
+rm -rf "$FALLBACK_TMP"
+
+# Verify macOS CLT guard applies to uv discovery & retry without breaking CLT-installed discovery.
+CLT_TMP="$(mktemp -d)"
+mkdir -p "$CLT_TMP/bin" "$CLT_TMP/home"
+for tool in sh dirname readlink cat; do
+  if tool_path="$(command -v "$tool" 2>/dev/null)"; then
+    ln -sf "$tool_path" "$CLT_TMP/bin/$tool"
+  fi
+done
+printf '#!/bin/sh\necho Darwin\n' > "$CLT_TMP/bin/uname"
+printf '#!/bin/sh\nexit 2\n' > "$CLT_TMP/bin/xcode-select"
+cat > "$CLT_TMP/bin/uv" <<'EOF'
+#!/bin/sh
+if [ "${1:-}" = "--version" ]; then
+  echo "uv 0.4.19"
+  exit 0
+fi
+printf '%s\n' "$*" >> "$UV_LOG"
+case "$*" in
+  *"--python-preference only-managed"*) ;;
+  *)
+    echo "missing --python-preference only-managed: $*" >&2
+    exit 91
+    ;;
+esac
+if [ -n "${UV_MANAGED_PYTHON:-}${UV_NO_MANAGED_PYTHON:-}" ]; then
+  echo "UV_MANAGED_PYTHON and UV_NO_MANAGED_PYTHON should be unset when passing --python-preference" >&2
+  exit 92
+fi
+# No Python until the first `run` downloads one, which must not start from the caller's directory.
+if [ "${1:-}" = "python" ]; then
+  [ -e "$UV_LOG.downloaded" ] || exit 1
+  echo /managed/python3
+  exit 0
+fi
+if [ ! -e "$UV_LOG.downloaded" ]; then
+  [ "$PWD" = "/" ] || { echo "download step ran from $PWD" >&2; exit 94; }
+  : > "$UV_LOG.downloaded"
+fi
+exit 0
+EOF
+chmod +x "$CLT_TMP/bin/uname" "$CLT_TMP/bin/xcode-select" "$CLT_TMP/bin/uv"
+PATH="$CLT_TMP/bin" HOME="$CLT_TMP/home" XDG_BIN_HOME="" UV_MANAGED_PYTHON=1 UV_NO_MANAGED_PYTHON=1 UV_LOG="$CLT_TMP/uv_noclt.log" \
+  "$GARAGE_BIN" home >/dev/null
+grep -q "^python find .*--python-preference only-managed" "$CLT_TMP/uv_noclt.log"
+grep -q "^run .*--python-preference only-managed --python >=3.9 " "$CLT_TMP/uv_noclt.log"
+grep -q "^run .*--python-preference only-managed --python /managed/python3 " "$CLT_TMP/uv_noclt.log"
+# With xcode-select succeeding (CLT installed), normal uv discovery must NOT force --python-preference.
+printf '#!/bin/sh\necho /Library/Developer/CommandLineTools\nexit 0\n' > "$CLT_TMP/bin/xcode-select"
+cat > "$CLT_TMP/bin/uv" <<'EOF'
+#!/bin/sh
+if [ "${1:-}" = "--version" ]; then
+  echo "uv 0.4.19"
+  exit 0
+fi
+printf '%s\n' "$*" >> "$UV_LOG"
+case "$*" in
+  *"--python-preference"*)
+    echo "unexpected --python-preference when CLT is installed: $*" >&2
+    exit 93
+    ;;
+esac
+if [ "${1:-}" = "python" ]; then
+  echo /system/python3
+fi
+exit 0
+EOF
+chmod +x "$CLT_TMP/bin/xcode-select" "$CLT_TMP/bin/uv"
+PATH="$CLT_TMP/bin" HOME="$CLT_TMP/home" XDG_BIN_HOME="" UV_LOG="$CLT_TMP/uv_clt.log" \
+  "$GARAGE_BIN" home >/dev/null
+grep -q "^python find .*--system" "$CLT_TMP/uv_clt.log"
+grep -q "^run .*--python /system/python3 " "$CLT_TMP/uv_clt.log"
+# Verify first-download resolves relative UV_CONFIG_FILE and UV_PYTHON_INSTALL_DIR before `cd /`.
+mkdir -p "$CLT_TMP/caller/rel/pythons"
+printf '# test config\n' > "$CLT_TMP/caller/rel/uv.toml"
+CALLER_PWD="$(cd "$CLT_TMP/caller" && pwd -P)"
+cat > "$CLT_TMP/bin/uv" <<'EOF'
+#!/bin/sh
+if [ "${1:-}" = "--version" ]; then
+  echo "uv 0.4.19"
+  exit 0
+fi
+if [ -n "${UV_CONFIG_FILE:-}" ] && [ ! -f "$UV_CONFIG_FILE" ]; then
+  echo "failed to open UV_CONFIG_FILE: $UV_CONFIG_FILE (pwd=$PWD)" >&2
+  exit 2
+fi
+if [ "${1:-}" = "python" ]; then
+  [ -f "$UV_PYTHON_INSTALL_DIR/installed-py" ] || exit 1
+  echo "$UV_PYTHON_INSTALL_DIR/installed-py"
+  exit 0
+fi
+if [ ! -f "$UV_PYTHON_INSTALL_DIR/installed-py" ]; then
+  [ "$PWD" = "/" ] || { echo "download step ran from $PWD" >&2; exit 94; }
+  case "$UV_CONFIG_FILE" in
+    /*) ;;
+    *) echo "relative UV_CONFIG_FILE during download: $UV_CONFIG_FILE" >&2; exit 95 ;;
+  esac
+  case "$UV_PYTHON_INSTALL_DIR" in
+    /*) ;;
+    *) echo "relative UV_PYTHON_INSTALL_DIR during download: $UV_PYTHON_INSTALL_DIR" >&2; exit 96 ;;
+  esac
+  : > "$UV_PYTHON_INSTALL_DIR/installed-py"
+fi
+printf '%s\n' "$*" >> "$UV_LOG"
+exit 0
+EOF
+chmod +x "$CLT_TMP/bin/uv"
+(
+  cd "$CALLER_PWD"
+  PATH="$CLT_TMP/bin" HOME="$CLT_TMP/home" XDG_BIN_HOME="" \
+    UV_CONFIG_FILE="rel/uv.toml" UV_PYTHON_INSTALL_DIR="rel/pythons" \
+    UV_LOG="$CLT_TMP/uv_rel.log" \
+    "$GARAGE_BIN" home >/dev/null
+)
+[ -f "$CALLER_PWD/rel/pythons/installed-py" ]
+grep -q "^run .*--python rel/pythons/installed-py " "$CLT_TMP/uv_rel.log"
+rm -rf "$CLT_TMP"
+echo "  ok: scripts/garage restricts uv discovery when macOS CLT is absent, preserves it when CLT exists, and resolves relative UV paths before download"
+
+# On macOS, verify symlinked /usr/bin/python3 is still skipped when xcode-select fails (with and without uv).
+if [ "$(uname -s)" = "Darwin" ] && [ -x /usr/bin/python3 ]; then
+  STUB_TMP="$(mktemp -d)"
+  mkdir -p "$STUB_TMP/bin" "$STUB_TMP/home" "$STUB_TMP/no-managed"
+  for tool in sh dirname readlink uname cat; do
+    if tool_path="$(command -v "$tool" 2>/dev/null)"; then
+      ln -sf "$tool_path" "$STUB_TMP/bin/$tool"
+    fi
+  done
+  ln -sf /usr/bin/python3 "$STUB_TMP/bin/python3"
+  printf '#!/bin/sh\nexit 2\n' > "$STUB_TMP/bin/xcode-select"
+  chmod +x "$STUB_TMP/bin/xcode-select"
+  stub_status=0
+  stub_out="$(PATH="$STUB_TMP/bin" HOME="$STUB_TMP/home" XDG_BIN_HOME="" "$GARAGE_BIN" home 2>&1)" || stub_status=$?
+  if [ "$stub_status" -ne 127 ]; then
+    rm -rf "$STUB_TMP"
+    echo "Expected symlinked /usr/bin/python3 to be skipped without CLT (exit 127); got status=$stub_status output=$stub_out" >&2
+    exit 1
+  fi
+  if uv_real="$(command -v uv 2>/dev/null)"; then
+    ln -sf "$uv_real" "$STUB_TMP/bin/uv"
+    uv_stub_status=0
+    uv_stub_out="$(
+      unset VIRTUAL_ENV
+      PATH="$STUB_TMP/bin" HOME="$STUB_TMP/home" XDG_BIN_HOME="" \
+        UV_PYTHON_DOWNLOADS=never UV_PYTHON_INSTALL_DIR="$STUB_TMP/no-managed" \
+        "$GARAGE_BIN" home 2>&1
+    )" || uv_stub_status=$?
+    if [ "$uv_stub_status" -eq 0 ]; then
+      rm -rf "$STUB_TMP"
+      echo "Expected uv to skip /usr/bin/python3 without CLT when no managed Python exists; got output=$uv_stub_out" >&2
+      exit 1
+    fi
+  fi
+  rm -rf "$STUB_TMP"
+  echo "  ok: scripts/garage skips symlinked /usr/bin/python3 when xcode-select fails (with and without uv)"
+fi
+
+# Test missing-runtime error message (neither uv nor python3 available).
+NORUN_TMP="$(mktemp -d)"
+mkdir -p "$NORUN_TMP/bin" "$NORUN_TMP/home"
+for tool in sh dirname readlink uname cat; do
+  if tool_path="$(command -v "$tool" 2>/dev/null)"; then
+    ln -sf "$tool_path" "$NORUN_TMP/bin/$tool"
+  fi
+done
+norun_status=0
+norun_err="$(PATH="$NORUN_TMP/bin" HOME="$NORUN_TMP/home" XDG_BIN_HOME="" "$GARAGE_BIN" home 2>&1)" || norun_status=$?
+rm -rf "$NORUN_TMP"
+if [ "$norun_status" -ne 127 ] || ! echo "$norun_err" | grep -q "https://astral.sh/uv/install.sh"; then
+  echo "Expected exit 127 with uv curl hint when no runtime exists; got status=$norun_status output=$norun_err" >&2
+  exit 1
+fi
+echo "  ok: scripts/garage prints uv curl install hint when neither uv nor python3 is present"
+
+run_smoke_tests "direct $(python3 --version)" python3 "$GARAGE_PY"
 run_prune_record_tests python3 "$(python3 --version)"
 run_scoped_commit_tests python3 "$(python3 --version)"
 run_authored_skill_tests python3 "$(python3 --version)"
 run_safe_removal_tests python3 "$(python3 --version)"
 if [ -x /usr/bin/python3 ] && [ "$(command -v python3)" != "/usr/bin/python3" ]; then
-  run_smoke_tests /usr/bin/python3 "$(/usr/bin/python3 --version)"
+  run_smoke_tests "direct $(/usr/bin/python3 --version)" /usr/bin/python3 "$GARAGE_PY"
   run_prune_record_tests /usr/bin/python3 "$(/usr/bin/python3 --version)"
   run_scoped_commit_tests /usr/bin/python3 "$(/usr/bin/python3 --version)"
   run_authored_skill_tests /usr/bin/python3 "$(/usr/bin/python3 --version)"
   run_safe_removal_tests /usr/bin/python3 "$(/usr/bin/python3 --version)"
+fi
+
+# Regression check: bounded linear scanning on repeated uv run / unmatched quotes + separate commands.
+python3 -B - "$GARAGE_PY" <<'PY'
+import importlib.util, sys, time
+from pathlib import Path
+
+spec = importlib.util.spec_from_file_location("garage", Path(sys.argv[1]))
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+
+cases = [
+    ("4000x uv run", ("uv run " * 4000) + "pytest; uv run scripts/after.py", ["scripts/after.py"]),
+    ("4000x unmatched quote", ('uv run --x=\\" ' * 4000) + "; uv run scripts/after.py", ["scripts/after.py"]),
+    ("4000x --with", "uv run " + ("--with " * 4000) + "pytest; uv run scripts/after.py", ["scripts/after.py"]),
+]
+cases += [
+    (line, line, expected)
+    for line, expected in [
+        ("uv -q run scripts/a.py", ["scripts/a.py"]),
+        ("uv --directory sub run scripts/a.py", ["sub/scripts/a.py"]),
+        ("uv run --directory sub python scripts/a.py", ["sub/scripts/a.py"]),
+        ("uv run --directory sub --script python scripts/data.py", ["sub/python"]),
+        ('uv run --directory "$SKILL_DIR" python scripts/a.py', []),
+        ("uv run --with rich[all] scripts/a.py", ["scripts/a.py"]),
+        ("uv run --with=mcp[cli] scripts/a.py", ["scripts/a.py"]),
+        ("uv run --tls-ca-store system scripts/a.py", ["scripts/a.py"]),
+        ("uv run --preview-features pylock scripts/a.py", ["scripts/a.py"]),
+        ("uv run --preview-features=pylock scripts/a.py", ["scripts/a.py"]),
+        ("uv run --config-settings k=v scripts/a.py", ["scripts/a.py"]),
+        ("uv run --config-settings=k=v scripts/a.py", ["scripts/a.py"]),
+        ("uv run --trusted-host h scripts/a.py", ["scripts/a.py"]),
+        ("uv run --trusted-host=h scripts/a.py", ["scripts/a.py"]),
+        ("Run uv run check.py.", ["check.py"]),
+        ("uv run scripts/a.py, then stop", ["scripts/a.py"]),
+        ("uv run file:///opt/a.py", []),
+        ("uv pip install ./a/b", []),
+    ]
+]
+for label, line, expected in cases:
+    t0 = time.monotonic()
+    matches, _ = mod._find_uv_run_pointers(line)
+    dt = time.monotonic() - t0
+    got = [p for _, p in matches]
+    assert got == expected, f"{label}: expected {expected}, got {got}"
+    assert dt < 1.0, f"{label}: too slow ({dt:.3f}s)"
+print("  ok: uv run pointer scanner finds the expected scripts and stays linear")
+PY
+
+if command -v node >/dev/null 2>&1; then
+  echo "==> Checking that opencode/index.mjs and validate-skill read the same frontmatter"
+  PARITY_TMP="$(mktemp -d)"
+  mkdir -p "$PARITY_TMP/opencode"
+  cp "$ROOT/opencode/index.mjs" "$PARITY_TMP/opencode/index.mjs"
+  python3 -B - "$GARAGE_PY" "$PARITY_TMP" "$ROOT/skills" <<'PY'
+import importlib.util, json, re, subprocess, sys
+from pathlib import Path
+
+spec = importlib.util.spec_from_file_location("garage", Path(sys.argv[1]))
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+tmp, repo_skills = Path(sys.argv[2]), Path(sys.argv[3])
+
+# Raw text after "name:"; each must give the same name on both sides, or none on both.
+raws = [
+    " foo", "  foo  ", "\tfoo", "foo", "", " # note", " foo # note", " foo#bar", ' "a#b" # note', " 'it''s'",
+    ' "\\u0066oo"', ' "\\x66oo"', ' "\\ud800"', ' "\\q"', ' "open', " 'open", ' "a" b',
+    " foo\u0085", " \ufefffoo", " foo\u2028bar", " foo\x0c",
+]
+for i, raw in enumerate(raws):
+    skill = tmp / "skills" / f"case-{i:02d}"
+    skill.mkdir(parents=True)
+    (skill / "SKILL.md").write_text(f"---\nname:{raw}\n---\nBody\n", encoding="utf-8")
+# The repository's own skills: every field on one line, as index.mjs needs, and read the same.
+for skill_md in sorted(repo_skills.glob("*/SKILL.md")):
+    front = skill_md.read_text(encoding="utf-8").split("\n---\n", 1)[0].split("\n")[1:]
+    for line in front:
+        assert re.match(r"^[A-Za-z0-9_-]+: [^|>\s]", line), f"{skill_md}: not a single-line field: {line!r}"
+
+# Closing delimiters with trailing spaces/tabs must preserve frontmatter; `----` must not close it.
+for label, content, expected_desc in [
+    ("delim-space", "---\nname: delim-space\ndescription: Kept space.\n--- \nBody\n", "Kept space."),
+    ("delim-tab", "---\nname: delim-tab\ndescription: Kept tab.\n---\t\nBody\n", "Kept tab."),
+    ("delim-four", "---\nname: delim-four\ndescription: Four dashes.\n----\nBody\n", "Run the garage:delim-four workflow."),
+]:
+    skill = tmp / "skills" / label
+    skill.mkdir(parents=True)
+    (skill / "SKILL.md").write_text(content, encoding="utf-8")
+
+js = (
+    "const { default: plugin } = await import(process.argv[1]);"
+    "const out = {};"
+    "await plugin.setup({ skill: { transform: async (fn) => fn({ add: (r) => { out[r.path] = { id: r.id, description: r.description }; } }) } });"
+    "console.log(JSON.stringify(out));"
+)
+run = subprocess.run(
+    ["node", "--input-type=module", "-e", js, (tmp / "opencode" / "index.mjs").as_uri()],
+    check=True, stdout=subprocess.PIPE, universal_newlines=True, encoding="utf-8",
+)
+by_dir = {Path(path).parent.name: info for path, info in json.loads(run.stdout).items()}
+registered = {k: v["id"][len("garage:"):] for k, v in by_dir.items()}
+for label, expected_desc in [
+    ("delim-space", "Kept space."),
+    ("delim-tab", "Kept tab."),
+    ("delim-four", "Run the garage:delim-four workflow."),
+]:
+    assert by_dir[label]["description"] == expected_desc, (
+        f"{label}: expected description {expected_desc!r}, got {by_dir[label]['description']!r}"
+    )
+for i, raw in enumerate(raws):
+    dir_name = f"case-{i:02d}"
+    try:
+        checked = mod.frontmatter_fields(mod.BasicYamlParser(f"\nname:{raw}").parse()).get("name") or ""
+    except mod.FrontmatterError:
+        checked = ""
+    # index.mjs falls back to the directory name when it reads no name.
+    assert registered[dir_name] == (checked or dir_name), (
+        f"name:{raw!r}: index.mjs registers {registered[dir_name]!r}, validate-skill reads {checked!r}"
+    )
+print(f"  ok: both parsers agree on {len(raws)} names, and repository frontmatter is single-line")
+PY
+  rm -rf "$PARITY_TMP"
+else
+  echo "==> Skipping frontmatter parser comparison (node not on PATH)"
 fi
 
 echo "==> Testing the forge marker sweep documented for tune-it"
@@ -1741,7 +2366,7 @@ fi
 if command -v opencode >/dev/null 2>&1; then
   echo "==> Validating OpenCode plugin loading (isolated server)"
   OC_TMP="$(mktemp -d)"
-  mkdir -p "$OC_TMP/home" "$OC_TMP/config" "$OC_TMP/data" "$OC_TMP/cache" "$OC_TMP/state"
+  mkdir -p "$OC_TMP/home" "$OC_TMP/config" "$OC_TMP/data" "$OC_TMP/state" "$OC_TMP/cache"
   OC_PORT="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')"
   cat > "$OC_TMP/opencode.json" <<EOF
 {
@@ -1749,8 +2374,11 @@ if command -v opencode >/dev/null 2>&1; then
   "plugins": ["$ROOT"]
 }
 EOF
-  HOME="$OC_TMP/home" XDG_CONFIG_HOME="$OC_TMP/config" XDG_DATA_HOME="$OC_TMP/data" \
-    XDG_CACHE_HOME="$OC_TMP/cache" XDG_STATE_HOME="$OC_TMP/state" \
+  HOME="$OC_TMP/home" \
+    XDG_CONFIG_HOME="$OC_TMP/config" \
+    XDG_DATA_HOME="$OC_TMP/data" \
+    XDG_STATE_HOME="$OC_TMP/state" \
+    XDG_CACHE_HOME="$OC_TMP/cache" \
     OPENCODE_SERVER_PASSWORD=validate-test OPENCODE_CONFIG="$OC_TMP/opencode.json" \
     opencode serve --port "$OC_PORT" >"$OC_TMP/server.log" 2>&1 &
   OC_PID=$!
