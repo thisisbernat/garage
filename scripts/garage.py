@@ -707,9 +707,25 @@ def cmd_commit(args: argparse.Namespace) -> None:
     print(f"committed       {sha}  {args.message}")
 
 
+def check_no_nested_git_in_target(home: Path, target: str) -> None:
+    root = home / target
+    if not root.is_dir():
+        return
+    nested = [p.relative_to(home).as_posix() for p in nested_git_entries(root)]
+    if nested:
+        joined = ", ".join(nested)
+        raise SystemExit(
+            f"Refusing to commit nested git metadata inside {target}/: {joined}. "
+            "Remove nested .git entries before committing."
+        )
+
+
 def checkpoint_target(home: Path, target: str, label: str, message: str | None = None) -> None:
     """Commit what the garage's history lacks under target, naming the files git ignores."""
-    check_no_nested_git_metadata(home, [target])
+    if target.startswith("skills/"):
+        check_no_nested_git_metadata(home, [target])
+    else:
+        check_no_nested_git_in_target(home, target)
     report_ignored_files(home, target)
     status = git_run(home, ["status", "--porcelain", "--untracked-files=all", "--", literal_pathspec(target)])
     if status.returncode != 0:

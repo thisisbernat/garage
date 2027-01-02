@@ -1254,9 +1254,20 @@ run_safe_removal_tests() {
     echo "changed" >> "$GARAGE_HOME/scripts/local.tmp.sh"
     expect_refusal "changed since approval: scripts/local.tmp.sh=sha256:" garage remove-parked --shared scripts --discard "$sh_tok"
     sh_tok="$(garage checkpoint --shared scripts | awk '$3 == "scripts/local.tmp.sh" {print $3 "=" $4}')"
+    # A nested git repository inside a shared directory must block checkpoint and removal
+    mkdir -p "$GARAGE_HOME/scripts/vendor"
+    echo "vendor" > "$GARAGE_HOME/scripts/vendor/lib.sh"
+    git -C "$GARAGE_HOME/scripts/vendor" init -q
+    git_t -C "$GARAGE_HOME/scripts/vendor" add lib.sh
+    git_t -C "$GARAGE_HOME/scripts/vendor" commit -q -m "init vendor"
+    expect_refusal "nested git metadata inside scripts/: scripts/vendor/.git." garage checkpoint --shared scripts
+    expect_refusal "nested git metadata inside scripts/: scripts/vendor/.git." garage remove-parked --shared scripts --discard "$sh_tok"
+    [ -d "$GARAGE_HOME/scripts/vendor/.git" ]
+    rm -rf "$GARAGE_HOME/scripts/vendor/.git"
     garage remove-parked --shared scripts --discard "$sh_tok" >/dev/null
     [ ! -e "$GARAGE_HOME/scripts" ]
     [ "$(git -C "$GARAGE_HOME" show HEAD:scripts/helper.sh)" = "v2" ]
+    [ "$(git -C "$GARAGE_HOME" show HEAD:scripts/vendor/lib.sh)" = "vendor" ]
     for bad in skills .. not-shared; do
       expect_failure garage remove-parked --shared "$bad"
     done
