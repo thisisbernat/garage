@@ -26,7 +26,7 @@ Where a wire exposes a parked skill: `user` scope makes it available in every pr
 _Avoid_: level, target dir, visibility
 
 **Wire**:
-A symlink from a harness's user-level or project-scoped skill directory to `$GARAGE/skills/<name>`, and the act of creating or updating one (`garage:wire-it`, `garage.py wire`). Nothing is copied into harness directories while a skill is parked.
+A symlink from a harness's user-level or project-scoped skill directory to `$GARAGE/skills/<name>`, and the act of creating or updating one (`garage:wire-it`, `scripts/garage wire`). Nothing is copied into harness directories while a skill is parked.
 _Avoid_: mount, install, link copy
 
 **Unwire**:
@@ -42,7 +42,7 @@ The portable, git-tracked record in `$GARAGE/provenance.json` storing each parke
 _Avoid_: manifest, lockfile, metadata file
 
 **Checkpoint**:
-A git commit in the garage repository that records a workflow action (`park:`, `service:`, `tune:`, `rebadge:`, `unpark:`, `drive-out:`) or commits uncommitted local tweaks (`edit:`) via `garage.py checkpoint` before `service-it` or `tune-it` mutates a skill, or `unpark-it` or `drive-it-out` deletes one. Keeping raw upstream copies and local adaptations in separate commits makes diffs and reverts clean.
+A git commit in the garage repository that records a workflow action (`park:`, `service:`, `tune:`, `rebadge:`, `unpark:`, `drive-out:`) or commits uncommitted local tweaks (`edit:`) via `scripts/garage checkpoint` before `service-it` or `tune-it` mutates a skill, or `unpark-it` or `drive-it-out` deletes one. Keeping raw upstream copies and local adaptations in separate commits makes diffs and reverts clean.
 _Avoid_: backup commit, autosave, snapshot
 
 ### Parked skills & provenance
@@ -88,7 +88,7 @@ A relative path in a skill body to a file the agent opens itself. The harness an
 _Avoid_: link, citation
 
 **Shell pointer**:
-A relative path a skill hands to a shell to run rather than opening itself (for example `python3 scripts/audit.py` or `./run.sh`), so the shell resolves it against the user's current working directory instead of the skill's own directory. An anchor on the skill's base directory (`$SKILL_DIR`, `{baseDir}`, `<skill-path>`) is what makes it resolve. `park-it` and `service-it` record unanchored ones in `shellPointers` and report them rather than silently repairing upstream bugs; `drive-it-out` fixes them when the skill becomes yours.
+A relative path a skill hands to a shell to run rather than opening itself (for example `python3 scripts/audit.py`, `uv run scripts/audit.py`, or `./run.sh`), so the shell resolves it against the user's current working directory instead of the skill's own directory. An anchor on the skill's base directory (`$SKILL_DIR`, `{baseDir}`, `<skill-path>`) is what makes it resolve. `park-it` and `service-it` record unanchored ones in `shellPointers` and report them rather than silently repairing upstream bugs; `drive-it-out` fixes them when the skill becomes yours.
 _Avoid_: command path, script path, unanchored path
 
 ### Adaptation & lifecycle

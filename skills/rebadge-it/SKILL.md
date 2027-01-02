@@ -13,8 +13,8 @@ Renaming leaves third-party skills `tracked` (and `authored` skills `authored`) 
 Locate the helper script from this skill's base directory:
 
 ```sh
-GARAGE_PY="<this-skill-base-dir>/../../scripts/garage.py"
-GARAGE="$(python3 "$GARAGE_PY" home)"
+GARAGE_CLI="<this-skill-base-dir>/../../scripts/garage"
+GARAGE="$("$GARAGE_CLI" home)"
 ```
 
 ## 1. Read the record
@@ -30,16 +30,16 @@ If the entry has `"state": "authored"` or carries `origin` with no upstream `pat
 1. **Collision in the garage (refusal)**: If `$GARAGE/skills/<new-name>` already exists, refuse and stop.
 2. **Existing parked mentions (confirm before proceeding)**: Check whether other parked files already refer to `<new-name>` (for example, as a missing companion or another skill's upstream name):
    ```sh
-   python3 "$GARAGE_PY" find-mentions --old "<new-name>"
+   "$GARAGE_CLI" find-mentions --old "<new-name>"
    ```
    If hits appear, show them and ask the user whether to proceed under `<new-name>`, because renaming onto it will route those mentions to this skill. On no, stop.
-3. **Collision in target wire directories (refusal)**: Run `python3 "$GARAGE_PY" wires "<skill>"` and check the parent directory of every recorded wire. If a non-symlink file or directory already exists at `<parent>/<new-name>`, stop and report it rather than overwriting it.
+3. **Collision in target wire directories (refusal)**: Run `"$GARAGE_CLI" wires "<skill>"` and check the parent directory of every recorded wire. If a non-symlink file or directory already exists at `<parent>/<new-name>`, stop and report it rather than overwriting it.
 
 ## 3. Rename the bundle, frontmatter, wires, and record
 
 1. Update the `name:` line in `$GARAGE/skills/<skill>/SKILL.md` frontmatter to `<new-name>`, and validate **before** moving the directory or touching wires:
    ```sh
-   python3 "$GARAGE_PY" validate-skill "<skill>" --expect-name "<new-name>"
+   "$GARAGE_CLI" validate-skill "<skill>" --expect-name "<new-name>"
    ```
    If validation fails, fix the frontmatter error and re-run until it exits 0 before continuing — or if the user stops/aborts here, restore `name:` back to `<skill>` in `$GARAGE/skills/<skill>/SKILL.md` so the live wired bundle stays consistent, and undo any other repair made here (or, if the user wants to keep it, set the `state` of a third-party `<skill>` entry to `"forked"`). On a run that continues, a repair to anything but the `name:` line is a local edit: tell the user, and for a third-party skill, once the provenance entry has moved below, set its `state` to `"forked"` before the rename commit. An `authored` skill stays `authored` after any repair.
 2. Rename the directory inside the garage:
@@ -48,7 +48,7 @@ If the entry has `"state": "authored"` or carries `origin` with no upstream `pat
    ```
 3. Repoint all recorded wires in `wiring.json`, update any `.git/info/exclude` lines for project wires, and move the provenance entry atomically:
    ```sh
-   python3 "$GARAGE_PY" rebadge-wires "<skill>" "<new-name>"
+   "$GARAGE_CLI" rebadge-wires "<skill>" "<new-name>"
    ```
 
 Apart from `state` after a repair, nothing else in the provenance entry changes. Its upstream `path` still ends with the original upstream directory name, which is how future `park-it` and `service-it` runs know this skill was rebadged.
@@ -58,7 +58,7 @@ Apart from `state` after a repair, nothing else in the provenance entry changes.
 Search all parked skills and shared directories for name-shaped mentions of `<skill>`:
 
 ```sh
-python3 "$GARAGE_PY" find-mentions --old "<skill>"
+"$GARAGE_CLI" find-mentions --old "<skill>"
 ```
 
 Read every hit before proposing a rewrite:
@@ -71,7 +71,7 @@ Sort candidate rewrites into:
 
 ## 5. Offer to rewrite mentions
 
-If step 4 found no mentions that should move, commit the rename scoped to the renamed skill and provenance (`python3 "$GARAGE_PY" commit "rebadge: <skill> -> <new-name>" --path "skills/<skill>" --path "skills/<new-name>" --path "provenance.json"`) so unrelated uncommitted edits in other parked skills stay out of the rename commit, and skip straight to step 6.
+If step 4 found no mentions that should move, commit the rename scoped to the renamed skill and provenance (`"$GARAGE_CLI" commit "rebadge: <skill> -> <new-name>" --path "skills/<skill>" --path "skills/<new-name>" --path "provenance.json"`) so unrelated uncommitted edits in other parked skills stay out of the rename commit, and skip straight to step 6.
 
 Otherwise, present the affected files and hit counts to the user in one concise question, stating the cost clearly:
 - Rewriting mentions inside a third-party parked skill turns that skill `forked` (`authored` skills stay `authored`).
@@ -80,18 +80,18 @@ Otherwise, present the affected files and hit counts to the user in one concise 
 Commit the rename first (scoped to the rename paths so unrelated edits and instruction rewrites stay separate):
 
 ```sh
-python3 "$GARAGE_PY" commit "rebadge: <skill> -> <new-name>" --path "skills/<skill>" --path "skills/<new-name>" --path "provenance.json"
+"$GARAGE_CLI" commit "rebadge: <skill> -> <new-name>" --path "skills/<skill>" --path "skills/<new-name>" --path "provenance.json"
 ```
 
 On yes:
 - Pipe only the approved hit lines to:
   ```sh
-  python3 "$GARAGE_PY" rewrite-mentions --new "<new-name>"
+  "$GARAGE_CLI" rewrite-mentions --new "<new-name>"
   ```
-- Update `state` to `"forked"` in `$GARAGE/provenance.json` for every third-party parked skill bundle modified (and on the `sharedFiles` record if a shared file was modified), leaving `"authored"` entries as they are, and update each modified skill's `shellPointers` from `python3 "$GARAGE_PY" shell-pointers "<name>"`.
+- Update `state` to `"forked"` in `$GARAGE/provenance.json` for every third-party parked skill bundle modified (and on the `sharedFiles` record if a shared file was modified), leaving `"authored"` entries as they are, and update each modified skill's `shellPointers` from `"$GARAGE_CLI" shell-pointers "<name>"`.
 - Commit the mention rewrites separately, passing one `--path` per rewritten path plus `provenance.json` (so commas in filenames stay intact):
   ```sh
-  python3 "$GARAGE_PY" commit "rebadge: rewrite mentions of <skill> -> <new-name>" --path "<rewritten-path>" --path "provenance.json"
+  "$GARAGE_CLI" commit "rebadge: rewrite mentions of <skill> -> <new-name>" --path "<rewritten-path>" --path "provenance.json"
   ```
 
 On no: leave the mentions untouched as stale names and list them in the report.

@@ -1,0 +1,189 @@
+#!/usr/bin/env sh
+# Hybrid runner for scripts/garage.py: prefers uv (PEP 723 script mode),
+# falls back to python3 (>= 3.9), or prints a one-line curl install hint for uv.
+set -eu
+
+# These uv settings belong to the caller's own projects. Left set, they make
+# `uv run --script` demand a lockfile or an env file, resolve relative arguments
+# against another directory, or print warnings about options it ignores.
+unset UV_LOCKED UV_FROZEN UV_ENV_FILE UV_WORKING_DIR UV_WORKING_DIRECTORY \
+  UV_ISOLATED UV_NO_SYNC UV_DEV UV_NO_DEV
+
+resolve_path() {
+  target="$1"
+  depth=0
+  while [ -L "$target" ]; do
+    depth=$((depth + 1))
+    if [ "$depth" -gt 40 ]; then
+      return 1
+    fi
+    dir="$(CDPATH= cd -- "$(dirname -- "$target")" 2>/dev/null && pwd -P)" || return 1
+    link="$(readlink "$target" 2>/dev/null)" || return 1
+    case "$link" in
+      /*) target="$link" ;;
+      *)  target="$dir/$link" ;;
+    esac
+  done
+  dir="$(CDPATH= cd -- "$(dirname -- "$target")" 2>/dev/null && pwd -P)" || return 1
+  base="${target##*/}"
+  if [ "$dir" = "/" ]; then
+    printf '/%s\n' "$base"
+  else
+    printf '%s/%s\n' "$dir" "$base"
+  fi
+}
+
+RESOLVED_SOURCE="$(resolve_path "$0")"
+SCRIPT_DIR="$(dirname -- "$RESOLVED_SOURCE")"
+GARAGE_PY="$SCRIPT_DIR/garage.py"
+
+is_usable_uv() {
+  uv_bin="$1"
+  ver_out="$("$uv_bin" --version 2>/dev/null)" || return 1
+  # No here-documents in this file: some shells back them with a temp file, which
+  # fails in a read-only sandbox.
+  case "$ver_out" in
+    "uv "*) ;;
+    *) return 1 ;;
+  esac
+  ver="${ver_out#uv }"
+  ver="${ver%%[!0-9.]*}"
+  case "$ver" in
+    *.*.*) ;;
+    *) return 1 ;;
+  esac
+  maj="${ver%%.*}"
+  rest="${ver#*.}"
+  min="${rest%%.*}"
+  pat="${rest#*.}"
+  pat="${pat%%.*}"
+  case "$maj" in ''|*[!0-9]*) return 1 ;; esac
+  case "$min" in ''|*[!0-9]*) return 1 ;; esac
+  case "$pat" in ''|*[!0-9]*) return 1 ;; esac
+  if [ "$maj" -gt 0 ]; then
+    return 0
+  fi
+  if [ "$min" -gt 4 ]; then
+    return 0
+  fi
+  [ "$min" -eq 4 ] && [ "$pat" -ge 19 ]
+}
+
+find_uv() {
+  if uv_path="$(command -v uv 2>/dev/null)" && is_usable_uv "$uv_path"; then
+    printf '%s\n' "$uv_path"
+    return 0
+  fi
+  if [ -n "${XDG_BIN_HOME:-}" ] && [ -x "$XDG_BIN_HOME/uv" ] && [ ! -d "$XDG_BIN_HOME/uv" ] && is_usable_uv "$XDG_BIN_HOME/uv"; then
+    printf '%s\n' "$XDG_BIN_HOME/uv"
+    return 0
+  fi
+  if [ -n "${HOME:-}" ]; then
+    for candidate in "$HOME/.local/bin/uv" "$HOME/.cargo/bin/uv"; do
+      if [ -x "$candidate" ] && [ ! -d "$candidate" ] && is_usable_uv "$candidate"; then
+        printf '%s\n' "$candidate"
+        return 0
+      fi
+    done
+  fi
+  return 1
+}
+
+MACOS_NO_CLT=0
+if [ "$(uname -s)" = "Darwin" ] && ! xcode-select -p >/dev/null 2>&1; then
+  MACOS_NO_CLT=1
+fi
+
+is_usable_python3() {
+  py="$1"
+  resolved_py="$(resolve_path "$py")" || return 1
+  # On macOS, /usr/bin/python3 is an Xcode CLT stub that opens a GUI dialog
+  # if CLT is not installed; skip it unless xcode-select confirms CLT exists.
+  if [ "$MACOS_NO_CLT" -eq 1 ] && [ "$resolved_py" = "/usr/bin/python3" ]; then
+    return 1
+  fi
+  "$py" -B -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 9) else 1)' >/dev/null 2>&1
+}
+
+is_usable_python3_with_yaml() {
+  py="$1"
+  resolved_py="$(resolve_path "$py")" || return 1
+  if [ "$MACOS_NO_CLT" -eq 1 ] && [ "$resolved_py" = "/usr/bin/python3" ]; then
+    return 1
+  fi
+  # Drop "" (CWD) from sys.path so a yaml.py in the caller's repo is never imported.
+  "$py" -B -c 'import sys; sys.path = [p for p in sys.path if p != ""]; import yaml; raise SystemExit(0 if sys.version_info >= (3, 9) and hasattr(yaml, "parse") and hasattr(yaml, "SafeLoader") else 1)' >/dev/null 2>&1
+}
+
+# Split on purpose: a list of fixed flags, none of which holds a space.
+UV_FLAGS="--no-config --no-project --no-cache"
+if [ "$MACOS_NO_CLT" -eq 1 ]; then
+  # Restrict uv to managed Pythons so uv (including 0.4.19) cannot probe the
+  # /usr/bin/python3 CLT stub on PATH; non-stub PATH python3 still runs below.
+  # uv rejects --python-preference next to either of these variables.
+  unset UV_MANAGED_PYTHON UV_NO_MANAGED_PYTHON
+  UV_FLAGS="$UV_FLAGS --python-preference only-managed"
+fi
+
+# --system keeps uv away from any .venv in or above the working directory: that
+# is often someone else's repository, and uv would execute its bin/python.
+find_uv_python() {
+  uv_python="$("$1" python find $UV_FLAGS --system '>=3.9' 2>/dev/null)" || return 1
+  [ -n "$uv_python" ] || return 1
+  printf '%s\n' "$uv_python"
+}
+
+exec_uv() {
+  uv_bin="$1"
+  uv_python="$2"
+  shift 2
+  exec "$uv_bin" run $UV_FLAGS --python "$uv_python" --script "$GARAGE_PY" "$@"
+}
+
+# `uv run --script` isolates dependencies (`dependencies = []`), which hides any
+# PyYAML installed in system Python. For `validate-skill`, prefer system python3
+# when it is >= 3.9 and can import PyYAML so full YAML validation stays available
+# even when ruby is absent.
+if [ "${1:-}" = "validate-skill" ] && PY_BIN="$(command -v python3 2>/dev/null)" && is_usable_python3_with_yaml "$PY_BIN"; then
+  exec "$PY_BIN" -B "$GARAGE_PY" "$@"
+fi
+
+UV_BIN=""
+if UV_BIN="$(find_uv)" && UV_PY="$(find_uv_python "$UV_BIN")"; then
+  exec_uv "$UV_BIN" "$UV_PY" "$@"
+fi
+
+if PY_BIN="$(command -v python3 2>/dev/null)" && is_usable_python3 "$PY_BIN"; then
+  exec "$PY_BIN" -B "$GARAGE_PY" "$@"
+fi
+
+# No usable Python yet: have uv download one. Run that step from / so it cannot
+# pick up a .venv either, then start the helper from the caller's directory.
+if [ -n "$UV_BIN" ]; then
+  case "$UV_BIN" in
+    /*) ;;
+    *) UV_BIN="$PWD/$UV_BIN" ;;
+  esac
+  (
+    unset VIRTUAL_ENV CONDA_PREFIX
+    case "${UV_CONFIG_FILE:-}" in
+      ''|/*) ;;
+      *) UV_CONFIG_FILE="$PWD/$UV_CONFIG_FILE" ;;
+    esac
+    case "${UV_PYTHON_INSTALL_DIR:-}" in
+      ''|/*) ;;
+      *) UV_PYTHON_INSTALL_DIR="$PWD/$UV_PYTHON_INSTALL_DIR" ;;
+    esac
+    cd /
+    "$UV_BIN" run $UV_FLAGS --python '>=3.9' --script "$GARAGE_PY" home >/dev/null
+  ) || exit $?
+  if UV_PY="$(find_uv_python "$UV_BIN")"; then
+    exec_uv "$UV_BIN" "$UV_PY" "$@"
+  fi
+fi
+
+printf '%s\n' \
+  'garage: requires uv (>= 0.4.19) or python3 (>= 3.9), neither of which was found.' \
+  'Install uv (works with any Python, no system python3 needed):' \
+  '  curl -LsSf https://astral.sh/uv/install.sh | sh' >&2
+exit 127

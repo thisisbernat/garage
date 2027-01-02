@@ -12,7 +12,7 @@ A skill written elsewhere often carries its author's harness (`subagent_type: ge
 
 - **Target skill**: a parked skill name (resolved to `$GARAGE/skills/<name>`) or any directory holding a `SKILL.md`.
 - **Harness axis (`--for <target>`)**: one of `claude`, `codex`, `antigravity`, `opencode`, or `portable`.
-  - If neither `--for` nor `--forge` is given: run the harness axis only. Check recorded wiring via `python3 "<this-skill-base-dir>/../../scripts/garage.py" wires "<name>" --json` (if parked): default to `portable` when wired into multiple harnesses, that harness when wired into one, or the harness running this session otherwise.
+  - If neither `--for` nor `--forge` is given: run the harness axis only. Check recorded wiring via `"<this-skill-base-dir>/../../scripts/garage" wires "<name>" --json` (if parked): default to `portable` when wired into multiple harnesses, that harness when wired into one, or the harness running this session otherwise.
   - If `--forge` is passed without `--for`: run the forge axis only so harness tuning does not run unasked. Pass both `--for` and `--forge` to run both axes in one pass.
 - **Forge axis (`--forge <forge>`)**: `gitlab` is the only value (adapts GitHub forge assumptions to GitLab); stop and say so on any other. Opt-in because a user's machine may work against both GitHub and GitLab repositories.
   - **Is a repository on GitLab?** Take the host from `git -C "<repo>" remote get-url --push origin` (or the only remote, when it has another name). It is GitLab when the host contains `gitlab` or `glab auth status --hostname "<host>"` exits 0, and it is not when the host is `github.com`. If neither settles it, ask the user. `park-it`, `wire-it`, `service-it`, and `drive-it-out` use this same check.
@@ -44,7 +44,7 @@ Three things are never foreign features:
 **Foreign sidecars** are whole files inside the skill directory that only another harness reads (such as `agents/openai.yaml` for Codex):
 - A sidecar is foreign only when neither `--for` nor any active wiring of the skill uses the harness that reads it.
 - Keep `agents/openai.yaml` whenever `--for codex`, `--for portable`, the skill is wired into Codex (`~/.agents/skills/` or `<project>/.agents/skills/`), or a project-scoped Antigravity wire is planned (project-scoped Antigravity shares `<project>/.agents/skills/` with Codex).
-- Only paths returned as `removable` by `scripts/garage.py sidecars` (aligned with `## Foreign sidecars` in [references/harness-features.md](./references/harness-features.md)) may be removed by `--remove`.
+- Only paths returned as `removable` by `scripts/garage sidecars` (aligned with `## Foreign sidecars` in [references/harness-features.md](./references/harness-features.md)) may be removed by `--remove`.
 
 ## Forge assumptions (`--forge` axis)
 
@@ -75,10 +75,10 @@ Read `<dir>/SKILL.md` whole. Then sweep `<dir>` for the active axis's markers so
   ```
 - **Harness sidecar check** (wiring-aware for parked skills; for a local non-parked directory, pass an explicit path such as `./<dir>` so a bare name is not resolved as a parked skill; pass `--scope project` when evaluating a planned project wire not yet in `wiring.json`):
   ```sh
-  python3 "<this-skill-base-dir>/../../scripts/garage.py" sidecars "<skill-or-explicit-path>" --for "<target>" [--scope user|project]
+  "<this-skill-base-dir>/../../scripts/garage" sidecars "<skill-or-explicit-path>" --for "<target>" [--scope user|project]
   ```
   Treat only rows marked `removable` as removable foreign sidecars; report rows marked `kept` as in use by an active harness.
-- **Forge axis grep** (`--forge gitlab`): run the sweep command under `## Marker sweep pattern` in [references/forge-assumptions.md](./references/forge-assumptions.md), and also read for review-model or CI assumptions that use none of those literal tokens. If the skill is parked and `python3 "<this-skill-base-dir>/../../scripts/garage.py" shared-files "<name>"` prints a shared directory, sweep that directory too, and only report its hits: other skills run the same files, so changing them is the user's call.
+- **Forge axis grep** (`--forge gitlab`): run the sweep command under `## Marker sweep pattern` in [references/forge-assumptions.md](./references/forge-assumptions.md), and also read for review-model or CI assumptions that use none of those literal tokens. If the skill is parked and `"<this-skill-base-dir>/../../scripts/garage" shared-files "<name>"` prints a shared directory, sweep that directory too, and only report its hits: other skills run the same files, so changing them is the user's call.
 
 Complete this step only once `SKILL.md`, every hit file, and (when `--forge` is active) any supporting file covering review, approval, or CI have been read whole and judged against every active kind.
 
@@ -104,7 +104,7 @@ When the harness axis is active, list unused foreign sidecars in a separate sect
 
 ## 4. Substitute the lines
 
-If invoked directly on a parked skill inside `$GARAGE` (not called mid-flow by another garage skill), run `python3 "<this-skill-base-dir>/../../scripts/garage.py" checkpoint "<name>"` before editing so any prior manual tweaks are preserved as their own git commit.
+If invoked directly on a parked skill inside `$GARAGE` (not called mid-flow by another garage skill), run `"<this-skill-base-dir>/../../scripts/garage" checkpoint "<name>"` before editing so any prior manual tweaks are preserved as their own git commit.
 
 - Rewrite every `exact` and `approximate` feature for the target harness (`--for`) or target forge (`--forge`).
 - For `--forge`, rewrite **vocabulary** and **reference syntax** wherever they appear, prose and the frontmatter `description` included — for those two kinds, the prose *is* the feature. Keep `description` on one line, and never change `name:`.
@@ -139,7 +139,7 @@ Run both checks below as applicable. Except on `--remove`, if either finds a def
 
 1. **Frontmatter check** (always run after edits or `--remove`; pass an explicit path such as `./<dir>` for a local non-parked directory):
    ```sh
-   python3 "<this-skill-base-dir>/../../scripts/garage.py" validate-skill "<skill-or-explicit-path>"
+   "<this-skill-base-dir>/../../scripts/garage" validate-skill "<skill-or-explicit-path>"
    ```
    - In default adapt mode: a validation failure is a defect to fix, so finish only when it exits 0. For any misread frontmatter field marked in step 4, confirm the `# tune-it:` comment sits directly above it inside the frontmatter block.
    - In `--remove` mode: if validation fails on pre-existing frontmatter, do **not** edit `SKILL.md` (so `--remove` leaves instructions and `state` untouched) — report the validation error to the user and continue to step 7.
@@ -159,7 +159,7 @@ Summarize:
 - **Hollow-conversion check**: compare every `none` against the core job promised by `SKILL.md`'s `description`. If a `none` sits on that core job, state explicitly that the skill reads converted on paper while the main job it exists to do will not run.
 - Sidecars removed (on `--remove`) or kept because an active harness uses them.
 - Forge hits in a shared directory, which stay as written: the converted skill still runs those files.
-- If invoked directly on a parked skill in `$GARAGE` (not called mid-flow by another garage skill): when instructions changed, update the skill's entry in `provenance.json` to set `"state": "forked"` (an `"authored"` skill stays `"authored"`) and, if `--forge <forge>` ran, record `"forge": "<forge>"` whatever the state, and update `shellPointers` from `garage.py shell-pointers "<name>"`, while preserving all other fields (leave `"state"` as it is on `--remove`), and create a checkpoint commit:
-  - `python3 "<this-skill-base-dir>/../../scripts/garage.py" commit "tune: <name> for <target-summary>"` (for example, `portable`, `gitlab`, or `codex+gitlab`), or
-  - `python3 "<this-skill-base-dir>/../../scripts/garage.py" commit "tune: remove unused sidecars from <name>"` on `--remove`.
+- If invoked directly on a parked skill in `$GARAGE` (not called mid-flow by another garage skill): when instructions changed, update the skill's entry in `provenance.json` to set `"state": "forked"` (an `"authored"` skill stays `"authored"`) and, if `--forge <forge>` ran, record `"forge": "<forge>"` whatever the state, and update `shellPointers` from `scripts/garage shell-pointers "<name>"`, while preserving all other fields (leave `"state"` as it is on `--remove`), and create a checkpoint commit:
+  - `"<this-skill-base-dir>/../../scripts/garage" commit "tune: <name> for <target-summary>"` (for example, `portable`, `gitlab`, or `codex+gitlab`), or
+  - `"<this-skill-base-dir>/../../scripts/garage" commit "tune: remove unused sidecars from <name>"` on `--remove`.
 - Remind the user that static adaptation does not prove the skill works end-to-end — test it against real work.

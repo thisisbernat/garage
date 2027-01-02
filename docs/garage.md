@@ -57,26 +57,26 @@ Three garage-owned differences do **not** fork a third-party skill:
 2. **What it is called**: renamed at park time or later via `rebadge-it` (updating the directory and `name:` frontmatter together).
 3. **Removed foreign sidecars**: deleting a harness-specific sidecar file (such as `agents/openai.yaml` when Codex is not wired) is not an edit to the instructions.
 
-Adapting instructions with `tune-it` or rewriting mentions of a rebadged sibling marks third-party skills `forked` while keeping `authored` skills `authored`. `garage.py` holds to this too: `provenance-set` refuses to turn an `authored` entry `tracked` or `forked` unless it gains an upstream `url`, and `skill-state` always reports one as `authored`. `service-it` skips `authored` skills quietly on `--all`, and always merges third-party skills three ways (`git merge-file`) against the recorded base `sha` so local edits survive upstream updates, recomputing their `state` before each merge.
+Adapting instructions with `tune-it` or rewriting mentions of a rebadged sibling marks third-party skills `forked` while keeping `authored` skills `authored`. `scripts/garage` holds to this too: `provenance-set` refuses to turn an `authored` entry `tracked` or `forked` unless it gains an upstream `url`, and `skill-state` always reports one as `authored`. `service-it` skips `authored` skills quietly on `--all`, and always merges third-party skills three ways (`git merge-file`) against the recorded base `sha` so local edits survive upstream updates, recomputing their `state` before each merge.
 
 ### Adopting local skills safely
 
-When `park-it` adopts an existing local skill (by filesystem path or by bare skill name searched across user and current-project harness directories), `scripts/garage.py inspect-local` inspects the candidate before anything is touched:
+When `park-it` adopts an existing local skill (by filesystem path or by bare skill name searched across user and current-project harness directories), `scripts/garage inspect-local` inspects the candidate before anything is touched:
 
 - **Authored vs. third-party**: skills kept in harness directories, or in folders without a remote, default to `authored`. Plugin caches, clones of a single skill, and checkouts with a remote (including ones a harness directory only links to) ask whether to adopt as `authored` or pin as third-party.
-- **All or nothing**: `garage.py adopt` copies the whole skill into the garage without its `.git`, or parks nothing if any file cannot be read.
+- **All or nothing**: `scripts/garage adopt` copies the whole skill into the garage without its `.git`, or parks nothing if any file cannot be read.
 - **Pre-delete guardrails**: never follows or deletes a symlink's target silently; warns if the original is git-tracked (since deleting dirties that repo and `.git/info/exclude` cannot hide tracked deletions); and commits the copy into `~/.garage` before removing any approved original.
-- **Checked again at the delete**: `garage.py remove-adopted` compares each original or sibling with the garage right before deleting it, and keeps any whose current files the garage couldn't give back, for example because one changed while the prompt was open. It also keeps a path that git tracks, or that holds git history of its own, unless it is told that the user agreed.
+- **Checked again at the delete**: `scripts/garage remove-adopted` compares each original or sibling with the garage right before deleting it, and keeps any whose current files the garage couldn't give back, for example because one changed while the prompt was open. It also keeps a path that git tracks, or that holds git history of its own, unless it is told that the user agreed.
 - **Sibling harness duplicates**: scans other harness skill directories for same-name copies or symlinks, offering to replace identical copies (same bytes and executable bits) and symlinks-to-original with garage symlinks while warning and leaving differing copies untouched.
 
 ## Git tracking and portable provenance
 
-`garage.py init` initializes `~/.garage` as a git repository by default (opt out with `garage.py init --no-git`).
+`scripts/garage init` initializes `~/.garage` as a git repository by default (opt out with `scripts/garage init --no-git`).
 
 - **Machine-local wiring stays out of git**: symlink paths live in `~/.garage/wiring.json`, which is listed in `~/.garage/.gitignore`. Adding, moving, or removing links with `garage:wire-it` never dirties your git history, and you can safely push `~/.garage` to a private remote to sync or back up your parked skills across machines.
 - **Prunes are told apart from unwires**: `unwire --prune` lists the links it drops in `pruned.json`, also gitignored, until they are wired again or unwired explicitly. Rebadging carries those records to the new name. Tools that sync wiring across machines can then tell "this link is stale here" from "remove this link"; a link listed in both files is wired. An explicit `unwire` also removes a pruned link that is back on disk, for example because its project was restored.
 - **Automatic checkpoint commits**: each garage workflow creates a clean commit (`park:`, `service:`, `tune:`, `rebadge:`, `unpark:`, `drive-out:`). When parking a skill that also gets tuned, the raw upstream copy is committed first and the adaptation second so you can always inspect the exact diff.
-- **Manual edits are never lost**: before `service-it` or `tune-it` mutates a skill, or `unpark-it` or `drive-it-out` deletes one, `garage.py checkpoint <skill>` commits any uncommitted local edits into their own `edit:` commit first. It prints a `not saved` line (with a `sha256:` digest) for each file git ignores (unless it was staged anyway, which saves it), and reports when the garage has no git repository. `unpark-it` and `drive-it-out` ask before losing those files, and delete parked skills and unused shared directories through `garage.py remove-parked`, which takes one more checkpoint and refuses to lose an ignored file whose current version the user hasn't agreed to lose. Inspect any skill's evolution with `garage.py history <skill>` or `git -C ~/.garage log`.
+- **Manual edits are never lost**: before `service-it` or `tune-it` mutates a skill, or `unpark-it` or `drive-it-out` deletes one, `scripts/garage checkpoint <skill>` commits any uncommitted local edits into their own `edit:` commit first. It prints a `not saved` line (with a `sha256:` digest) for each file git ignores (unless it was staged anyway, which saves it), and reports when the garage has no git repository. `unpark-it` and `drive-it-out` ask before losing those files, and delete parked skills and unused shared directories through `scripts/garage remove-parked`, which takes one more checkpoint and refuses to lose an ignored file whose current version the user hasn't agreed to lose. Inspect any skill's evolution with `scripts/garage history <skill>` or `git -C ~/.garage log`.
 
 ## Pinned provenance
 
@@ -104,8 +104,8 @@ Each entry in `~/.garage/provenance.json` records:
 - Third-party skills copied from unfetchable sources (gists, snippets, local directories) store `origin` in prose instead of `url`/`path`/`ref`/`sha`.
 - Credentials or access tokens in marketplace URLs are never written into `provenance.json`.
 - `companionsMissing` records sibling skills named in the body that are not parked in the garage. An empty array means checked and clean; an absent field means unchecked.
-- `shellPointers` records relative script paths passed to a shell (`python3 scripts/foo.py`, `./run.sh`) that resolve against the user's current working directory instead of the skill directory. The garage reports them rather than silently rewriting upstream bugs.
-- Optional `forge` (for example, `"gitlab"`) is recorded when a parked skill is adapted with `tune-it --forge`, so `service-it` keeps checking new upstream arrivals for forge assumptions even on user-scoped skills with no `none` markers. On an `authored` skill, which `service-it` skips, it still tells `wire-it` and `drive-it-out` which forge the skill works against. `garage.py` refuses any other value, keeps the recorded one when a later `provenance-set` leaves it out (`"forge": null` clears it), and shows it in `garage.py list`.
+- `shellPointers` records relative script paths passed to a shell (`python3 scripts/foo.py`, `uv run scripts/foo.py`, `./run.sh`) that resolve against the user's current working directory instead of the skill directory. The garage reports them rather than silently rewriting upstream bugs.
+- Optional `forge` (for example, `"gitlab"`) is recorded when a parked skill is adapted with `tune-it --forge`, so `service-it` keeps checking new upstream arrivals for forge assumptions even on user-scoped skills with no `none` markers. On an `authored` skill, which `service-it` skips, it still tells `wire-it` and `drive-it-out` which forge the skill works against. `scripts/garage` refuses any other value, keeps the recorded one when a later `provenance-set` leaves it out (`"forge": null` clears it), and shows it in `scripts/garage list`.
 
 ## Licenses travel with the copy
 
@@ -117,7 +117,7 @@ Repositories without a license file are recorded as `"license": "unstated"`, alo
 
 Some upstream repositories place shared files outside individual skill directories (for example, `scripts/` beside `skills/`), reached by `{baseDir}/../../scripts/...`.
 
-- `scripts/garage.py shared-files` derives escaping `../` pointers and verifies they stay inside the garage, were not shifted by flattening, and do not collide with another upstream.
+- `scripts/garage shared-files` derives escaping `../` pointers and verifies they stay inside the garage, were not shifted by flattening, and do not collide with another upstream.
 - Shared directories are fetched whole into `~/.garage/<shared-dir>/` and tracked once under `sharedFiles[<url>]` with their own `state`:
   ```json
   {
@@ -127,7 +127,7 @@ Some upstream repositories place shared files outside individual skill directori
     "state": "tracked"
   }
   ```
-  (`path` is the upstream repo-relative directory whose leaf name matches `~/.garage/<shared-dir>/`; `scripts/garage.py find-mentions` uses `path` to locate shared directories.)
+  (`path` is the upstream repo-relative directory whose leaf name matches `~/.garage/<shared-dir>/`; `scripts/garage find-mentions` uses `path` to locate shared directories.)
 - Servicing any member of a sharing group services every member and the shared directory together so instructions and scripts stay on the same commit.
 - Note on symlinks: harnesses that do not canonicalize symlinked skill paths may resolve `../..` relative to the symlink's parent directory rather than `~/.garage/`. `park-it` calls this out whenever shared files are present.
 
